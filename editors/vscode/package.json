@@ -27,7 +27,7 @@
     "@types/vscode": "^1.91.0",
     "esbuild": "^0.28.2",
     "typescript": "^7.0.2",
-    "vscode-languageclient": "^11.0.0"
+    "vscode-languageclient": "^11.0.1"
   },
   "contributes": {
     "languages": [

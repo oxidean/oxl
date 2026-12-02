@@ -36947,6 +36947,9 @@ OxlStr o_f_codegen_lrt_sig(OxlStr name) {
     if ((rt_streq(name, rt_str_lit("rt_set_sndtimo")))) {
     d = rt_str_lit("i64 @rt_set_sndtimo(i64, i64)");
     }
+    if ((rt_streq(name, rt_str_lit("rt_sock_poll")))) {
+    d = rt_str_lit("i64 @rt_sock_poll(i64, i64)");
+    }
     if ((rt_streq(name, rt_str_lit("rt_sqlite_open")))) {
     d = rt_str_lit("ptr @rt_sqlite_open(ptr)");
     }

@@ -4083,6 +4083,31 @@ int64_t rt_sock_close(int64_t fd) {
     return close((int)fd);
 #endif
 }
+
+/* bounded readability wait — SO_RCVTIMEO can bound a read but not
+ * leave it unconsumed, so poll(2)/select() answers "would a read
+ * block" without touching the stream. 1 readable (or hangup/error —
+ * the subsequent read surfaces it), 0 on timeout, -errno on failure */
+int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
+#ifdef _WIN32
+    fd_set r;
+    FD_ZERO(&r);
+    FD_SET((SOCKET)fd, &r);
+    struct timeval tv;
+    tv.tv_sec = (long)(tmo_ms / 1000);
+    tv.tv_usec = (long)((tmo_ms % 1000) * 1000);
+    int n = select(0, &r, NULL, NULL, &tv);
+    return n < 0 ? -(int64_t)WSAGetLastError() : (int64_t)n;
+#else
+    struct pollfd p;
+    p.fd = (int)fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    if (poll(&p, 1, (int)tmo_ms) < 0) return -(int64_t)errno;
+    if (p.revents & POLLNVAL) return -(int64_t)EBADF;
+    return p.revents ? 1 : 0;
+#endif
+}
 #endif /* OXL_NET */
 
 /* process-wide runtime init — WinSock needs WSAStartup before the

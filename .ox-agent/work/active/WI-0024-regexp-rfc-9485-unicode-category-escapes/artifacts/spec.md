@@ -59,9 +59,9 @@ today.
 **Supported.** RFC 9485 / XSD Part 2 list `Cn` (unassigned) in the
 category grammar, and `unicodedata` reports `Cn` for unassigned code
 points so the table is generated like any other. Deviation from Go:
-Go's `unicode.Categories` has no `Cn`, so Go's regexp rejects
-`\p{Cn}` — we accept it as a deliberate superset for RFC 9485
-conformance. `Cs` remains rejected (not in the RFC 9485 category
+Go's `unicode.Categories` actually *does* include `Cn` (and `Cs`), so
+this is not a Go superset — we accept `\p{Cn}` simply because RFC 9485
+/XSD list it in the grammar. `Cs` remains rejected (not in the RFC 9485 category
 grammar even though Go's `C` folds surrogates in).
 
 ## Case-insensitive semantics
@@ -72,6 +72,11 @@ membership is exact: `\p{Lu}` does not match `a` under any flag
 because no such flag exists. If `(?i)` lands later, RE2/Go fold
 literal/class ranges via simple case folding; this spec does not
 pre-decide that.
+
+Name casing is matched exactly: `\p{lu}`, `\p{LU}`, `\p{l}` are all
+compile errors even though RFC 9485's ABNF literals are
+case-insensitive and Go's `canonicalName` accepts non-canonical case.
+Pinned by `test_unicode_errors`; deliberate strictness for v1.
 
 ## Testing
 

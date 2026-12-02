@@ -6,6 +6,7 @@ covers:
   - std/net/http3/**
   - std/net/http/**
   - std/net/net.oxl
+  - std/crypto/chacha20poly1305/**
   - tests/quic_*
   - tests/qpack_*
   - tests/h3_*
@@ -43,11 +44,15 @@ may encode literal-only), server push, HTTP/3 priorities beyond default.
 
 ## External dependency
 
-UDP `PacketConn` (unified API, IPv4-only) lands on a parallel branch per
-IN-0013. This spec treats it as an interface dependency: the QUIC layer
-consumes `PacketConn` send/receive with deadlines and never touches raw
-fds. If the landed shape differs, a thin adapter inside `std/net/quic` is
-permitted; the public QUIC API must not expose PacketConn internals.
+UDP transport lands on a parallel branch per IN-0013 — as implemented
+it is `UDPConn`/`UDPAddr` (`listen_udp`/`dial_udp`/`sendto`/`recvfrom`,
+`local_addr`/`remote_addr`, `set_recv_deadline_ms`, kernel
+SO_RCVTIMEO-backed deadlines on the blocking pool, JS-lane natives trap
+unsupported — never emulated). This spec consumes that contract: QUIC
+uses addressed send/recv plus connect-mode, local/peer address, and
+receive deadlines; it never touches raw fds, and the public QUIC API
+does not expose UDPConn internals. Where the ratified "PacketConn"
+name appears below it means this UDPConn/UDPAddr surface.
 
 ## PR decomposition (each separately reviewable, in order)
 
@@ -60,7 +65,12 @@ verification behavior (chain build/verify, SAN hostname matching, ALPN,
 trust roots, expiry) unchanged. New internal seam exposes:
 
 - `Handshake` driver: feed received handshake bytes, emit outgoing flight
-  bytes, report completion/failure, surface alerts.
+  bytes tagged by encryption level (Initial/Handshake/1-RTT — QUIC
+  carries them in CRYPTO frames, not records), report
+  completion/failure, surface alerts, and dispatch post-handshake
+  messages (e.g. NewSessionTicket) at 1-RTT. A driver-level test must
+  prove fragmented CRYPTO input across levels and level-tagged output
+  before PR (c) is planned as mergeable.
 - Key schedule access: secrets/keys for client_initial, client_handshake,
   and application traffic levels as QUIC packet-protection keys require.
 - Extension hooks: ALPN selection (must offer `h3` for QUIC consumers)
@@ -130,9 +140,9 @@ Acceptance criteria:
 
 `std/net/qpack` encoder/decoder. First profile: static table references
 plus literal field lines with/without name reference; dynamic table
-capacity fixed at 0 (encoder MUST NOT use dynamic table; decoder rejects
-non-zero `dynamic_table_capacity` in encoder-stream instructions as
-unsupported, and dynamic-table instructions beyond capacity are rejected).
+capacity fixed at 0 (encoder MUST NOT use dynamic table; decoder advertises
+`SETTINGS_QPACK_MAX_TABLE_CAPACITY = 0` and rejects Set Dynamic Table
+Capacity > 0 plus any dynamic-table instruction while capacity is 0).
 Blocked-stream handling bounded; malformed references rejected.
 
 Acceptance criteria:
@@ -149,10 +159,13 @@ Acceptance criteria:
 GREASE), request streams (HEADERS + DATA + trailers), QPACK decode on
 response HEADERS, bounded frame parsing, stream cancellation via STOP_SENDING
 /RESET_STREAM, GOAWAY handling, H3 error mapping to `err` values.
-`std/net/http`: `http_version`-style selection — explicit prior-knowledge
-h3 for `http://` cleartext (equivalent to `xh --http-version=3-prior-knowledge`)
-and ALPN `h3` for `https://` URLs whose peer negotiates it; ALPN fallback
-to h2/http1.1 preserved; no silent downgrade to cleartext.
+`std/net/http`: `http_version` accepts `"3"` (ALPN `h3` over QUIC for
+`https://`, `"3-prior-knowledge"` for cleartext h3) alongside the
+existing `"2"` forms. Transport is chosen BEFORE TLS ALPN: an h3
+selection dials QUIC and there is no h2/http1.1 fallback on that
+connection; non-h3 selections keep the existing TCP ALPN fallback
+unchanged. Alt-Svc discovery is out of scope (explicit selection
+only). No silent downgrade to cleartext.
 Interop: `tests/h3_server.py` pins aioquic (version + hash recorded in
 the file header and CI setup), `tests/h3_interop_test.oxl` exercises
 request/response headers and DATA, trailers, concurrent streams, flow

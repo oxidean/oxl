@@ -32,7 +32,10 @@ the handoff for implementation work items.
 
 - Scope: new `std/net/quic` — long/short header parse, version negotiation
   + greasing, Initial padding >=1200B, CID lifecycle, Retry, stateless
-  reset, three encryption levels, header protection, key schedule/update,
+  reset, three encryption levels, header protection (needs a raw
+  ChaCha20 block/mask primitive exported from
+  std/crypto/chacha20poly1305 — the existing block fn is private;
+  AES-128/256 paths reuse public aes.encrypt_block), key schedule/update,
   CRYPTO reassembly into TLS core, ACK ranges, loss/PTO/congestion (NewReno
   acceptable), flow control, transport parameters, close/idle/drain.
 - Depends on: Stage 1 (TLS core), Stage 0 (PacketConn).

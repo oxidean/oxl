@@ -4,8 +4,12 @@ package regexp
 // to a Thompson NFA, executed as a Pike VM with ordered
 // thread lists. Matching is O(len(pattern) x len(input)) — no
 // backtracking, so the exponential-blowup class of regexps doesn't
-// exist here. Runes throughout (utf8), ASCII-word \b.
+// exist here. Runes throughout (utf8), ASCII-word \b, RFC 9485
+// \p{Cat}/\P{Cat} unicode category escapes (generated tables in
+// unicode_tables.oxl — scripts/gen_unicode_categories.py).
 import "std/errors"
+
+import "std/sort"
 
 import "std/unicode/utf8"
 
@@ -81,6 +85,8 @@ struct Par {
     pos: int,
     nodes: []Node,
     cls: []Cls,
+    clsh: []int,
+    cls_iv: int,
     depth: int,
     qtail: int,
     prep_lo: int,
@@ -97,9 +103,97 @@ fn pnode(p: mut Par, n: Node) -> int {
     return len(p.nodes) - 1
 }
 
-fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> int {
-    p.cls = push(p.cls, Cls{neg: neg, lo: lo, hi: hi})
-    return len(p.cls) - 1
+// distinct interned classes and total stored intervals are both
+// bounded — interning dedups repeats, but a pattern of many DISTINCT
+// classes (each a fresh ~700-interval \p table, or thousands of tiny
+// ones) would otherwise pin unbounded memory and an O(n²) intern scan
+let MAXCLS = 4096
+
+let MAXCLSIV = 65536
+
+fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> [int, err] {
+    nr := norm_ranges(lo, hi)
+    // intern identical classes — a repeated `\p{...}` atom would
+    // otherwise store a fresh copy of the ~700-interval table per
+    // occurrence; clsh keeps a parallel hash so non-matching entries
+    // cost one int compare (scan is linear in distinct classes)
+    h := clshash(neg, nr)
+    i := 0
+    for i < len(p.cls) {
+        if p.clsh[i] == h && clseq(p.cls[i], neg, nr) {
+            return i, nil
+        }
+        i = i + 1
+    }
+    if len(p.cls) >= MAXCLS || p.cls_iv + len(nr.lo) > MAXCLSIV {
+        return 0, perr("too many distinct character classes")
+    }
+    p.cls_iv = p.cls_iv + len(nr.lo)
+    p.cls = push(p.cls, Cls{neg: neg, lo: nr.lo, hi: nr.hi})
+    p.clsh = push(p.clsh, h)
+    return len(p.cls) - 1, nil
+}
+
+// clshash folds a normalized class into an i64 tag; wrap-around is
+// deliberate — equal classes always hash equal.
+fn clshash(neg: int, r: Ranges) -> int {
+    h := (neg + 1) * 31 + len(r.lo)
+    i := 0
+    for i < len(r.lo) {
+        h = h * 1099511628211 + r.lo[i] * 2097152 + r.hi[i]
+        i = i + 1
+    }
+    return h
+}
+
+// clseq reports whether an interned class equals (neg, r) —
+// intervals compare element-wise since normalized forms are
+// canonical (sorted, disjoint, merged-adjacent).
+fn clseq(c: Cls, neg: int, r: Ranges) -> bool {
+    if c.neg != neg || len(c.lo) != len(r.lo) {
+        return false
+    }
+    i := 0
+    for i < len(r.lo) {
+        if c.lo[i] != r.lo[i] || c.hi[i] != r.hi[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// norm_ranges returns the sorted, disjoint union of the [lo,hi]
+// pairs: each pair packs as lo*2^21+hi (bounds are code points <
+// 2^21, so the packed int orders exactly like the pair), the keys
+// sort, and overlapping or touching intervals merge. incls
+// binary-searches, so every Cls must be in this normalized form.
+fn norm_ranges(lo: []int, hi: []int) -> Ranges {
+    n := len(lo)
+    keys := mkslice(int, n)
+    i := 0
+    for i < n {
+        keys[i] = lo[i] * 2097152 + hi[i]
+        i = i + 1
+    }
+    sort.sort(keys)
+    slo := mkslice(int, 0)
+    shi := mkslice(int, 0)
+    i = 0
+    for i < n {
+        l := keys[i] / 2097152
+        h := keys[i] % 2097152
+        if len(shi) > 0 && l <= shi[len(shi) - 1] + 1 {
+            if h > shi[len(shi) - 1] {
+                shi[len(shi) - 1] = h
+            }
+        } else {
+            slo = push(slo, l)
+            shi = push(shi, h)
+        }
+        i = i + 1
+    }
+    return Ranges{lo: slo, hi: shi}
 }
 
 // prune decodes the rune at p.pos without advancing.
@@ -468,6 +562,38 @@ fn esc_literal(c: int) -> int {
     return -1
 }
 
+// pcat parses `\p{Name}` / `\P{Name}` — the braced RFC 9485 form
+// only (\pL without braces stays an error). `name` is a run of
+// ASCII letters naming a Unicode general category (ucat_ranges
+// rejects unknown names); the intervals (or their complement, for
+// \P) merge into rg like \d-style escapes.
+fn pcat(p: mut Par, rg: mut Ranges, neg: int) -> err {
+    if p.pos >= len(p.s) || byteat(p.s, p.pos) != 123 { // {
+        if neg == 1 {
+            return perr("invalid escape sequence: `\\P`")
+        }
+        return perr("invalid escape sequence: `\\p`")
+    }
+    p.pos = p.pos + 1
+    st := p.pos
+    for p.pos < len(p.s) && byteat(p.s, p.pos) != 125 { // }
+        c := byteat(p.s, p.pos)
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90) {
+            return perr("invalid character class")
+        }
+        p.pos = p.pos + 1
+    }
+    if p.pos >= len(p.s) || p.pos == st {
+        return perr("invalid character class")
+    }
+    name := substr(p.s, st, p.pos)
+    p.pos = p.pos + 1 // }
+    if neg == 1 {
+        return ucat_neg(name, rg)
+    }
+    return ucat_ranges("p", name, rg)
+}
+
 // pesc parses one escape after `\`, used in atom position and inside
 // classes. Result: kind 0 = literal rune in `out`, kind 1 = a class
 // escape merged into `rg`, kind 2 = an assertion node kind (>0).
@@ -485,6 +611,19 @@ fn pesc(p: mut Par, rg: mut Ranges, inclass: int) -> [Esc, err] {
     c := pnext(p)
     // class escapes \d\s\w\D\S\W merge ranges in both contexts
     if esc_class(c, rg) {
+        return Esc{kind: 1, out: 0, nod: 0}, nil
+    }
+    // \p{Cat} / \P{Cat} — unicode general-category escapes, likewise
+    // a range merge in both atom and in-class contexts.
+    if c == 112 || c == 80 { // p / P
+        neg := 0
+        if c == 80 {
+            neg = 1
+        }
+        e := pcat(p, rg, neg)
+        if e != nil {
+            return Esc{kind: 0, out: 0, nod: 0}, e
+        }
         return Esc{kind: 1, out: 0, nod: 0}, nil
     }
     l := esc_literal(c)
@@ -524,7 +663,7 @@ fn pesc(p: mut Par, rg: mut Ranges, inclass: int) -> [Esc, err] {
         }
     }
     // any remaining ASCII punctuation escapes to itself; word chars
-    // (letters/digits incl \b in-class, \8, \C, \p) are errors.
+    // (letters/digits incl \b in-class, \8, \C) are errors.
     if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 {
         return Esc{kind: 0, out: 0, nod: 0}, perr("invalid escape sequence")
     }
@@ -610,11 +749,22 @@ fn pa_class(p: mut Par) -> [int, err] {
             continue
         }
         first = 0
+        // \p-style escapes merge whole interval tables per item —
+        // bound the accumulator so a hostile pattern can't pin
+        // unbounded memory before norm_ranges ever runs
+        if len(rg.lo) > 65536 {
+            return 0, perr("character class too large")
+        }
         // posix named class
         if byteat(p.s, p.pos) == 91 && p.pos + 1 < len(p.s) && byteat(p.s, p.pos + 1) == 58 {
             e := pa_posix(p, rg)
             if e != nil {
                 return 0, e
+            }
+            // a posix class can't anchor a range either — same rule
+            // as \d-style escapes; `-` before `]` stays literal
+            if p.pos < len(p.s) && byteat(p.s, p.pos) == 45 && p.pos + 1 < len(p.s) && byteat(p.s, p.pos + 1) != 93 {
+                return 0, perr("invalid character class range")
             }
             continue
         }
@@ -623,6 +773,12 @@ fn pa_class(p: mut Par) -> [int, err] {
             return 0, e
         }
         if c == -2 {
+            // a class escape can't anchor a range — `[\p{L}-a]` would
+            // otherwise parse `-a` as literal chars, silently widening
+            // the class. `-` before `]` stays a literal hyphen.
+            if p.pos < len(p.s) && byteat(p.s, p.pos) == 45 && p.pos + 1 < len(p.s) && byteat(p.s, p.pos + 1) != 93 {
+                return 0, perr("invalid character class range")
+            }
             continue // \d-style merge, no range continuation
         }
         // range? `-` then a char that isn't the closing ]
@@ -646,7 +802,7 @@ fn pa_class(p: mut Par) -> [int, err] {
         }
         addr(rg, c, c)
     }
-    return pcls(p, neg, rg.lo, rg.hi), nil
+    return pcls(p, neg, rg.lo, rg.hi)
 }
 
 // ---- recursive descent ----
@@ -858,7 +1014,10 @@ fn pa_atom(p: mut Par) -> [int, err] {
             return pnode(p, Node{kind: es.nod, ch: 0, cidx: 0, a: 0, b: 0, lo: 0, hi: 0, lazy: 0}), nil
         }
         if es.kind == 1 { // \d-style: ranges → N_CLS
-            ci := pcls(p, 0, rg.lo, rg.hi)
+            [ci, ce] = pcls(p, 0, rg.lo, rg.hi)
+            if ce != nil {
+                return 0, ce
+            }
             return pnode(p, Node{kind: N_CLS, ch: 0, cidx: ci, a: 0, b: 0, lo: 0, hi: 0, lazy: 0}), nil
         }
         return pnode(p, Node{kind: N_LIT, ch: es.out, cidx: 0, a: 0, b: 0, lo: 0, hi: 0, lazy: 0}), nil
@@ -1220,7 +1379,7 @@ fn emit_rep(pg: mut Pg, ns: []Node, n: Node) -> err {
 
 /// compile parses pat and lowers it to an NFA program: [Re, err].
 fn compile(pat: str) -> [Re, err] {
-    p := new(Par{s: pat, pos: 0, nodes: mkslice(Node, 0), cls: mkslice(Cls, 0), depth: 0, qtail: -1, prep_lo: -1, prep_hi: 0, prep_lazy: 0})
+    p := new(Par{s: pat, pos: 0, nodes: mkslice(Node, 0), cls: mkslice(Cls, 0), clsh: mkslice(int, 0), cls_iv: 0, depth: 0, qtail: -1, prep_lo: -1, prep_hi: 0, prep_lazy: 0})
     [root, e] = pa_alt(p)
     if e != nil {
         return Re{ins: nil, cls: nil, pat: ""}, e
@@ -1245,15 +1404,23 @@ fn isword(r: int) -> bool {
     return r >= 48 && r <= 57 || r >= 97 && r <= 122 || r >= 65 && r <= 90 || r == 95
 }
 
+// incls binary-searches the sorted disjoint intervals (pcls
+// normalizes on registration) — \p{L}-size tables stay O(log n)
+// per rune instead of a linear scan.
 fn incls(c: Cls, r: int) -> bool {
-    i := 0
+    lo := 0
+    hi := len(c.lo) - 1
     hit := 0
-    for i < len(c.lo) {
-        if r >= c.lo[i] && r <= c.hi[i] {
+    for lo <= hi {
+        mid := (lo + hi) / 2
+        if r < c.lo[mid] {
+            hi = mid - 1
+        } else if r > c.hi[mid] {
+            lo = mid + 1
+        } else {
             hit = 1
             break
         }
-        i = i + 1
     }
     if c.neg == 1 {
         return hit == 0

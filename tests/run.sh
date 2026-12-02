@@ -4401,4 +4401,102 @@ echo "install-editor.sh ok"
 ;;
 esac
 
+echo "== test driver mem (s12) =="
+# #232 — `oxl test` over N package dirs ran each package's
+# check+emit+cc+exec cycle inside the driver's root scope, so every
+# package's scope-lived artifacts stayed allocated until exit and
+# peak RSS summed the closures. The per-package heap scope makes the
+# peak the MAX closure instead: assert the fan-out peak stays under
+# 2.5x the heaviest single package's — a relative bound (CI boxen
+# vary); the pre-fix driver sums, ~N×.
+memws="$scratch/memws"
+mkdir -p "$memws/dep"
+printf 'module memw\n\noxl 0.3\n' > "$memws/oxl.mod"
+cat > "$memws/dep/dep.oxl" <<'EOF'
+package dep
+
+import "std/strings"
+
+fn dep_mix(s: str) -> int {
+    return len(strings.split(s, ",").v)
+}
+EOF
+mem_pkgs=""
+for i in 1 2 3 4 5 6; do
+    d="$memws/pk$i"
+    mkdir -p "$d"
+    {
+        echo "package pk$i"
+        echo
+        echo 'import "memw/dep"'
+        echo 'import "std/testing"'
+        case $((i % 3)) in
+            0) echo 'import "std/strings"' ;;
+            1) echo 'import "std/collections"' ;;
+            2) echo 'import "std/sort"' ;;
+        esac
+        echo
+        j=0
+        while [ "$j" -lt 30 ]; do
+            j=$((j + 1))
+            cat <<F
+fn pk${i}_f$j(x: int) -> int {
+    t := x + $j + dep.dep_mix("a,b,c")
+    k := 0
+    for k < 5 {
+        t = (t * 3 + k) % 1000003
+        k = k + 1
+    }
+    return t
+}
+F
+            echo
+        done
+        case $((i % 3)) in
+            0) echo 'fn pk_std(x: int) -> int { return len(strings.split(itoa(x), "x").v) }' ;;
+            1) echo 'fn pk_std(x: int) -> int { m := collections.map_new(); collections.map_set(m, "k", x); [v, e] = collections.map_get(m, "k"); if e != nil { return -1 }; return v }' ;;
+            2) echo 'fn pk_std(x: int) -> int { v := mkslice(int, 2); v[0] = x; v[1] = 1; sort.sort(v); return v[0] }' ;;
+        esac
+        echo
+        j=0
+        while [ "$j" -lt 5 ]; do
+            j=$((j + 1))
+            cat <<T
+fn test_t$j() {
+    testing.expect(pk${i}_f$j($j) > -1000000, "f$j")
+    testing.expect(pk_std($j) != -999999, "std$j")
+}
+T
+            echo
+        done
+    } > "$d/pk$i.oxl"
+    mem_pkgs="$mem_pkgs $d"
+done
+# peak VmRSS of the child on stdout — the driver's own RSS, not the
+# spawned cc/test binary's (those exit before the next package starts)
+mem_peak() {
+    "$@" >"$scratch/memdrv.out" 2>"$scratch/memdrv.err" &
+    local p=$! pk=0 cur
+    while kill -0 "$p" 2>/dev/null; do
+        cur=$(rss_kb "$p")
+        if [ -n "$cur" ] && [ "$cur" -gt "$pk" ] 2>/dev/null; then
+            pk=$cur
+        fi
+        sleep 0.02
+    done
+    wait "$p" || return 1
+    printf '%s\n' "$pk"
+}
+mem_one=$(mem_peak "$OXL" test "$memws/pk6") \
+    || { cat "$scratch/memdrv.err" >&2; echo "FAIL test-mem: single-package run"; exit 1; }
+mem_all=$(mem_peak "$OXL" test $mem_pkgs) \
+    || { cat "$scratch/memdrv.err" >&2; echo "FAIL test-mem: fan-out run"; exit 1; }
+echo "  test-mem: single=${mem_one}kB fanout=${mem_all}kB"
+if [ "$mem_one" -gt 0 ] && [ "$mem_all" -gt 0 ]; then
+    [ $((mem_all * 2)) -lt $((mem_one * 5)) ] \
+        || { echo "FAIL test-mem: fan-out peak ${mem_all}kB >= 2.5x single ${mem_one}kB — per-package artifacts retained"; exit 1; }
+else
+    echo "  test-mem: no RSS sample on this platform — assert skipped"
+fi
+
 echo "ALL TESTS PASSED"

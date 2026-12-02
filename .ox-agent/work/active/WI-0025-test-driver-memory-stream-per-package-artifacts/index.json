@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "WI-0025",
+  "title": "test driver memory: stream per-package artifacts",
+  "state": "implementing",
+  "profile": "normal",
+  "current_stage": "implementation",
+  "created_at": "2026-12-02T02:21:56Z",
+  "updated_at": "2026-12-02T02:22:33Z"
+}

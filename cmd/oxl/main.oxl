@@ -41,6 +41,15 @@ extern fn rt_fd_write(fd: int, b: []byte) -> int
 
 extern fn rt_fd_close(fd: int) -> int
 
+// heap try-scope for per-package state teardown — every dir arg of
+// `oxl test` runs its own check+emit+cc+exec cycle whose allocations
+// are scope-lived; joining a fresh scope per package bulk-frees them
+// instead of letting the whole closure's artifacts ride the root
+// scope to process exit (#232: ~20GB RSS on an 11-package workspace)
+extern fn rt_scope_new() -> own void
+
+extern fn rt_scope_join_free(s: own void) -> int
+
 // ---------- stderr ----------
 // the seed prints every driver diagnostic to stderr; stdout stays for
 // `list` output and the compiled program's own output
@@ -1357,17 +1366,33 @@ fn cmd_test() {
         exit(2)
     }
     // every dir arg is its own package — `oxl test ./a ./b` runs both
-    // (#131); a failure in one doesn't hide the rest
+    // (#131); a failure in one doesn't hide the rest. The llvm lane's
+    // toolchain cache (llvm_cc/llvm_trip) is process-global — resolve
+    // it ahead of the per-package scopes so the first package's join
+    // can't free the strings it memoized.
+    if target_is_llvm() == 1 {
+        llvm_toolchain()
+    }
     fails := 0
     i := 0
     for i < len(pl.ps) {
         src := pl.ps[i]
+        // a heap scope per package: the join bulk-frees the cycle's
+        // scope-lived allocations (check tables, ASTs, unit text, the
+        // emitted C) before the next package starts. res's own header
+        // outlives the join, but nothing reads its scope-lived
+        // payloads past it — and a contained trap fails the run like
+        // any other package failure.
+        rsc := rt_scope_new()
         res := compile_mode(src, 1)
         if res.ok == 1 {
             if test_one(src, res) != 0 {
                 fails = 1
             }
         } else {
+            fails = 1
+        }
+        if rt_scope_join_free(rsc) != 0 {
             fails = 1
         }
         i = i + 1

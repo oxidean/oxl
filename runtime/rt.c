@@ -13,7 +13,33 @@
 #include <string.h>
 #ifndef _WIN32
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <netdb.h>
+#endif
+#ifdef _WIN32
+/* AF_UNIX lives in <afunix.h> on Win10-SDK toolchains; older MinGW
+ * ships no such header, so spell the ABI then — WinSock's sockaddr_un
+ * is layout-identical to POSIX ({u16 family; char path[108]}). The
+ * struct is ours whenever the header wasn't: ws2def.h may define the
+ * AF_UNIX constant without ever declaring the sockaddr form. */
+#if defined(__has_include)
+#if __has_include(<afunix.h>)
+#include <afunix.h>
+#define OXL_HAVE_AFUNIX_H 1
+#endif
+#endif
+#ifndef OXL_HAVE_AFUNIX_H
+#ifndef AF_UNIX
+#define AF_UNIX 1
+#endif
+struct sockaddr_un { ADDRESS_FAMILY sun_family; char sun_path[108]; };
+#endif
+#endif
+/* ENAMETOOLONG is POSIX-only in some errno.h spellings (older MSVC);
+ * the value only needs to be a stable nonzero code — callers see the
+ * -errno surface, never the literal */
+#ifndef ENAMETOOLONG
+#define ENAMETOOLONG 38
 #endif
 #include <time.h>
 #ifndef _WIN32
@@ -4082,6 +4108,282 @@ int64_t rt_sock_close(int64_t fd) {
 #else
     return close((int)fd);
 #endif
+}
+
+/* ---- unix-domain stream sockets (#236) ----
+ * sockaddr_un must live behind the runtime veneer: generated code sees
+ * no socket headers, and on Windows the type only exists via the
+ * afunix.h dance above. sun_path length is platform-variable (108
+ * Linux/Win, 104 BSD/mac) — sizeof the field keeps the bound right
+ * everywhere; ENAMETOOLONG when it doesn't fit. */
+static int rt_unix_addr(struct sockaddr_un *a, OxlStr path) {
+    memset(a, 0, sizeof *a);
+    a->sun_family = AF_UNIX;
+    if (path.n <= 0 || (size_t)path.n >= sizeof a->sun_path) return -1;
+    memcpy(a->sun_path, path.p, (size_t)path.n);
+    return 0;
+}
+
+/* bind + stale-file cleanup: a restart over a live-traffic socket
+ * fails EADDRINUSE on POSIX / WSAEADDRINUSE on WinSock unless the old
+ * filesystem node is removed first — Go's ListenUnix contract. The
+ * unlink is unconditional (not existence-gated): a regular file at the
+ * path is as fatal to bind as a stale socket. */
+int64_t rt_sock_unix_bind(int64_t fd, OxlStr path) {
+    struct sockaddr_un a;
+    if (rt_unix_addr(&a, path) != 0) return -(int64_t)ENAMETOOLONG;
+#ifdef _WIN32
+    {
+        /* DeleteFile needs a NUL-terminated copy — OxlStr isn't */
+        char *p = xmalloc((size_t)path.n + 1);
+        memcpy(p, path.p, (size_t)path.n);
+        p[path.n] = 0;
+        DeleteFileA(p);
+        free(p);
+    }
+#else
+    {
+        char *p = xmalloc((size_t)path.n + 1);
+        memcpy(p, path.p, (size_t)path.n);
+        p[path.n] = 0;
+        unlink(p);
+        free(p);
+    }
+#endif
+    if (bind((oxl_sock_t)fd, (struct sockaddr *)&a, sizeof a) != 0) {
+#ifdef _WIN32
+        return -(int64_t)WSAGetLastError();
+#else
+        return -(int64_t)errno;
+#endif
+    }
+    return 0;
+}
+
+/* connect to a unix socket path with a millisecond deadline — the
+ * nonblock+poll-for-writable dance rt_sock_connect_ipv4 already pays
+ * for: a unix peer whose listen queue is wedged would otherwise hang a
+ * blocking connect forever. Blocking mode is restored before return;
+ * -errno convention, ETIMEDOUT when the deadline wins. */
+int64_t rt_sock_unix_connect(int64_t fd, OxlStr path, int64_t tmo_ms) {
+    struct sockaddr_un a;
+    int rc, err = 0;
+    socklen_t el = sizeof err;
+    if (rt_unix_addr(&a, path) != 0) return -(int64_t)ENAMETOOLONG;
+#ifdef _WIN32
+    {
+        u_long nb = 1;
+        WSAPOLLFD pfd;
+        ioctlsocket((oxl_sock_t)fd, FIONBIO, &nb);
+        rc = connect((oxl_sock_t)fd, (struct sockaddr *)&a, sizeof a);
+        if (rc == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) {
+            pfd.fd = (SOCKET)fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            rc = WSAPoll(&pfd, 1, (INT)tmo_ms);
+            if (rc == 1) {
+                getsockopt((SOCKET)fd, SOL_SOCKET, SO_ERROR, (char *)&err, &el);
+                rc = err == 0 ? 0 : SOCKET_ERROR;
+            } else if (rc == 0) {
+                err = WSAETIMEDOUT;
+                rc = SOCKET_ERROR;
+            } else {
+                err = WSAGetLastError();
+                rc = SOCKET_ERROR;
+            }
+        } else if (rc == SOCKET_ERROR) {
+            err = WSAGetLastError();
+        }
+        nb = 0;
+        ioctlsocket((oxl_sock_t)fd, FIONBIO, &nb);
+        return rc == 0 ? 0 : -(int64_t)(err ? err : WSAGetLastError());
+    }
+#else
+    {
+        int fl = fcntl((int)fd, F_GETFL, 0);
+        struct pollfd pfd;
+        fcntl((int)fd, F_SETFL, fl | O_NONBLOCK);
+        rc = connect((int)fd, (struct sockaddr *)&a, sizeof a);
+        /* EAGAIN is unix-speak for EINPROGRESS on some kernels (a full
+         * listen backlog) — poll it the same way */
+        if (rc < 0 && (errno == EINPROGRESS || errno == EAGAIN)) {
+            pfd.fd = (int)fd;
+            pfd.events = POLLOUT;
+            pfd.revents = 0;
+            rc = poll(&pfd, 1, (int)tmo_ms);
+            if (rc == 1) {
+                err = 0;
+                getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &err, &el);
+                rc = err == 0 ? 0 : -1;
+            } else if (rc == 0) {
+                err = ETIMEDOUT;
+                rc = -1;
+            } else {
+                err = errno;
+                rc = -1;
+            }
+        } else if (rc < 0) {
+            err = errno;
+        }
+        fcntl((int)fd, F_SETFL, fl);
+        return rc == 0 ? 0 : -(int64_t)(err ? err : errno);
+    }
+#endif
+}
+
+/* ---- UDP datagrams (#219 prerequisite) ----
+ * Addressed + connected operation over one fd. Addresses cross the
+ * boundary as a caller-supplied 6+ byte scratch: [ip0..ip3][port hi lo]
+ * big-endian, ip in the packed-h32 order net.oxl's parse_ipv4 produces
+ * — keeps struct sockaddr_in inside rt.c. */
+static void rt_put_addr4(RtSlice out, const struct sockaddr_in *a) {
+    unsigned char *o = (unsigned char *)out.ptr;
+    uint32_t ip;
+    uint16_t port;
+    if (!o || out.len < 6) return;
+    ip = ntohl(a->sin_addr.s_addr);
+    port = ntohs(a->sin_port);
+    o[0] = (unsigned char)(ip >> 24);
+    o[1] = (unsigned char)(ip >> 16);
+    o[2] = (unsigned char)(ip >> 8);
+    o[3] = (unsigned char)ip;
+    o[4] = (unsigned char)(port >> 8);
+    o[5] = (unsigned char)port;
+}
+
+static void rt_get_addr4(struct sockaddr_in *a, int64_t ip_h32, int64_t port) {
+    memset(a, 0, sizeof *a);
+    a->sin_family = AF_INET;
+    a->sin_port = htons((uint16_t)port);
+    a->sin_addr.s_addr = htonl((uint32_t)ip_h32);
+}
+
+/* sendto to a packed IPv4 h32 — fire-and-forget per the UDP contract:
+ * ICMP unreachable answers land on a LATER recv on connected sockets,
+ * never here. EINTR retried so signals never surface to oxl. */
+int64_t rt_sock_sendto(int64_t fd, RtSlice b, int64_t ip_h32, int64_t port) {
+    struct sockaddr_in a;
+    rt_get_addr4(&a, ip_h32, port);
+#ifdef _WIN32
+    {
+        int n = sendto((SOCKET)fd, (const char *)b.ptr, (int)b.len, 0,
+                       (struct sockaddr *)&a, sizeof a);
+        return n < 0 ? -(int64_t)WSAGetLastError() : (int64_t)n;
+    }
+#else
+    for (;;) {
+        ssize_t n = sendto((int)fd, b.ptr, (size_t)b.len, 0,
+                           (struct sockaddr *)&a, sizeof a);
+        if (n >= 0) return (int64_t)n;
+        if (errno != EINTR) return -(int64_t)errno;
+    }
+#endif
+}
+
+/* recvfrom + peer-address capture. Truncation is loud, never silent:
+ * POSIX recvmsg reports MSG_TRUNC in msg_flags when the datagram
+ * outgrew the buffer — the standard truncation signal on Linux, macOS
+ * and the BSDs — and WinSock fails recvfrom with WSAEMSGSIZE (the
+ * prefix still lands in the buffer, from is still written): both map
+ * to the same -EMSGSIZE surface. A timed-out SO_RCVTIMEO wait reports
+ * EAGAIN (POSIX) / WSAETIMEDOUT — rt_sock_err_class decodes both
+ * spellings for the oxl layer. */
+int64_t rt_sock_recvfrom(int64_t fd, RtSlice b, RtSlice addr_out) {
+    struct sockaddr_in a;
+#ifdef _WIN32
+    {
+        int n;
+        socklen_t al = sizeof a;
+        memset(&a, 0, sizeof a);
+        n = recvfrom((SOCKET)fd, (char *)b.ptr, (int)b.len, 0,
+                     (struct sockaddr *)&a, &al);
+        rt_put_addr4(addr_out, &a);
+        if (n < 0) return -(int64_t)WSAGetLastError();
+        return (int64_t)n;
+    }
+#else
+    for (;;) {
+        ssize_t n;
+        struct iovec io;
+        struct msghdr mh;
+        memset(&a, 0, sizeof a);
+        memset(&mh, 0, sizeof mh);
+        io.iov_base = b.ptr;
+        io.iov_len = (size_t)b.len;
+        mh.msg_name = &a;
+        mh.msg_namelen = sizeof a;
+        mh.msg_iov = &io;
+        mh.msg_iovlen = 1;
+        n = recvmsg((int)fd, &mh, 0);
+        if (n >= 0) {
+            rt_put_addr4(addr_out, &a);
+            if (mh.msg_flags & MSG_TRUNC) return -(int64_t)EMSGSIZE;
+            return (int64_t)n;
+        }
+        if (errno != EINTR) return -(int64_t)errno;
+    }
+#endif
+}
+
+/* UDP connect — fixes the default peer + incoming filter; the call is
+ * a pure sockaddr stash (no handshake), so no timeout knob is needed */
+int64_t rt_sock_udp_connect(int64_t fd, int64_t ip_h32, int64_t port) {
+    struct sockaddr_in a;
+    rt_get_addr4(&a, ip_h32, port);
+    if (connect((oxl_sock_t)fd, (struct sockaddr *)&a, sizeof a) != 0) {
+#ifdef _WIN32
+        return -(int64_t)WSAGetLastError();
+#else
+        return -(int64_t)errno;
+#endif
+    }
+    return 0;
+}
+
+/* getsockname/getpeername into the 6-byte addr scratch — same wire as
+ * recvfrom's capture, so one decoder serves all three */
+int64_t rt_sock_name(int64_t fd, RtSlice addr_out) {
+    struct sockaddr_in a;
+    socklen_t al = sizeof a;
+    memset(&a, 0, sizeof a);
+    if (getsockname((oxl_sock_t)fd, (struct sockaddr *)&a, &al) != 0) {
+#ifdef _WIN32
+        return -(int64_t)WSAGetLastError();
+#else
+        return -(int64_t)errno;
+#endif
+    }
+    rt_put_addr4(addr_out, &a);
+    return 0;
+}
+
+int64_t rt_sock_peer(int64_t fd, RtSlice addr_out) {
+    struct sockaddr_in a;
+    socklen_t al = sizeof a;
+    memset(&a, 0, sizeof a);
+    if (getpeername((oxl_sock_t)fd, (struct sockaddr *)&a, &al) != 0) {
+#ifdef _WIN32
+        return -(int64_t)WSAGetLastError();
+#else
+        return -(int64_t)errno;
+#endif
+    }
+    rt_put_addr4(addr_out, &a);
+    return 0;
+}
+
+/* classify a positive error code off the -errno channel so oxl never
+ * hardcodes platform errno spellings: 1 = receive-deadline expiry,
+ * 2 = datagram larger than the buffer, 0 = anything else. */
+int64_t rt_sock_err_class(int64_t code) {
+#ifdef _WIN32
+    if (code == WSAETIMEDOUT || code == WSAEWOULDBLOCK) return 1;
+    if (code == WSAEMSGSIZE) return 2;
+#else
+    if (code == EAGAIN || code == EWOULDBLOCK || code == ETIMEDOUT) return 1;
+    if (code == EMSGSIZE) return 2;
+#endif
+    return 0;
 }
 #endif /* OXL_NET */
 

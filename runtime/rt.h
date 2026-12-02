@@ -488,6 +488,14 @@ int64_t rt_sock_connect_ipv4(int64_t fd, int64_t ip_h32, int64_t port, int64_t t
 int64_t rt_lookup_ipv4(OxlStr host);    /* getaddrinfo h32 — blocking, dedicated thread */
 RtShared *rt_lookup_start(OxlStr host); /* detached-thread lookup — cell posts the result */
 void rt_lookup_release(RtShared *s);    /* caller's ref out; last ref frees the handle */
+int64_t rt_sock_unix_bind(int64_t fd, OxlStr path);              /* unlink + AF_UNIX bind, 0/err */
+int64_t rt_sock_unix_connect(int64_t fd, OxlStr path, int64_t tmo_ms); /* timed AF_UNIX dial, -errno */
+int64_t rt_sock_sendto(int64_t fd, RtSlice b, int64_t ip_h32, int64_t port); /* sendto, -errno */
+int64_t rt_sock_recvfrom(int64_t fd, RtSlice b, RtSlice addr_out);         /* recvfrom + peer capture */
+int64_t rt_sock_udp_connect(int64_t fd, int64_t ip_h32, int64_t port);     /* UDP default peer */
+int64_t rt_sock_name(int64_t fd, RtSlice addr_out);   /* getsockname -> 6B addr scratch */
+int64_t rt_sock_peer(int64_t fd, RtSlice addr_out);   /* getpeername -> 6B addr scratch */
+int64_t rt_sock_err_class(int64_t code);              /* 1 timeout, 2 truncated, 0 other */
 int64_t rt_htons(int64_t v);
 int64_t rt_htonl(int64_t v);
 #endif /* OXL_NET */

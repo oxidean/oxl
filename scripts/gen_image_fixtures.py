@@ -138,6 +138,17 @@ def main():
     ])
     save(img, "webp_alpha_ll.webp", lossless=True, quality=100, method=6)
 
+    # webp_cache.webp: 48x48 blocky stripes — the VP8L encoder picks a
+    # color cache for this content, so the fixture exercises the
+    # kHashMul slot mapping on decode (regression for the wrong-constant
+    # corruption). Lossless: pixels are exact.
+    img = Image.new("RGB", (48, 48))
+    img.putdata([
+        ((x // 4 * 30) % 256, (y // 4 * 30) % 256, ((x + y) // 8 * 20) % 256)
+        for y in range(48) for x in range(48)
+    ])
+    save(img, "webp_cache.webp", lossless=True)
+
 
 if __name__ == "__main__":
     main()

@@ -973,6 +973,16 @@ fn test_webp() {
     [rm, re] = webp.decode(sr.asreader())
     ck(re, "webp reader")
     expect_px(rm, 0, 0, 255, 0, 0, 255, "webp reader")
+    // webp_cache.webp: VP8L color-cache stream — exact pixels pin the
+    // kHashMul slot mapping (a wrong constant corrupts cache hits)
+    [mc, ec] = webp.decodebytes(fixture("webp_cache.webp"))
+    ck(ec, "webp cache")
+    expect_px(mc, 0, 0, 0, 0, 0, 255, "webpc 00")
+    expect_px(mc, 10, 10, 60, 60, 40, 255, "webpc 10 10")
+    expect_px(mc, 20, 5, 150, 30, 60, 255, "webpc 20 5")
+    expect_px(mc, 47, 47, 74, 74, 220, 255, "webpc 47 47")
+    expect_px(mc, 33, 17, 240, 120, 120, 255, "webpc 33 17")
+    expect_px(mc, 5, 42, 30, 44, 100, 255, "webpc 5 42")
     // errors: animated, truncated, garbage
     [_m5, e5] = webp.decodebytes(hx("524946461000000057454250565058580600000001000000000000"))
     testing.expect(e5 != nil, "webp bad dims/header")

@@ -17,7 +17,15 @@ import "std/image/png"
 
 import "std/image/bmp"
 
+import "std/image/gif"
+
+import "std/image/jpeg"
+
+import "std/image/webp"
+
 import "std/io"
+
+import "std/os"
 
 import "std/errors"
 
@@ -776,6 +784,204 @@ fn test_draw_copy() {
     testing.expect_eq(n2, 4, "copy full count")
     [_n3, ce3] = draw.copy(dst.aswimage(), image.pt(0, 0), src.asimage(), image.rect(0, 0, 2, 2), 99)
     testing.expect(ce3 != nil, "copy invalid operator")
+}
+
+
+// ---------- gif / jpeg / webp fixtures ----------
+// fixtures are PIL-generated (scripts/gen_image_fixtures.py); lossy
+// formats assert reference pixels within a tolerance — JPEG/VP8
+// output is deterministic but the reference decoder itself is
+// libjpeg-turbo / libwebp and small implementation differences are
+// legitimate.
+
+fn fixture(name: str) -> []byte {
+    return os.readfile_("tests/fixtures/image/" + name) as []byte
+}
+
+fn expect_px(m: image.Image, x: int, y: int, r: int, g: int, b: int, a: int, name: str) {
+    c := atn(m, x, y)
+    testing.expect_eq(c.r, r, name + " r")
+    testing.expect_eq(c.g, g, name + " g")
+    testing.expect_eq(c.b, b, name + " b")
+    testing.expect_eq(c.a, a, name + " a")
+}
+
+fn expect_px_near(m: image.Image, x: int, y: int, r: int, g: int, b: int, a: int, tol: int, name: str) {
+    c := atn(m, x, y)
+    ds := mkslice(int, 4)
+    ds[0] = c.r - r
+    ds[1] = c.g - g
+    ds[2] = c.b - b
+    ds[3] = c.a - a
+    i := 0
+    for i < 4 {
+        if ds[i] < 0 {
+            ds[i] = -ds[i]
+        }
+        testing.expect(ds[i] <= tol, name + " ch" + itoa(i))
+        i = i + 1
+    }
+}
+
+fn test_gif() {
+    // quad.gif: four 4x4 palette quadrants — exact colors
+    [m, e] = gif.decodebytes(fixture("quad.gif"))
+    ck(e, "gif quad")
+    r := m.bounds()
+    testing.expect_eq(r.dx(), 8, "gif quad w")
+    testing.expect_eq(r.dy(), 8, "gif quad h")
+    expect_px(m, 2, 2, 255, 0, 0, 255, "gif quad tl")
+    expect_px(m, 6, 2, 0, 255, 0, 255, "gif quad tr")
+    expect_px(m, 2, 6, 0, 0, 255, 255, "gif quad bl")
+    expect_px(m, 6, 6, 255, 255, 255, 255, "gif quad br")
+    // same bytes through the magic-byte dispatch
+    [dm, de] = image.decodebytes(fixture("quad.gif"))
+    ck(de, "gif dispatch")
+    expect_px(dm, 6, 6, 255, 255, 255, 255, "gif dispatch br")
+    // io.Reader entry
+    sr := slicereader{b: fixture("quad.gif"), i: 0}
+    [rm, re] = gif.decode(sr.asreader())
+    ck(re, "gif reader")
+    expect_px(rm, 0, 0, 255, 0, 0, 255, "gif reader tl")
+    // band87.gif: GIF87a signature, one palette color per row
+    [m2, e2] = gif.decodebytes(fixture("band87.gif"))
+    ck(e2, "gif 87a")
+    expect_px(m2, 0, 0, 255, 0, 0, 255, "gif87 r0")
+    expect_px(m2, 7, 1, 0, 255, 0, 255, "gif87 r1")
+    expect_px(m2, 4, 2, 0, 0, 255, 255, "gif87 r2")
+    expect_px(m2, 3, 3, 255, 255, 0, 255, "gif87 r3")
+    // trans.gif: left half transparent index, right half blue
+    [m3, e3] = gif.decodebytes(fixture("trans.gif"))
+    ck(e3, "gif trans")
+    c0 := atn(m3, 2, 4)
+    testing.expect_eq(c0.a, 0, "gif trans a")
+    expect_px(m3, 6, 4, 0, 0, 255, 255, "gif trans blue")
+    // checker_i.gif: interlaced 2x2 checkerboard
+    [m4, e4] = gif.decodebytes(fixture("checker_i.gif"))
+    ck(e4, "gif interlaced")
+    expect_px(m4, 0, 0, 0, 0, 0, 255, "gifi 00")
+    expect_px(m4, 15, 0, 255, 255, 255, 255, "gifi 15 0")
+    expect_px(m4, 0, 15, 255, 255, 255, 255, "gifi 0 15")
+    expect_px(m4, 15, 15, 0, 0, 0, 255, "gifi 15 15")
+    expect_px(m4, 8, 8, 0, 0, 0, 255, "gifi 88")
+    // errors
+    [_m5, e5] = gif.decodebytes(hx("47494638396104000400800000000000ffffff21f90401000000002c000000000400040000020300"))
+    testing.expect(e5 != nil, "gif truncated data")
+    [_m6, e6] = gif.decodebytes(hx("4e4f5430474946383961"))
+    testing.expect(e6 != nil, "gif bad signature")
+    [_m7, e7] = gif.decodebytes(mkslice(byte, 8))
+    testing.expect(e7 != nil, "gif short")
+}
+
+fn test_jpeg() {
+    // gray.jpg: 8x8 grayscale ramp q90
+    [m, e] = jpeg.decodebytes(fixture("gray.jpg"))
+    ck(e, "jpeg gray")
+    r := m.bounds()
+    testing.expect_eq(r.dx(), 8, "jpeg gray w")
+    testing.expect_eq(r.dy(), 8, "jpeg gray h")
+    expect_px_near(m, 0, 0, 1, 1, 1, 255, 8, "jpeg gray 00")
+    expect_px_near(m, 7, 0, 224, 224, 224, 255, 8, "jpeg gray 70")
+    expect_px_near(m, 0, 7, 28, 28, 28, 255, 8, "jpeg gray 07")
+    expect_px_near(m, 4, 4, 144, 144, 144, 255, 8, "jpeg gray 44")
+    // grad444.jpg: 16x16 4:4:4 gradient q95
+    [m2, e2] = jpeg.decodebytes(fixture("grad444.jpg"))
+    ck(e2, "jpeg 444")
+    expect_px_near(m2, 0, 0, 0, 0, 2, 255, 8, "jpeg444 00")
+    expect_px_near(m2, 15, 0, 239, 0, 120, 255, 8, "jpeg444 15 0")
+    expect_px_near(m2, 0, 15, 1, 240, 120, 255, 8, "jpeg444 0 15")
+    expect_px_near(m2, 15, 15, 240, 240, 238, 255, 8, "jpeg444 15 15")
+    expect_px_near(m2, 8, 8, 128, 128, 130, 255, 8, "jpeg444 88")
+    // photo420.jpg: 32x24 4:2:0 q85
+    [m3, e3] = jpeg.decodebytes(fixture("photo420.jpg"))
+    ck(e3, "jpeg 420")
+    r3 := m3.bounds()
+    testing.expect_eq(r3.dx(), 32, "jpeg 420 w")
+    testing.expect_eq(r3.dy(), 24, "jpeg 420 h")
+    expect_px_near(m3, 0, 0, 0, 2, 195, 255, 8, "jpeg420 00")
+    expect_px_near(m3, 31, 0, 117, 65, 101, 255, 8, "jpeg420 31 0")
+    expect_px_near(m3, 16, 12, 83, 206, 151, 255, 8, "jpeg420 mid")
+    expect_px_near(m3, 24, 18, 127, 34, 105, 255, 8, "jpeg420 24 18")
+    // restart.jpg: 16x16 with restart markers
+    [m4, e4] = jpeg.decodebytes(fixture("restart.jpg"))
+    ck(e4, "jpeg restart")
+    expect_px_near(m4, 0, 0, 2, 2, 186, 255, 8, "jpegrst 00")
+    expect_px_near(m4, 15, 0, 227, 5, 80, 255, 8, "jpegrst 15 0")
+    expect_px_near(m4, 0, 15, 13, 234, 199, 255, 8, "jpegrst 0 15")
+    expect_px_near(m4, 8, 8, 128, 128, 138, 255, 8, "jpegrst 88")
+    // magic-byte dispatch + reader entry
+    [dm, de] = image.decodebytes(fixture("gray.jpg"))
+    ck(de, "jpeg dispatch")
+    expect_px_near(dm, 4, 4, 144, 144, 144, 255, 8, "jpeg dispatch")
+    sr := slicereader{b: fixture("gray.jpg"), i: 0}
+    [rm, re] = jpeg.decode(sr.asreader())
+    ck(re, "jpeg reader")
+    expect_px_near(rm, 7, 7, 252, 252, 252, 255, 8, "jpeg reader")
+    // errors
+    [_m5, e5] = jpeg.decodebytes(hx("ffd8ffe000104a4649460001"))
+    testing.expect(e5 != nil, "jpeg truncated")
+    [_m6, e6] = jpeg.decodebytes(hx("89504e470d0a1a0a"))
+    testing.expect(e6 != nil, "jpeg bad signature")
+}
+
+fn test_webp() {
+    // webp_lossless.webp: 16x16 quadrant colors — exact decode
+    [m, e] = webp.decodebytes(fixture("webp_lossless.webp"))
+    ck(e, "webp lossless")
+    r := m.bounds()
+    testing.expect_eq(r.dx(), 16, "webpll w")
+    testing.expect_eq(r.dy(), 16, "webpll h")
+    expect_px(m, 4, 4, 255, 0, 0, 255, "webpll tl")
+    expect_px(m, 12, 4, 0, 255, 0, 255, "webpll tr")
+    expect_px(m, 4, 12, 0, 0, 255, 255, "webpll bl")
+    expect_px(m, 12, 12, 255, 255, 255, 255, "webpll br")
+    expect_px(m, 0, 0, 255, 0, 0, 255, "webpll 00")
+    expect_px(m, 15, 15, 255, 255, 255, 255, "webpll 15 15")
+    // webp_lossy.webp: same quadrants through VP8 — tolerance covers
+    // the omitted in-loop deblocking filter
+    [m2, e2] = webp.decodebytes(fixture("webp_lossy.webp"))
+    ck(e2, "webp lossy")
+    expect_px_near(m2, 0, 0, 255, 2, 1, 255, 12, "webply 00")
+    expect_px_near(m2, 15, 0, 2, 255, 1, 255, 12, "webply 15 0")
+    expect_px_near(m2, 0, 15, 0, 1, 255, 255, 12, "webply 0 15")
+    expect_px_near(m2, 15, 15, 255, 255, 255, 255, 12, "webply 15 15")
+    expect_px_near(m2, 12, 12, 255, 255, 255, 255, 12, "webply 12 12")
+    // webp_alpha.webp: VP8X + ALPH + lossy VP8 — rgb within
+    // tolerance, alpha channel exact (lossless alpha coding)
+    [m3, e3] = webp.decodebytes(fixture("webp_alpha.webp"))
+    ck(e3, "webp alpha")
+    expect_px_near(m3, 4, 4, 255, 1, 0, 255, 12, "webpa ll")
+    expect_px_near(m3, 12, 4, 3, 0, 255, 128, 12, "webpa lr")
+    c3 := atn(m3, 0, 0)
+    testing.expect_eq(c3.a, 255, "webpa a l")
+    c3 = atn(m3, 15, 15)
+    testing.expect_eq(c3.a, 128, "webpa a r")
+    // webp_alpha_ll.webp: lossless with alpha — fully exact
+    [m4, e4] = webp.decodebytes(fixture("webp_alpha_ll.webp"))
+    ck(e4, "webp alpha lossless")
+    expect_px(m4, 0, 0, 0, 0, 128, 64, "webpall 00")
+    expect_px(m4, 15, 0, 240, 0, 128, 64, "webpall 15 0")
+    expect_px(m4, 8, 8, 128, 128, 128, 255, "webpall 88")
+    expect_px(m4, 4, 4, 64, 64, 128, 255, "webpall 44")
+    expect_px(m4, 15, 15, 240, 240, 128, 64, "webpall 15 15")
+    // dispatch + reader entries
+    [dm, de] = image.decodebytes(fixture("webp_lossless.webp"))
+    ck(de, "webp dispatch")
+    expect_px(dm, 12, 4, 0, 255, 0, 255, "webp dispatch")
+    [dm2, de2] = image.decodebytes(fixture("webp_lossy.webp"))
+    ck(de2, "webp dispatch lossy")
+    expect_px_near(dm2, 4, 4, 255, 2, 1, 255, 12, "webp dispatch ly")
+    sr := slicereader{b: fixture("webp_lossless.webp"), i: 0}
+    [rm, re] = webp.decode(sr.asreader())
+    ck(re, "webp reader")
+    expect_px(rm, 0, 0, 255, 0, 0, 255, "webp reader")
+    // errors: animated, truncated, garbage
+    [_m5, e5] = webp.decodebytes(hx("524946461000000057454250565058580600000001000000000000"))
+    testing.expect(e5 != nil, "webp bad dims/header")
+    [_m6, e6] = webp.decodebytes(fixture("webp_lossy.webp")[0:20])
+    testing.expect(e6 != nil, "webp truncated")
+    [_m7, e7] = webp.decodebytes(hx("89504e470d0a1a0a0000000d"))
+    testing.expect(e7 != nil, "webp not riff")
 }
 
 fn main() {}

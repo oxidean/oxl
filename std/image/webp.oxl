@@ -1,0 +1,1074 @@
+package image
+
+// std/image webp — static WebP decode (see image.oxl for why codecs
+// live in package image). Covers the RIFF/WEBP container walk, VP8L
+// lossless bitstream in full (meta-Huffman entropy codes, color
+// cache, LZ77 backward references with plane-code distances, and all
+// four inverse transforms), VP8 lossy key-frame decode (boolean
+// arithmetic stream, intra predictors, coefficient trees, dequant,
+// inverse DCT/WHT — the loop filter is intentionally skipped, so
+// output is the unfiltered reconstruction and can show blocking on
+// strong quantizers), and ALPH chunks decoded through the same VP8L
+// machinery. Animated WebP (ANIM/ANMF) is rejected, as are
+// non-key-frame VP8 payloads. No encoder.
+import "std/io"
+
+import "std/errors"
+
+import "std/encoding/binary"
+
+// ---------- shared bit machinery ----------
+
+// wbits is the VP8L bit reader — bits LSB-first inside each byte.
+struct wbits { b: []byte, pos: int, n: int }
+
+fn (r mut wbits) get(nbits: int) -> [int, err] {
+    v := 0
+    i := 0
+    for i < nbits {
+        if r.pos >= len(r.b) {
+            return 0, errors.new("webp: truncated bitstream")
+        }
+        v = v | ((r.b[r.pos] / pw2(r.n)) & 1) * pw2(i)
+        r.n = r.n + 1
+        if r.n == 8 {
+            r.n = 0
+            r.pos = r.pos + 1
+        }
+        i = i + 1
+    }
+    return v, nil
+}
+
+// whuf is a canonical prefix-code table — count per code length and
+// symbols sorted by (length, symbol). single marks the one-symbol
+// code which decodes without consuming bits (VP8L rule).
+struct whuf { count: []int, sym: []int, single: int }
+
+// whuf_build constructs the canonical table from code lengths;
+// over-subscribed sets are rejected, incomplete ones accepted (a
+// decode that walks into a missing code fails there).
+fn whuf_build(lengths: []int) -> [whuf, err] {
+    n := len(lengths)
+    count := mkslice(int, 16)
+    total := 0
+    i := 0
+    for i < n {
+        if lengths[i] > 15 {
+            return whuf{count: nil, sym: nil, single: -1}, errors.new("webp: bad code length")
+        }
+        count[lengths[i]] = count[lengths[i]] + 1
+        i = i + 1
+    }
+    total = n - count[0]
+    h := whuf{count: count, sym: mkslice(int, total), single: -1}
+    if total == 0 {
+        return whuf{count: nil, sym: nil, single: -1}, errors.new("webp: empty prefix code")
+    }
+    if total == 1 {
+        i = 0
+        for i < n {
+            if lengths[i] > 0 {
+                h.sym[0] = i
+                h.single = i
+            }
+            i = i + 1
+        }
+        return h, nil
+    }
+    left := 1
+    l := 1
+    for l <= 15 {
+        left = left * 2 - count[l]
+        if left < 0 {
+            return whuf{count: nil, sym: nil, single: -1}, errors.new("webp: over-subscribed prefix code")
+        }
+        l = l + 1
+    }
+    offs := mkslice(int, 16)
+    l = 1
+    for l < 15 {
+        offs[l + 1] = offs[l] + count[l]
+        l = l + 1
+    }
+    i = 0
+    for i < n {
+        if lengths[i] != 0 {
+            h.sym[offs[lengths[i]]] = i
+            offs[lengths[i]] = offs[lengths[i]] + 1
+        }
+        i = i + 1
+    }
+    return h, nil
+}
+
+// whuf_dec reads one symbol — canonical walk, 15-bit cap.
+fn (r mut wbits) whuf_dec(h: whuf) -> [int, err] {
+    if h.single >= 0 {
+        return h.single, nil
+    }
+    code := 0
+    first := 0
+    index := 0
+    l := 1
+    for l <= 15 {
+        [bit, e] = r.get(1)
+        if e != nil {
+            return 0, e
+        }
+        code = code | bit
+        count := h.count[l]
+        if code - count < first {
+            return h.sym[index + (code - first)], nil
+        }
+        index = index + count
+        first = (first + count) * 2
+        code = code * 2
+        l = l + 1
+    }
+    return 0, errors.new("webp: bad prefix code")
+}
+
+// ---------- VP8L ----------
+
+// whuf_read reads one prefix code from the stream — the simple code
+// length code (bit 1) or the normal code length code (bit 0).
+fn (r mut wbits) whuf_read(asize: int) -> [whuf, err] {
+    empty := whuf{count: nil, sym: nil, single: -1}
+    [simple, e] = r.get(1)
+    if e != nil {
+        return empty, e
+    }
+    lengths := mkslice(int, asize)
+    if simple == 1 {
+        [ns, e2] = r.get(1)
+        if e2 != nil {
+            return empty, e2
+        }
+        [first8, e3] = r.get(1)
+        if e3 != nil {
+            return empty, e3
+        }
+        [s0, e4] = r.get(1 + 7 * first8)
+        if e4 != nil {
+            return empty, e4
+        }
+        if s0 >= asize {
+            return empty, errors.new("webp: prefix symbol out of range")
+        }
+        lengths[s0] = 1
+        if ns == 1 {
+            [s1, e5] = r.get(8)
+            if e5 != nil {
+                return empty, e5
+            }
+            if s1 >= asize {
+                return empty, errors.new("webp: prefix symbol out of range")
+            }
+            lengths[s1] = 1
+        }
+        return whuf_build(lengths)
+    }
+    // normal code length code — the 19-slot CL table in its fixed
+    // order, then the code lengths themselves through that code
+    ord := mkslice(int, 19)
+    ord[0] = 17
+    ord[1] = 18
+    ord[2] = 0
+    ord[3] = 1
+    ord[4] = 2
+    ord[5] = 3
+    ord[6] = 4
+    ord[7] = 5
+    ord[8] = 16
+    ord[9] = 6
+    ord[10] = 7
+    ord[11] = 8
+    ord[12] = 9
+    ord[13] = 10
+    ord[14] = 11
+    ord[15] = 12
+    ord[16] = 13
+    ord[17] = 14
+    ord[18] = 15
+    [ncl, e6] = r.get(4)
+    if e6 != nil {
+        return empty, e6
+    }
+    num := 4 + ncl
+    cllen := mkslice(int, 19)
+    i := 0
+    for i < num {
+        [v, e7] = r.get(3)
+        if e7 != nil {
+            return empty, e7
+        }
+        cllen[ord[i]] = v
+        i = i + 1
+    }
+    [clh, e8] = whuf_build(cllen)
+    if e8 != nil {
+        return empty, e8
+    }
+    // optional max-symbol read
+    [usemax, e9] = r.get(1)
+    if e9 != nil {
+        return empty, e9
+    }
+    maxsym := asize
+    if usemax == 1 {
+        [lnb, e10] = r.get(3)
+        if e10 != nil {
+            return empty, e10
+        }
+        nbits := 2 + 2 * lnb
+        [ms, e11] = r.get(nbits)
+        if e11 != nil {
+            return empty, e11
+        }
+        maxsym = 2 + ms
+        if maxsym > asize {
+            return empty, errors.new("webp: bad max symbol count")
+        }
+    }
+    // each coded symbol consumes one slot of maxsym; the emitted
+    // code lengths fill up to the alphabet size — repeats that would
+    // write past it are errors
+    prev := 8
+    got := 0
+    coded := 0
+    for got < asize && coded < maxsym {
+        coded = coded + 1
+        [s, e12] = r.whuf_dec(clh)
+        if e12 != nil {
+            return empty, e12
+        }
+        if s < 16 {
+            lengths[got] = s
+            got = got + 1
+            if s != 0 {
+                prev = s
+            }
+        } else {
+            rep := 0
+            fill := 0
+            if s == 16 {
+                [x, e13] = r.get(2)
+                if e13 != nil {
+                    return empty, e13
+                }
+                rep = 3 + x
+                fill = prev
+            } else if s == 17 {
+                [x, e14] = r.get(3)
+                if e14 != nil {
+                    return empty, e14
+                }
+                rep = 3 + x
+            } else if s == 18 {
+                [x, e15] = r.get(7)
+                if e15 != nil {
+                    return empty, e15
+                }
+                rep = 11 + x
+            } else {
+                return empty, errors.new("webp: bad code length symbol")
+            }
+            if got + rep > asize {
+                return empty, errors.new("webp: code lengths overflow alphabet")
+            }
+            for rep > 0 {
+                lengths[got] = fill
+                got = got + 1
+                rep = rep - 1
+            }
+        }
+    }
+    return whuf_build(lengths)
+}
+
+// wplane maps a decoded distance code (1-based) to a linear pixel
+// distance — codes >120 are literal scanline distances offset by
+// 120; <=120 are the 2-D neighborhood plane codes.
+fn wplane(w: int, code: int) -> int {
+    if code > 120 {
+        return code - 120
+    }
+    c := wcodeplane(code - 1)
+    yoff := c / 16
+    xoff := 8 - (c % 16)
+    d := yoff * w + xoff
+    if d < 1 {
+        d = 1
+    }
+    return d
+}
+
+// wcodeplane is the 120-entry distance-code neighborhood table —
+// each byte packs yoffset<<4 | (8 - xoffset).
+fn wcodeplane(i: int) -> int {
+    t := vhextab(vplanehex(), 120)
+    return t[i]
+}
+
+// wstream decodes one entropy-coded image (w x h) into ARGB ints —
+// the shared machinery for the top ARGB image, the meta/entropy
+// image, and the transform subresolution images. level0 gates the
+// transform loop + meta-prefix section (ARGB role only).
+fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
+    pix := mkslice(int, w * h)
+    // transforms — level0 only, recorded then applied in reverse
+    trtypes := mkslice(int, 0)
+    trbits := mkslice(int, 0)
+    trdata := mkslice(int, 0) // per-transform sub-image pixels, laid end to end
+    trw := mkslice(int, 0)
+    trpal := mkslice(int, 0)
+    trpaln := mkslice(int, 0)
+    trseen := 0
+    if level0 == 1 {
+        for true {
+            [p, e] = r.get(1)
+            if e != nil {
+                return nil, e
+            }
+            if p == 0 {
+                break
+            }
+            [tt, e2] = r.get(2)
+            if e2 != nil {
+                return nil, e2
+            }
+            if (trseen & pw2(tt)) != 0 {
+                return nil, errors.new("webp: duplicate transform")
+            }
+            trseen = trseen | pw2(tt)
+            if tt == 3 {
+                // color indexing: 8-bit size then the palette image
+                [cs, e3] = r.get(8)
+                if e3 != nil {
+                    return nil, e3
+                }
+                ncolors := cs + 1
+                [pal, e4] = r.wstream(ncolors, 1, 0)
+                if e4 != nil {
+                    return nil, e4
+                }
+                // subtraction coding — cumulative per-byte adds
+                // (per-channel, no cross-byte carries)
+                i := 1
+                for i < ncolors {
+                    prev := pal[i - 1]
+                    cur := pal[i]
+                    s := 0
+                    sh := 0
+                    for sh < 32 {
+                        s = s + (((prev / pw2(sh)) + (cur / pw2(sh))) & 255) * pw2(sh)
+                        sh = sh + 8
+                    }
+                    pal[i] = s
+                    i = i + 1
+                }
+                trtypes = push(trtypes, tt)
+                trpal = push(trpal, len(trdata))
+                trpaln = push(trpaln, ncolors)
+                trbits = push(trbits, 0)
+                trw = push(trw, w)
+                j := 0
+                for j < ncolors {
+                    trdata = push(trdata, pal[j])
+                    j = j + 1
+                }
+                // pixel bundling subsamples the effective width
+                wb := 0
+                if ncolors <= 2 {
+                    wb = 3
+                } else if ncolors <= 4 {
+                    wb = 2
+                } else if ncolors <= 16 {
+                    wb = 1
+                }
+                trbits[len(trbits) - 1] = wb
+                w = (w + pw2(wb) - 1) / pw2(wb)
+            } else if tt == 2 {
+                // subtract green — no data
+                trtypes = push(trtypes, tt)
+                trbits = push(trbits, 0)
+                trw = push(trw, 0)
+                trpal = push(trpal, len(trdata))
+                trpaln = push(trpaln, 0)
+            } else {
+                // predictor (0) / color (1): size bits + subres image
+                [sb, e5] = r.get(3)
+                if e5 != nil {
+                    return nil, e5
+                }
+                size_bits := sb + 2
+                tw := (w + pw2(size_bits) - 1) / pw2(size_bits)
+                th := (h + pw2(size_bits) - 1) / pw2(size_bits)
+                [data, e6] = r.wstream(tw, th, 0)
+                if e6 != nil {
+                    return nil, e6
+                }
+                trtypes = push(trtypes, tt)
+                trbits = push(trbits, size_bits)
+                trw = push(trw, tw)
+                trpal = push(trpal, len(trdata))
+                trpaln = push(trpaln, tw * th)
+                j := 0
+                for j < tw * th {
+                    trdata = push(trdata, data[j])
+                    j = j + 1
+                }
+            }
+        }
+    }
+    // color cache — the flag bit precedes the meta section (per
+    // DecodeImageStream: transforms, cache-info, meta-prefix, codes)
+    cache_bits := 0
+    [cc, e10] = r.get(1)
+    if e10 != nil {
+        return nil, e10
+    }
+    if cc == 1 {
+        [cb, e11] = r.get(4)
+        if e11 != nil {
+            return nil, e11
+        }
+        if cb < 1 || cb > 11 {
+            return nil, errors.new("webp: bad color cache size")
+        }
+        cache_bits = cb
+    }
+    // meta prefix codes — ARGB role (level0) only
+    huff_bits := 0
+    huff_image := mkslice(int, 0)
+    huff_w := 0
+    ngroups := 1
+    if level0 == 1 {
+        [m, e7] = r.get(1)
+        if e7 != nil {
+            return nil, e7
+        }
+        if m == 1 {
+            [pb, e8] = r.get(3)
+            if e8 != nil {
+                return nil, e8
+            }
+            huff_bits = pb + 2
+            huff_w = (w + pw2(huff_bits) - 1) / pw2(huff_bits)
+            huff_h := (h + pw2(huff_bits) - 1) / pw2(huff_bits)
+            [ei, e9] = r.wstream(huff_w, huff_h, 0)
+            if e9 != nil {
+                return nil, e9
+            }
+            // remap stored meta codes to a dense 0..ngroups set —
+            // bounds the group table against sparse/malicious codes
+            remap := mkslice(int, 65536)
+            i := 0
+            for i < 65536 {
+                remap[i] = -1
+                i = i + 1
+            }
+            huff_image = ei
+            i = 0
+            for i < huff_w * huff_h {
+                c := (ei[i] / 256) & 65535
+                if remap[c] < 0 {
+                    remap[c] = ngroups - 1
+                    ngroups = ngroups + 1
+                }
+                huff_image[i] = remap[c]
+                i = i + 1
+            }
+            ngroups = ngroups - 1
+        }
+    }
+    // prefix code groups: 5 trees each — G(+len+cache), R, B, A, dist
+    // cache slot count is added only when a cache is actually in use
+    gsiz := 256 + 24
+    if cache_bits > 0 {
+        gsiz = gsiz + pw2(cache_bits)
+    }
+    groups := mkslice(whuf, ngroups * 5)
+    asz := mkslice(int, 5)
+    asz[0] = gsiz
+    asz[1] = 256
+    asz[2] = 256
+    asz[3] = 256
+    asz[4] = 40
+    gi := 0
+    for gi < ngroups {
+        ti := 0
+        for ti < 5 {
+            [hf, e12] = r.whuf_read(asz[ti])
+            if e12 != nil {
+                return nil, e12
+            }
+            groups[gi * 5 + ti] = hf
+            ti = ti + 1
+        }
+        gi = gi + 1
+    }
+    cache := mkslice(int, pw2(cache_bits))
+    i := 0
+    for i < pw2(cache_bits) {
+        cache[i] = 0
+        i = i + 1
+    }
+    // lz77-coded image
+    pos := 0
+    for pos < w * h {
+        // meta code for this pixel's tile
+        grp := 0
+        if huff_bits > 0 {
+            mi := (pos / w / pw2(huff_bits)) * huff_w + (pos % w) / pw2(huff_bits)
+            grp = huff_image[mi]
+            if grp >= ngroups {
+                return nil, errors.new("webp: bad meta code")
+            }
+        }
+        [s, e13] = r.whuf_dec(groups[grp * 5])
+        if e13 != nil {
+            return nil, e13
+        }
+        if s < 256 {
+            // literal — G then R B A
+            [red, e14] = r.whuf_dec(groups[grp * 5 + 1])
+            if e14 != nil {
+                return nil, e14
+            }
+            [blue, e15] = r.whuf_dec(groups[grp * 5 + 2])
+            if e15 != nil {
+                return nil, e15
+            }
+            [alpha, e16] = r.whuf_dec(groups[grp * 5 + 3])
+            if e16 != nil {
+                return nil, e16
+            }
+            pix[pos] = alpha * 16777216 + red * 65536 + s * 256 + blue
+            if cache_bits > 0 {
+                cache[(pix[pos] * 505027772) % 4294967296 / pw2(32 - cache_bits)] = pix[pos]
+            }
+            pos = pos + 1
+        } else if s < 280 {
+            // LZ77 backward reference — length then distance code
+            lcode := s - 256
+            length := lcode + 1
+            if lcode >= 4 {
+                eb := (lcode - 2) / 2
+                off := (2 + (lcode & 1)) * pw2(eb)
+                [x, e17] = r.get(eb)
+                if e17 != nil {
+                    return nil, e17
+                }
+                length = off + x + 1
+            }
+            [dsym, e18] = r.whuf_dec(groups[grp * 5 + 4])
+            if e18 != nil {
+                return nil, e18
+            }
+            dcode := dsym + 1
+            if dsym >= 4 {
+                eb := (dsym - 2) / 2
+                off := (2 + (dsym & 1)) * pw2(eb)
+                [x, e19] = r.get(eb)
+                if e19 != nil {
+                    return nil, e19
+                }
+                dcode = off + x + 1
+            }
+            dist := wplane(w, dcode)
+            if dist > pos {
+                return nil, errors.new("webp: bad backward reference")
+            }
+            i := 0
+            for i < length {
+                if pos >= w * h {
+                    return nil, errors.new("webp: backward reference overflow")
+                }
+                pix[pos] = pix[pos - dist]
+                if cache_bits > 0 {
+                    cache[(pix[pos] * 505027772) % 4294967296 / pw2(32 - cache_bits)] = pix[pos]
+                }
+                pos = pos + 1
+                i = i + 1
+            }
+        } else {
+            // color cache
+            if cache_bits == 0 || s - 280 >= pw2(cache_bits) {
+                return nil, errors.new("webp: bad color cache index")
+            }
+            pix[pos] = cache[s - 280]
+            pos = pos + 1
+        }
+    }
+    // inverse transforms, last-read first
+    ti := len(trtypes) - 1
+    for ti >= 0 {
+        tt := trtypes[ti]
+        if tt == 2 {
+            // add green to red+blue
+            i := 0
+            for i < w * h {
+                g := (pix[i] / 256) & 255
+                r8 := ((pix[i] / 65536) & 255) + g & 255
+                b8 := (pix[i] & 255) + g & 255
+                pix[i] = pix[i] & 4278255360 | r8 * 65536 | b8
+                i = i + 1
+            }
+        } else if tt == 3 {
+            pix = wpalette(pix, w, trw[ti], h, trbits[ti], trdata[trpal[ti]:trpal[ti] + trpaln[ti]])
+            w = trw[ti]
+        } else if tt == 0 {
+            wpred(pix, w, h, trbits[ti], trw[ti], trdata[trpal[ti]:trpal[ti] + trpaln[ti]])
+        } else if tt == 1 {
+            wcolortx(pix, w, h, trbits[ti], trw[ti], trdata[trpal[ti]:trpal[ti] + trpaln[ti]])
+        }
+        ti = ti - 1
+    }
+    return pix, nil
+}
+
+// wpalette applies the color-indexing inverse: each pixel's green
+// byte holds width_bits-packed palette indices, LSB-first. The
+// packed plane is w wide; the real image is ow wide (dw*per >= ow —
+// tail padding is cropped).
+fn wpalette(pix: []int, w: int, ow: int, h: int, wbits: int, pal: []int) -> []int {
+    if wbits == 0 {
+        i := 0
+        for i < len(pix) {
+            idx := (pix[i] / 256) & 255
+            if idx < len(pal) {
+                pix[i] = pal[idx]
+            } else {
+                pix[i] = 0
+            }
+            i = i + 1
+        }
+        return pix
+    }
+    // unbundle: the packed image is w wide, ow <= w*per real pixels
+    per := pw2(wbits)
+    bpp := 8 / per
+    mask := pw2(bpp) - 1
+    out := mkslice(int, ow * h)
+    y := 0
+    for y < h {
+        x := 0
+        for x < ow {
+            src := pix[y * w + x / per]
+            g := (src / 256) & 255
+            idx := g / pw2(x % per * bpp) & mask
+            if idx < len(pal) {
+                out[y * ow + x] = pal[idx]
+            } else {
+                out[y * ow + x] = 0
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return out
+}
+
+// wavg2 is the per-channel floor average of two ARGB pixels.
+fn wavg2(a: int, b: int) -> int {
+    av := 0
+    sh := 0
+    for sh < 32 {
+        av = av | ((((a / pw2(sh)) & 255) + ((b / pw2(sh)) & 255)) / 2) * pw2(sh)
+        sh = sh + 8
+    }
+    return av
+}
+
+// wsign8 reinterprets a byte as two's complement.
+fn wsign8(v: int) -> int {
+    if v >= 128 {
+        return v - 256
+    }
+    return v
+}
+
+// wpred applies the predictor-transform inverse: residual += pred
+// per channel, where each 2^bits tile's mode comes from the subimage
+// green byte. Border rules: (0,0) predicts black, top row predicts
+// L, left column predicts T.
+fn wpred(pix: []int, w: int, h: int, bits: int, tw: int, modes: []int) {
+    bs := pw2(bits)
+    pos := 0
+    y := 0
+    for y < h {
+        x := 0
+        for x < w {
+            mode := (modes[y / bs * tw + x / bs] / 256) & 255
+            pred := 0
+            if x == 0 && y == 0 {
+                pred = 4278190080 // 0xff000000
+            } else if y == 0 {
+                pred = pix[pos - 1]
+            } else if x == 0 {
+                pred = pix[pos - w]
+            } else {
+                l := pix[pos - 1]
+                t := pix[pos - w]
+                tr := pix[pos - w + 1]
+                tl := pix[pos - w - 1]
+                if mode == 0 {
+                    pred = 4278190080
+                } else if mode == 1 {
+                    pred = l
+                } else if mode == 2 {
+                    pred = t
+                } else if mode == 3 {
+                    pred = tr
+                } else if mode == 4 {
+                    pred = tl
+                } else if mode == 5 {
+                    pred = wavg2(wavg2(l, tr), t)
+                } else if mode == 6 {
+                    pred = wavg2(l, tl)
+                } else if mode == 7 {
+                    pred = wavg2(l, t)
+                } else if mode == 8 {
+                    pred = wavg2(tl, t)
+                } else if mode == 9 {
+                    pred = wavg2(t, tr)
+                } else if mode == 10 {
+                    pred = wavg2(wavg2(l, tl), wavg2(t, tr))
+                } else if mode == 11 {
+                    // Select(L, T, TL) — closer Manhattan distance
+                    pa := 0
+                    pb := 0
+                    sh := 0
+                    for sh < 32 {
+                        lc := (l / pw2(sh)) & 255
+                        tc := (t / pw2(sh)) & 255
+                        tlc := (tl / pw2(sh)) & 255
+                        p := lc + tc - tlc
+                        da := p - lc
+                        if da < 0 {
+                            da = -da
+                        }
+                        db := p - tc
+                        if db < 0 {
+                            db = -db
+                        }
+                        pa = pa + da
+                        pb = pb + db
+                        sh = sh + 8
+                    }
+                    if pa < pb {
+                        pred = l
+                    } else {
+                        pred = t
+                    }
+                } else if mode == 12 {
+                    // clamp(l + t - tl) per channel
+                    v := 0
+                    sh := 0
+                    for sh < 32 {
+                        c := ((l / pw2(sh)) & 255) + ((t / pw2(sh)) & 255) - ((tl / pw2(sh)) & 255)
+                        v = v | jclamp8(c) * pw2(sh)
+                        sh = sh + 8
+                    }
+                    pred = v
+                } else {
+                    // ClampAddSubtractHalf(avg(l,t), tl) per channel
+                    ave := wavg2(l, t)
+                    v := 0
+                    sh := 0
+                    for sh < 32 {
+                        a := (ave / pw2(sh)) & 255
+                        b2 := (tl / pw2(sh)) & 255
+                        c := a + (a - b2) / 2
+                        v = v | jclamp8(c) * pw2(sh)
+                        sh = sh + 8
+                    }
+                    pred = v
+                }
+            }
+            // residual + pred per channel, mod 256
+            res := pix[pos]
+            v := 0
+            sh := 0
+            for sh < 32 {
+                v = v | (((res / pw2(sh)) & 255) + ((pred / pw2(sh)) & 255) & 255) * pw2(sh)
+                sh = sh + 8
+            }
+            pix[pos] = v
+            pos = pos + 1
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// wcolortx applies the color-transform inverse: red += d(g2r, g);
+// blue += d(g2b, g); blue += d(r2b, newred). The subimage pixel packs
+// r2b in red, g2b in green, g2r in blue.
+fn wcolortx(pix: []int, w: int, h: int, bits: int, tw: int, ctes: []int) {
+    bs := pw2(bits)
+    pos := 0
+    y := 0
+    for y < h {
+        x := 0
+        for x < w {
+            cte := ctes[y / bs * tw + x / bs]
+            g2r := wsign8(cte & 255)
+            g2b := wsign8((cte / 256) & 255)
+            r2b := wsign8((cte / 65536) & 255)
+            red := (pix[pos] / 65536) & 255
+            green := (pix[pos] / 256) & 255
+            blue := pix[pos] & 255
+            red = red + wcdelta(g2r, green) & 255
+            blue = blue + wcdelta(g2b, green) + wcdelta(r2b, red) & 255
+            pix[pos] = pix[pos] & 4278255360 | red * 65536 | blue
+            pos = pos + 1
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// wcdelta is ColorTransformDelta — (t*c)>>5 with arithmetic shift,
+// both operands signed-8.
+fn wcdelta(t: int, c: int) -> int {
+    s := t * wsign8(c)
+    if s < 0 {
+        return -((-s + 31) / 32)
+    }
+    return s / 32
+}
+
+// ---------- RIFF container ----------
+
+// wchunk is one RIFF chunk's identity + payload range.
+struct wchunk { four: str, off: int, n: int }
+
+// wchunks walks the RIFF chunk list collecting (fourcc, off, len).
+fn wchunks(b: []byte) -> [[]wchunk, err] {
+    if len(b) < 12 || b[0] != 82 || b[1] != 73 || b[2] != 70 || b[3] != 70 || b[8] != 87 || b[9] != 69 || b[10] != 66 || b[11] != 80 {
+        return nil, errors.new("webp: bad signature")
+    }
+    out := mkslice(wchunk, 0)
+    pos := 12
+    for pos + 8 <= len(b) {
+        four := b[pos:pos + 4] as str
+        n := binary.le_u32(b, pos + 4)
+        if pos + 8 + n > len(b) {
+            return nil, errors.new("webp: truncated chunk")
+        }
+        out = push(out, wchunk{four: four, off: pos + 8, n: n})
+        pos = pos + 8 + n + n % 2 // chunks pad to even
+    }
+    return out, nil
+}
+
+// webp_run decodes a static WebP — walks chunks for VP8X flags,
+// ALPH, and the VP8 /VP8L bitstream chunk.
+fn webp_run(b: []byte) -> [Image, err] {
+    [ch, e] = wchunks(b)
+    if e != nil {
+        return nil, e
+    }
+    vp8off := -1
+    vp8n := 0
+    vp8loff := -1
+    vp8ln := 0
+    alphoff := -1
+    alphn := 0
+    anim := 0
+    i := 0
+    for i < len(ch) {
+        c := ch[i]
+        if c.four == "VP8X" {
+            if c.n < 10 {
+                return nil, errors.new("webp: bad VP8X chunk")
+            }
+            if (b[c.off] & 2) != 0 {
+                anim = 1
+            }
+        } else if c.four == "ANIM" || c.four == "ANMF" {
+            anim = 1
+        } else if c.four == "ALPH" {
+            alphoff = c.off
+            alphn = c.n
+        } else if c.four == "VP8 " {
+            vp8off = c.off
+            vp8n = c.n
+        } else if c.four == "VP8L" {
+            vp8loff = c.off
+            vp8ln = c.n
+        }
+        i = i + 1
+    }
+    if anim == 1 {
+        return nil, errors.new("webp: animated images not supported")
+    }
+    if vp8loff >= 0 {
+        return vp8l_run(b[vp8loff:vp8loff + vp8ln])
+    }
+    if vp8off < 0 {
+        return nil, errors.new("webp: missing image data")
+    }
+    [m, e2] = vp8_nrgba(b[vp8off:vp8off + vp8n])
+    if e2 != nil {
+        return nil, e2
+    }
+    if alphoff >= 0 {
+        r := m.bounds()
+        ae := walpha(b, alphoff, alphn, m.pix, r.dx(), r.dy())
+        if ae != nil {
+            return nil, ae
+        }
+    }
+    let mi: Image = m
+    return mi, nil
+}
+
+// walpha decodes an ALPH chunk and merges the alpha plane into pix —
+// the NRGBA backing of the decoded lossy image (w x h, a=255).
+fn walpha(b: []byte, off: int, n: int, pix: []byte, w: int, h: int) -> err {
+    if n < 1 {
+        return errors.new("webp: bad alpha chunk")
+    }
+    flags := b[off]
+    method := flags & 3
+    filter := (flags / 4) & 3
+    alpha := mkslice(byte, w * h)
+    if method == 0 {
+        if n < 1 + w * h {
+            return errors.new("webp: truncated alpha data")
+        }
+        i := 0
+        for i < w * h {
+            alpha[i] = b[off + 1 + i]
+            i = i + 1
+        }
+    } else {
+        // VP8L-compressed alpha plane — the stream starts right at
+        // the bit level (no 0x2F signature, canvas dims); the green
+        // channel of the decoded pixels carries alpha
+        rb := wbits{b: b[off + 1:off + n], pos: 0, n: 0}
+        [ap, e] = rb.wstream(w, h, 1)
+        if e != nil {
+            return e
+        }
+        i := 0
+        for i < w * h {
+            alpha[i] = (ap[i] / 256) & 255
+            i = i + 1
+        }
+    }
+    // unfilter
+    if filter != 0 {
+        y := 0
+        for y < h {
+            x := 0
+            for x < w {
+                i := y * w + x
+                if filter == 1 {
+                    if x > 0 {
+                        alpha[i] = alpha[i] + alpha[i - 1] & 255
+                    }
+                } else if filter == 2 {
+                    if y > 0 {
+                        alpha[i] = alpha[i] + alpha[i - w] & 255
+                    }
+                } else {
+                    // gradient: clamp(left + top - topleft)
+                    l := 0
+                    t := 0
+                    tl := 0
+                    if x > 0 {
+                        l = alpha[i - 1]
+                    }
+                    if y > 0 {
+                        t = alpha[i - w]
+                    }
+                    if x > 0 && y > 0 {
+                        tl = alpha[i - w - 1]
+                    }
+                    alpha[i] = alpha[i] + jclamp8(l + t - tl) & 255
+                }
+                x = x + 1
+            }
+            y = y + 1
+        }
+    }
+    i := 0
+    for i < w * h {
+        pix[i * 4 + 3] = alpha[i]
+        i = i + 1
+    }
+    return nil
+}
+
+// vp8l_run decodes a VP8L chunk payload (0x2F + bitstream).
+fn vp8l_run(b: []byte) -> [Image, err] {
+    if len(b) < 5 || b[0] != 47 {
+        return nil, errors.new("webp: bad VP8L signature")
+    }
+    r := wbits{b: b, pos: 1, n: 0}
+    [w0, e] = r.get(14)
+    if e != nil {
+        return nil, e
+    }
+    [h0, e2] = r.get(14)
+    if e2 != nil {
+        return nil, e2
+    }
+    w := w0 + 1
+    h := h0 + 1
+    [_a, e3] = r.get(1)
+    if e3 != nil {
+        return nil, e3
+    }
+    [ver, e4] = r.get(3)
+    if e4 != nil {
+        return nil, e4
+    }
+    if ver != 0 {
+        return nil, errors.new("webp: bad VP8L version")
+    }
+    if w <= 0 || h <= 0 || !image_dims_ok(w, h) {
+        return nil, errors.new("webp: image dimensions exceed limits")
+    }
+    [pix, e5] = r.wstream(w, h, 1)
+    if e5 != nil {
+        return nil, e5
+    }
+    m := new(new_nrgba(rect(0, 0, w, h)))
+    i := 0
+    for i < w * h {
+        m.pix[i * 4] = (pix[i] / 65536) & 255
+        m.pix[i * 4 + 1] = (pix[i] / 256) & 255
+        m.pix[i * 4 + 2] = pix[i] & 255
+        m.pix[i * 4 + 3] = (pix[i] / 16777216) & 255
+        i = i + 1
+    }
+    let mi: Image = m
+    return mi, nil
+}
+
+// vp8_run is the lossy half — defined in webp_vp8.oxl in this same
+// package.
+
+/// webp_decode decodes a static WebP stream — the io.Reader entry
+/// over webp_decodebytes.
+fn webp_decode(r: io.Reader) -> [Image, err] {
+    [data, e] = image_readall(r)
+    if e != nil {
+        return nil, e
+    }
+    return webp_decodebytes(data as []byte)
+}
+
+/// webp_decodebytes decodes a static WebP held in memory.
+fn webp_decodebytes(b: []byte) -> [Image, err] {
+    if len(b) > image_max_encoded {
+        return nil, errors.new("image: encoded input exceeds size limit")
+    }
+    return webp_run(b)
+}

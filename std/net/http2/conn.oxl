@@ -474,6 +474,12 @@ fn (c mut Conn) pump_unwait() {
 
 fn (c mut Conn) pump_data(id: int, payload: []byte, end_stream: bool) -> err {
     pos := 0
+    // one defer for the whole pump: pump_wait toggles per wait
+    // iteration, and a cancel-unwind through read_event must not
+    // leave it set — a stale kind-8 synthesis would corrupt every
+    // later consumer read on this conn. Function-scoped defer
+    // inside the loop would accumulate one entry per WINDOW_UPDATE.
+    defer c.pump_unwait()
     for pos < len(payload) {
         i := stream_index(c, id)
         if i < 0 || c.streams[i].local_closed != 0 {
@@ -491,10 +497,6 @@ fn (c mut Conn) pump_data(id: int, payload: []byte, end_stream: bool) -> err {
             // the window credit IS the wake-up the pump is waiting
             // for; normal consumers never see the synthetic event.
             c.pump_wait = 1
-            // defer so a cancel-unwind through read_event can't leave
-            // the flag set — stale kind-8 synthesis would corrupt
-            // every later consumer read on this conn
-            defer c.pump_unwait()
             [event, re] = c.read_event()
             c.pump_wait = 0
             if re != nil {
@@ -525,10 +527,19 @@ fn (c mut Conn) pump_data(id: int, payload: []byte, end_stream: bool) -> err {
             return e
         }
         pos = pos + n
+        // productive sends prove the peer is healthy — reset the
+        // cumulative control-frame bound so a long body fed by many
+        // small legal WINDOW_UPDATEs can't trip the flood cap
+        c.ctrl_skips = 0
     }
     return nil
 }
 
+/// send_body pumps payload with END_STREAM. While the peer's windows
+/// are exhausted the pump queues inbound non-window frames — bounded
+/// at 100 events / 65536 bytes — so a peer flooding traffic ahead of
+/// its WINDOW_UPDATEs fails the write with "pending event limit
+/// exceeded" rather than stalling forever.
 fn (c mut Conn) send_body(id: int, payload: []byte) -> err {
     if len(payload) == 0 {
         return c.send_data(id, mkslice(byte, 0), true)
@@ -628,7 +639,12 @@ fn (c mut Conn) next_event() -> [Event, err] {
 /// the socket has bytes pending. On TLS conns the check is at the
 /// ciphertext level — bytes pending, not a whole decodable frame. A
 /// conn without a pollable fd (timeout_fd < 0, e.g. an in-memory
-/// transport) can only report queued events.
+/// transport) can only report queued events. Readiness is
+/// TRANSPORT-level, not event-level: a partial frame makes this true
+/// while next_event() still blocks. On TLS conns the probe is at the
+/// ciphertext layer — decrypted bytes buffered inside the TLS session
+/// are invisible here, so this can report false while a buffered
+/// plaintext event waits; drain via next_event() when that matters.
 fn (c ref Conn) readable() -> bool {
     if len(c.pending_events) > 0 {
         return true
@@ -642,8 +658,12 @@ fn (c ref Conn) readable() -> bool {
 /// poll_read waits up to timeout_ms for the transport to become
 /// readable: 1 when an event is queued or bytes are pending, 0 when
 /// the wait timed out, err on failure. The wait is clamped to the
-/// conn's read deadline when one is armed. Like readable, the socket
-/// check on TLS conns is at the ciphertext level.
+/// conn's read deadline when one is armed. Readiness is
+/// TRANSPORT-level (a partial frame counts) and, on TLS conns,
+/// ciphertext-level — plaintext buffered inside the TLS session is
+/// invisible, so 0 does not prove next_event() would block. The call
+/// blocks the calling worker for the full timeout; it is a polling
+/// primitive, not a suspending wait.
 fn (c ref Conn) poll_read(timeout_ms: int) -> [int, err] {
     if len(c.pending_events) > 0 {
         return 1, nil
@@ -695,6 +715,17 @@ fn (c mut Conn) read_event() -> [Event, err] {
                 e = c.write_frame(FrameHeader{length: 0, kind: 4, flags: 1, stream_id: 0}, mkslice(byte, 0))
                 if e != nil {
                     return bad_event(e)
+                }
+                // SETTINGS_INITIAL_WINDOW_SIZE grants stream send
+                // credit exactly like WINDOW_UPDATE — a pump waiting
+                // on window must wake on it too, or a peer that
+                // adjusts windows mid-upload leaves the write asleep
+                if c.pump_wait != 0 {
+                    c.ctrl_skips = c.ctrl_skips + 1
+                    if c.ctrl_skips > 65536 {
+                        return bad_event(errors.new("http2: control frame flood"))
+                    }
+                    return Event{last_stream_id: 0, flow_bytes: 0, stream_id: 0, kind: 8, flags: h.flags, trailers: false, headers: mkslice(Header, 0), payload: mkslice(byte, 0)}, nil
                 }
             } else if h.length != 0 {
                 return bad_event(errors.new("http2: SETTINGS ack with payload"))

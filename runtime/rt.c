@@ -4090,24 +4090,27 @@ int64_t rt_sock_close(int64_t fd) {
  * the subsequent read surfaces it), 0 on timeout, -errno on failure */
 int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
 #ifdef _WIN32
-    /* select()'s FD_SET is UB for handles >= FD_SETSIZE — refuse
-     * honestly instead of corrupting the fd_set */
-    if ((SOCKET)fd >= FD_SETSIZE) return -(int64_t)WSAEINVAL;
-    fd_set r;
-    FD_ZERO(&r);
-    FD_SET((SOCKET)fd, &r);
-    /* negative would wrap to a huge DWORD — clamp to "no wait" */
+    /* WSAPoll, not select(): FD_SETSIZE bounds the fd_set ENTRY COUNT,
+     * not the numeric SOCKET value — a high-valued handle is legal.
+     * Same primitive rt_sock_connect_ipv4 already uses. */
+    if (fd < 0) return -(int64_t)WSAEINVAL;
+    /* negative would wrap to a huge INT — clamp to "no wait" */
     if (tmo_ms < 0) tmo_ms = 0;
     if (tmo_ms > 2147483647) tmo_ms = 2147483647;
-    struct timeval tv;
-    tv.tv_sec = (long)(tmo_ms / 1000);
-    tv.tv_usec = (long)((tmo_ms % 1000) * 1000);
-    int n = select(0, &r, NULL, NULL, &tv);
-    return n < 0 ? -(int64_t)WSAGetLastError() : (int64_t)n;
+    WSAPOLLFD pfd;
+    pfd.fd = (SOCKET)fd;
+    pfd.events = POLLRDNORM;
+    pfd.revents = 0;
+    int n = WSAPoll(&pfd, 1, (INT)tmo_ms);
+    if (n < 0) return -((int64_t)WSAGetLastError() | RT_GLE_TAG);
+    /* revents error/hup bits still mean "a read would not block" —
+     * the subsequent read surfaces the real condition */
+    return (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) ? 1 : 0;
 #else
     /* negative fd matches the Windows lane's WSAEINVAL refusal —
-     * poll(2) would silently skip the entry and look like a timeout */
-    if (fd < 0) return -(int64_t)EINVAL;
+     * poll(2) would silently skip the entry and look like a timeout;
+     * beyond INT_MAX truncates p.fd the same way */
+    if (fd < 0 || fd > 2147483647) return -(int64_t)EINVAL;
     struct pollfd p;
     p.fd = (int)fd;
     p.events = POLLIN;
@@ -4117,7 +4120,13 @@ int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
      * clamp both ends (Windows lane maps negative to "no wait") */
     int tmo = tmo_ms > 2147483647 ? 2147483647 : (int)tmo_ms;
     if (tmo < 0) tmo = 0;
-    if (poll(&p, 1, tmo) < 0) return -(int64_t)errno;
+    /* EINTR: a caught signal must not fail the wait — retry; the
+     * re-armed timeout can over-wait by at most the signal latency */
+    int rc;
+    do {
+        rc = poll(&p, 1, tmo);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) return -(int64_t)errno;
     if (p.revents & POLLNVAL) return -(int64_t)EBADF;
     return p.revents ? 1 : 0;
 #endif

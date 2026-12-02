@@ -79,7 +79,6 @@ struct Client { endpoint: Endpoint, timeout_ms: int, tls_config: tls.Config }
 struct Call {
     conn: own http2.Conn,
     stream_id: int,
-    tx_bytes: int,
     rx: []byte,
     response_headers: []Metadata,
     response_trailers: []Metadata,
@@ -312,7 +311,7 @@ fn (client ref Client) begin(path: str, metadata: []Metadata) -> [own Call, err]
         release_call_slot()
         return nil, errors.wrap("grpc: open RPC stream", oe)
     }
-    return new(Call{conn: conn, stream_id: id, tx_bytes: 0, rx: mkslice(byte, 0), response_headers: mkslice(Metadata, 0), response_trailers: mkslice(Metadata, 0), response_metadata_bytes: 0, response_metadata_fields: 0, status: empty_status(), got_status: false, finished: false, cancelled: false, send_closed: false, slot_owned: true, got_content_type: false}), nil
+    return new(Call{conn: conn, stream_id: id, rx: mkslice(byte, 0), response_headers: mkslice(Metadata, 0), response_trailers: mkslice(Metadata, 0), response_metadata_bytes: 0, response_metadata_fields: 0, status: empty_status(), got_status: false, finished: false, cancelled: false, send_closed: false, slot_owned: true, got_content_type: false}), nil
 }
 
 fn append_bytes(dst: []byte, src: []byte) -> []byte {
@@ -379,7 +378,6 @@ fn (call mut Call) send_message(message: []byte) -> err {
     if e != nil {
         return call.fail_send("send message", e)
     }
-    call.tx_bytes = call.tx_bytes + len(frame)
     return nil
 }
 

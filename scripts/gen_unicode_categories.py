@@ -14,6 +14,11 @@
 import sys
 import unicodedata
 
+# the generated tables are only meaningful against the Unicode version
+# they were cut from — refuse to emit on any other
+assert unicodedata.unidata_version == "16.0.0", \
+    "unicodedata %s != pinned 16.0.0 — regenerate on the pinned Python" % unicodedata.unidata_version
+
 OUT = "std/regexp/unicode_tables.oxl"
 MAXCP = 0x10FFFF
 

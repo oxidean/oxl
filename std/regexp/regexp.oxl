@@ -736,6 +736,12 @@ fn pa_class(p: mut Par) -> [int, err] {
             continue
         }
         first = 0
+        // \p-style escapes merge whole interval tables per item —
+        // bound the accumulator so a hostile pattern can't pin
+        // unbounded memory before norm_ranges ever runs
+        if len(rg.lo) > 65536 {
+            return 0, perr("character class too large")
+        }
         // posix named class
         if byteat(p.s, p.pos) == 91 && p.pos + 1 < len(p.s) && byteat(p.s, p.pos + 1) == 58 {
             e := pa_posix(p, rg)
@@ -749,6 +755,12 @@ fn pa_class(p: mut Par) -> [int, err] {
             return 0, e
         }
         if c == -2 {
+            // a class escape can't anchor a range — `[\p{L}-a]` would
+            // otherwise parse `-a` as literal chars, silently widening
+            // the class. `-` before `]` stays a literal hyphen.
+            if p.pos < len(p.s) && byteat(p.s, p.pos) == 45 && p.pos + 1 < len(p.s) && byteat(p.s, p.pos + 1) != 93 {
+                return 0, perr("invalid character class range")
+            }
             continue // \d-style merge, no range continuation
         }
         // range? `-` then a char that isn't the closing ]

@@ -681,4 +681,13 @@ fn test_unicode_errors() {
     testing.expect(e12 != nil, "err \\P{} empty")
     [r13, e13] = regexp.compile("\\p{lu}")
     testing.expect(e13 != nil, "err \\p{lu} lowercase name")
+    // a class escape can't anchor a range — `[\p{L}-a]` must error,
+    // not silently widen to L + '-'..'a'
+    [r14, e14] = regexp.compile("[\\p{L}-a]")
+    testing.expect(e14 != nil, "err [\\p{L}-a] range after class escape")
+    [r15, e15] = regexp.compile("[a-\\p{L}]")
+    testing.expect(e15 != nil, "err [a-\\p{L}] class escape endpoint")
+    // `-` before `]` stays a legal literal hyphen
+    [r16, e16] = regexp.compile("[\\p{L}-]")
+    testing.expect(e16 == nil, "ok [\\p{L}-] literal hyphen")
 }

@@ -1,0 +1,422 @@
+package image
+
+// std/image gif — the GIF half of package image's codec surface (see
+// image.oxl for why the formats live here). Decode covers the first
+// frame only, per the std surface's scope: GIF87a/GIF89a headers, the
+// logical screen descriptor, global and local color tables, graphic
+// control extensions (the first frame's transparency flag + index are
+// honored), LZW decompression over sub-block data, and the 4-pass
+// interlace ordering. The frame lands on a logical-screen-sized NRGBA
+// canvas — the screen's background color, or transparent black when
+// the GCE marks an index transparent. Animation (second and later
+// frames), disposal semantics, and plain-text/comment/application
+// extension payloads are out of scope — trailing blocks are skipped
+// or ignored once the first frame decodes. No encoder.
+import "std/io"
+
+import "std/errors"
+
+import "std/encoding/binary"
+
+import "std/image/color"
+
+// gif_tab is a decoded color table plus the stream position past it —
+// oxl multi-returns are [T, err] only, so position + payload ride in
+// a struct.
+struct gif_tab { ct: []byte, pos: int }
+
+// gif_blk is a sub-block payload plus the position past its 0
+// terminator.
+struct gif_blk { data: []byte, pos: int }
+
+// gif_ct grabs 2^(n+1) palette entries at b[pos:pos+3n] — the shared
+// reader for global and local color tables.
+fn gif_ct(b: []byte, pos: int, packed: int) -> [gif_tab, err] {
+    n := pw2((packed & 7) + 1)
+    if pos + 3 * n > len(b) {
+        return gif_tab{ct: nil, pos: 0}, errors.new("gif: truncated color table")
+    }
+    ct := mkslice(byte, 3 * n)
+    i := 0
+    for i < 3 * n {
+        ct[i] = b[pos + i]
+        i = i + 1
+    }
+    return gif_tab{ct: ct, pos: pos + 3 * n}, nil
+}
+
+// gif_subs concatenates the data sub-blocks at b[pos] — each a length
+// byte plus that many payload bytes, terminated by a 0 block.
+fn gif_subs(b: []byte, pos: int) -> [gif_blk, err] {
+    out := mkslice(byte, 0)
+    for true {
+        if pos >= len(b) {
+            return gif_blk{data: nil, pos: 0}, errors.new("gif: truncated sub-blocks")
+        }
+        n := b[pos]
+        pos = pos + 1
+        if pos + n > len(b) {
+            return gif_blk{data: nil, pos: 0}, errors.new("gif: truncated sub-block data")
+        }
+        i := 0
+        for i < n {
+            out = push(out, b[pos + i])
+            i = i + 1
+        }
+        pos = pos + n
+        if n == 0 {
+            return gif_blk{data: out, pos: pos}, nil
+        }
+    }
+    return gif_blk{data: nil, pos: 0}, errors.new("gif: unreachable")
+}
+
+// gif_skip hops over one extension's sub-blocks without keeping the
+// payload — pos sits on the first block-size byte.
+fn gif_skip(b: []byte, pos: int) -> [int, err] {
+    for true {
+        if pos >= len(b) {
+            return 0, errors.new("gif: truncated extension")
+        }
+        n := b[pos]
+        pos = pos + 1 + n
+        if pos > len(b) {
+            return 0, errors.new("gif: truncated extension data")
+        }
+        if n == 0 {
+            return pos, nil
+        }
+    }
+    return 0, errors.new("gif: unreachable")
+}
+
+// gif_first walks code's prefix chain to the root literal — the k in
+// LZW's prev+k append and KwKwK's repeated char.
+fn gif_first(prefix: []int, code: int) -> int {
+    c := code
+    for prefix[c] >= 0 {
+        c = prefix[c]
+    }
+    return c
+}
+
+// gif_emit pushes the expansion of code onto out (the chain walk
+// yields the string back-to-front, so it's buffered and reversed).
+fn gif_emit(prefix: []int, suffix: []byte, code: int, out: []byte) -> []byte {
+    tmp := mkslice(byte, 0)
+    c := code
+    for prefix[c] >= 0 {
+        tmp = push(tmp, suffix[c])
+        c = prefix[c]
+    }
+    out = push(out, c)
+    i := len(tmp) - 1
+    for i >= 0 {
+        out = push(out, tmp[i])
+        i = i - 1
+    }
+    return out
+}
+
+// gif_lzw decodes the GIF LZW stream in data (LSB-first bit packing,
+// mincs the LZW minimum code size) into pixel indices, stopping at
+// the EOI code or once `need` indices have landed — a stream that
+// over-fills the frame is fine to cut short for first-frame decode.
+fn gif_lzw(data: []byte, mincs: int, need: int) -> [[]byte, err] {
+    if mincs < 2 || mincs > 8 {
+        return nil, errors.new("gif: bad lzw minimum code size")
+    }
+    clear := pw2(mincs)
+    eoi := clear + 1
+    prefix := mkslice(int, 4096)
+    suffix := mkslice(byte, 4096)
+    i := 0
+    for i < clear {
+        prefix[i] = -1
+        suffix[i] = i
+        i = i + 1
+    }
+    for i < 4096 {
+        prefix[i] = -1
+        i = i + 1
+    }
+    codesize := mincs + 1
+    next := eoi + 1
+    out := mkslice(byte, 0)
+    prev := -1
+    // LSB-first bit cursor over the sub-block payload
+    bitpos := 0
+    for true {
+        if bitpos + codesize > len(data) * 8 {
+            return nil, errors.new("gif: truncated image data")
+        }
+        code := 0
+        j := 0
+        for j < codesize {
+            code = code | (data[(bitpos + j) / 8] / pw2((bitpos + j) % 8) & 1) * pw2(j)
+            j = j + 1
+        }
+        bitpos = bitpos + codesize
+        if code == clear {
+            codesize = mincs + 1
+            next = eoi + 1
+            prev = -1
+            continue
+        }
+        if code == eoi {
+            return out, nil
+        }
+        if prev < 0 {
+            // first code after a clear must be a raw literal
+            if code >= clear {
+                return nil, errors.new("gif: bad lzw stream")
+            }
+            out = push(out, code)
+            prev = code
+        } else if code < next {
+            k := gif_first(prefix, code)
+            out = gif_emit(prefix, suffix, code, out)
+            // the dictionary caps at entry 4095 — a full table keeps
+            // decoding without appending until a clear
+            if next < 4096 {
+                prefix[next] = prev
+                suffix[next] = k
+                next = next + 1
+            }
+            prev = code
+        } else if code == next && code < 4096 {
+            // KwKwK — string(prev) + its own first char
+            k := gif_first(prefix, prev)
+            out = gif_emit(prefix, suffix, prev, out)
+            out = push(out, k)
+            prefix[next] = prev
+            suffix[next] = k
+            next = next + 1
+            prev = code
+        } else {
+            return nil, errors.new("gif: bad lzw code")
+        }
+        if next == pw2(codesize) && codesize < 12 {
+            codesize = codesize + 1
+        }
+        if len(out) >= need {
+            return out, nil
+        }
+    }
+    return nil, errors.new("gif: unreachable")
+}
+
+// gif_rows de-orders the LZW index stream into raster rows — the four
+// interlace passes (start, step): (0,8) (4,8) (2,4) (1,2). Non-
+// interlaced frames get pass (0,1) alone.
+fn gif_rows(indices: []byte, w: int, h: int, interlace: int) -> []byte {
+    rows := mkslice(byte, w * h)
+    if interlace == 0 {
+        i := 0
+        for i < w * h {
+            rows[i] = indices[i]
+            i = i + 1
+        }
+        return rows
+    }
+    starts := mkslice(int, 4)
+    starts[0] = 0
+    starts[1] = 4
+    starts[2] = 2
+    starts[3] = 1
+    steps := mkslice(int, 4)
+    steps[0] = 8
+    steps[1] = 8
+    steps[2] = 4
+    steps[3] = 2
+    src := 0
+    p := 0
+    for p < 4 {
+        y := starts[p]
+        for y < h {
+            x := 0
+            for x < w {
+                if src < len(indices) {
+                    rows[y * w + x] = indices[src]
+                }
+                src = src + 1
+                x = x + 1
+            }
+            y = y + steps[p]
+        }
+        p = p + 1
+    }
+    return rows
+}
+
+// gif_pal indexes a color table — out-of-range indices read as
+// transparent black.
+fn gif_pal(ct: []byte, idx: int) -> color.NRGBA {
+    if idx * 3 + 2 < len(ct) {
+        return color.NRGBA{r: ct[idx * 3], g: ct[idx * 3 + 1], b: ct[idx * 3 + 2], a: 255}
+    }
+    return color.NRGBA{r: 0, g: 0, b: 0, a: 0}
+}
+
+// gif_run parses the stream through the first image descriptor and
+// renders that frame onto a logical-screen NRGBA.
+fn gif_run(b: []byte) -> [Image, err] {
+    if len(b) < 13 {
+        return nil, errors.new("gif: bad signature")
+    }
+    if b[0] != 71 || b[1] != 73 || b[2] != 70 || b[3] != 56 || b[4] != 55 && b[4] != 57 || b[5] != 97 {
+        return nil, errors.new("gif: bad signature")
+    }
+    w := binary.le_u16(b, 6)
+    h := binary.le_u16(b, 8)
+    if w <= 0 || h <= 0 || !image_dims_ok(w, h) {
+        return nil, errors.new("gif: image dimensions exceed limits")
+    }
+    packed := b[10]
+    bgidx := b[11]
+    pos := 13
+    gct := mkslice(byte, 0)
+    if (packed & 128) != 0 {
+        [tab, e] = gif_ct(b, pos, packed)
+        if e != nil {
+            return nil, e
+        }
+        gct = tab.ct
+        pos = tab.pos
+    }
+    transparent := -1
+    for pos < len(b) {
+        c := b[pos]
+        if c == 59 {
+            // trailer before any image — an empty gif
+            return nil, errors.new("gif: no image")
+        }
+        if c == 33 {
+            // extension block — 0xF9 is the graphic control ext; all
+            // others are skipped whole
+            if pos + 1 >= len(b) {
+                return nil, errors.new("gif: truncated extension")
+            }
+            label := b[pos + 1]
+            if label == 249 {
+                // [21 F9 04 packed delay.lo delay.hi tindex 00]
+                if pos + 7 >= len(b) || b[pos + 2] != 4 {
+                    return nil, errors.new("gif: bad graphic control extension")
+                }
+                if (b[pos + 3] & 1) != 0 {
+                    transparent = b[pos + 6]
+                } else {
+                    transparent = -1
+                }
+            }
+            [np, e] = gif_skip(b, pos + 2)
+            if e != nil {
+                return nil, e
+            }
+            pos = np
+            continue
+        }
+        if c != 44 {
+            return nil, errors.new("gif: bad block type")
+        }
+        // image descriptor — decode the first frame and stop
+        if pos + 10 > len(b) {
+            return nil, errors.new("gif: truncated image descriptor")
+        }
+        left := binary.le_u16(b, pos + 1)
+        top := binary.le_u16(b, pos + 3)
+        iw := binary.le_u16(b, pos + 5)
+        ih := binary.le_u16(b, pos + 7)
+        ipacked := b[pos + 9]
+        pos = pos + 10
+        ct := gct
+        if (ipacked & 128) != 0 {
+            [tab, e] = gif_ct(b, pos, ipacked)
+            if e != nil {
+                return nil, e
+            }
+            ct = tab.ct
+            pos = tab.pos
+        }
+        if len(ct) == 0 {
+            return nil, errors.new("gif: missing color table")
+        }
+        if iw <= 0 || ih <= 0 || !image_dims_ok(iw, ih) {
+            return nil, errors.new("gif: image dimensions exceed limits")
+        }
+        if pos >= len(b) {
+            return nil, errors.new("gif: truncated image data")
+        }
+        mincs := b[pos]
+        pos = pos + 1
+        [blk, e2] = gif_subs(b, pos)
+        if e2 != nil {
+            return nil, e2
+        }
+        [indices, le] = gif_lzw(blk.data, mincs, iw * ih)
+        if le != nil {
+            return nil, le
+        }
+        if len(indices) < iw * ih {
+            return nil, errors.new("gif: short image data")
+        }
+        rows := gif_rows(indices, iw, ih, ipacked & 64)
+        m := new(new_nrgba(rect(0, 0, w, h)))
+        // canvas fill — the screen background color, or transparent
+        // black when the GCE names a transparent index (the bg slot
+        // then reads as transparent by convention)
+        fill := color.NRGBA{r: 0, g: 0, b: 0, a: 0}
+        if transparent < 0 {
+            fill = gif_pal(gct, bgidx)
+        }
+        y := 0
+        for y < h {
+            x := 0
+            for x < w {
+                m.setnrgba(x, y, fill)
+                x = x + 1
+            }
+            y = y + 1
+        }
+        // blit the frame — transparent-index pixels leave the canvas
+        y = 0
+        for y < ih {
+            dy := top + y
+            if dy < h {
+                x := 0
+                for x < iw {
+                    dx := left + x
+                    if dx < w {
+                        idx := rows[y * iw + x]
+                        if idx != transparent {
+                            m.setnrgba(dx, dy, gif_pal(ct, idx))
+                        }
+                    }
+                    x = x + 1
+                }
+            }
+            y = y + 1
+        }
+        let mi: Image = m
+        return mi, nil
+    }
+    return nil, errors.new("gif: truncated")
+}
+
+/// gif_decode decodes a GIF stream's first frame — the io.Reader
+/// entry over gif_decodebytes.
+fn gif_decode(r: io.Reader) -> [Image, err] {
+    [data, e] = image_readall(r)
+    if e != nil {
+        return nil, e
+    }
+    return gif_decodebytes(data as []byte)
+}
+
+/// gif_decodebytes decodes the first frame of a GIF held in memory.
+fn gif_decodebytes(b: []byte) -> [Image, err] {
+    if len(b) > image_max_encoded {
+        return nil, errors.new("image: encoded input exceeds size limit")
+    }
+    return gif_run(b)
+}

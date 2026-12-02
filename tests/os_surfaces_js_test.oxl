@@ -1,0 +1,74 @@
+package main
+
+// os_surfaces_js_test — the js-lane half of the s7 surfaces: the
+// externs with real node logic (rt_environ pair split, rt_stat
+// boxed-slice fill, rt_fullpath realpath) plus the honest-ENOSYS
+// suspend/resume stubs. run.sh's js lane invokes this file with
+// --target js; clipboard and signal delivery stay native-only.
+import "std/os"
+
+import "std/os/term"
+
+import "std/path/filepath"
+
+import "std/strings"
+
+import "std/testing"
+
+fn test_environ() {
+    env := os.environ()
+    testing.expect(len(env) > 0, "environ nonempty")
+    // PATH is present in every lane environment — proves the
+    // name/value split landed both slots
+    found := false
+    i := 0
+    for i < len(env) {
+        testing.expect(len(env[i].name) > 0, "name nonempty")
+        if env[i].name == "PATH" {
+            found = true
+            testing.expect(len(env[i].value) > 0, "PATH value nonempty")
+        }
+        i = i + 1
+    }
+    testing.expect(found, "PATH visible")
+}
+
+fn test_stat() {
+    p := "oxl-jsstat.txt"
+    n := os.writefile_(p, "stat me")
+    testing.expect_eq(n, 7, "write byte count")
+    [s, e] = os.stat(p)
+    testing.expect(e == nil, "stat ok")
+    if e == nil {
+        testing.expect_eq(s.size, 7, "size matches")
+        testing.expect(!s.is_dir, "not a dir")
+        testing.expect(s.mtime_ns > 0, "mtime positive")
+    }
+    [d, de] = os.stat(".")
+    testing.expect(de == nil && d.is_dir, "stat dir is_dir")
+    [_m, me] = os.stat("oxl-no-such-file-9z8y7x")
+    testing.expect(me != nil, "missing path errs")
+    testing.expect(os.remove(p) == nil, "cleanup")
+}
+
+fn test_abspath() {
+    p := "oxl-no-such-dir-9z/child.txt"
+    [a, e] = os.abspath(p)
+    testing.expect(e == nil, "abspath ok")
+    if e == nil {
+        testing.expect(filepath.isabs(a), "result absolute")
+        testing.expect(strings.endswith(a, "/oxl-no-such-dir-9z/child.txt"), "tail preserved")
+    }
+    // node lane honors the same existence contract as native now:
+    // realpath failure yields "", never a resolved fallback
+    testing.expect_streq(os.fullpath(p), "", "fullpath missing -> empty")
+}
+
+fn test_suspend_gate() {
+    // node has no job control — both verbs must answer err, never
+    // silently succeed
+    testing.expect(term.suspend(term.stdin_fd()) != nil, "suspend errs on js")
+    testing.expect(term.resume(term.stdin_fd()) != nil, "resume errs on js")
+}
+
+fn main() {}

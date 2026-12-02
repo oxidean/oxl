@@ -240,9 +240,11 @@ fn stat(path: str) -> [Stat, err] {
 }
 
 /// fullpath returns the canonical absolute form of path — realpath-
-/// backed, so path MUST EXIST: it returns "" for missing (or
-/// otherwise unresolvable) paths, with no error channel. Use abspath
-/// for a lexical resolve that works on paths not yet created.
+/// backed, so path MUST EXIST: on the native and node lanes it
+/// returns "" for missing (or otherwise unresolvable) paths, with no
+/// error channel (the browser lane has no filesystem and echoes the
+/// input). Use abspath for a lexical resolve that works on paths
+/// not yet created.
 fn fullpath(path: str) -> str {
     return rt_fullpath(path)
 }
@@ -253,7 +255,9 @@ fn fullpath(path: str) -> str {
 /// difference from fullpath). [str, err]: err when the working
 /// directory can't be resolved. Output is `/`-separated canonical
 /// form; on Windows a drive-relative path (`C:foo`) resolves against
-/// that drive's root — the runtime has no per-drive cwd.
+/// that drive's root — the runtime has no per-drive cwd. The browser
+/// lane has no working-directory concept: relative inputs come back
+/// relative.
 fn abspath(path: str) -> [str, err] {
     if filepath.isabs(path) {
         return filepath.clean(path), nil

@@ -178,7 +178,7 @@ export function install(api) {
       } catch (e) { return neg_errno(e) }
     },
     rt_fullpath: (p) => {
-      try { return s_of_js(fs.realpathSync(path_of(p))) } catch { return s_of_js(path.resolve(path_of(p))) }
+      try { return s_of_js(fs.realpathSync(path_of(p))) } catch { return s_of_js("") }
     },
     rt_readfile: (p) => {
       try {

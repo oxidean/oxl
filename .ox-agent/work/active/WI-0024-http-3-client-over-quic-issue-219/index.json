@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "WI-0024",
+  "title": "HTTP/3 client over QUIC (issue #219)",
+  "state": "intake",
+  "profile": "normal",
+  "current_stage": "intake",
+  "created_at": "2026-12-02T10:15:06Z"
+}

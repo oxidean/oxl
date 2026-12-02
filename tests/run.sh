@@ -4435,15 +4435,32 @@ probe="$1"; out="$2"
 p=$!
 st=""
 tries=0
+ext_sent=0
 while [ "$tries" -lt 200 ]; do
-    st=$(ps -o stat= -p "$p" 2>/dev/null | cut -c1)
-    if [ "$st" = "T" ]; then break; fi
+    raw=$(ps -o stat= -p "$p" 2>/dev/null)
+    # BSD ps pads/labels differently — match T anywhere in the stat
+    # field rather than trusting column 1
+    case "$raw" in *T*) st=T; break ;; esac
+    st=$(printf '%s' "$raw" | cut -c1)
     kill -0 "$p" 2>/dev/null || break
+    # ~4s without a stop: send SIGTSTP externally once — if the probe
+    # then stops, the self-raise inside term.suspend is what failed
+    # on this platform; if it still won't stop, the environment can't
+    # job-control stop at all
+    if [ "$ext_sent" -eq 0 ] && [ "$tries" -ge 80 ]; then
+        kill -TSTP "$p" 2>/dev/null && echo "DBG sent external SIGTSTP (stat was: $raw)"
+        ext_sent=1
+    fi
+    if [ "$tries" -eq 100 ] || [ "$tries" -eq 199 ]; then
+        echo "DBG poll $tries stat=[$raw]"
+        ps -o pid=,ppid=,pgid=,sess=,stat=,tty=,comm= -p "$p" 2>/dev/null | sed 's/^/DBG ps /'
+    fi
     sleep 0.05
     tries=$((tries + 1))
 done
 if [ "$st" != "T" ]; then
-    echo "probe never stopped (stat=$st)"
+    echo "probe never stopped (stat=$st raw=[$raw] ext=$ext_sent)"
+    ps -o pid=,ppid=,pgid=,sess=,stat=,tty=,comm= -p "$p" 2>/dev/null | sed 's/^/DBG final /'
     kill -KILL "$p" 2>/dev/null
     exit 3
 fi

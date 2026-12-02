@@ -19,6 +19,11 @@ fn main() {
         println("FAIL arm sigcont")
         os.quit(1)
     }
+    if term.isatty(term.stdin_fd()) {
+        println("stdin isatty=1")
+    } else {
+        println("stdin isatty=0")
+    }
     println("suspending")
     e := term.suspend(term.stdin_fd())
     if e != nil {

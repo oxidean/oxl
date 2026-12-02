@@ -590,6 +590,11 @@ fn test_unicode_categories() {
     testing.expect_streq(pnd.find("12ab34"), "ab", "\\P{Nd}")
     plu := must("\\P{Lu}+")
     testing.expect_streq(plu.find("ABab1"), "ab1", "\\P{Lu} complement")
+    // astral plane: \P{L} takes an astral symbol but rejects the
+    // astral letter U+20000 (Lo)
+    pnl := must("\\P{L}")
+    testing.expect(pnl.matchstr(utf8.encode(128512)), "\\P{L} astral symbol")
+    testing.expect(!pnl.matchstr(utf8.encode(131072)), "\\P{L} rejects astral letter")
 
     // — inside [...] classes: unions, complements, mixed literals —
     ident := must("[\\p{L}\\p{N}_]+")
@@ -674,4 +679,6 @@ fn test_unicode_errors() {
     testing.expect(e11 != nil, "err in-class bad cat")
     [r12, e12] = regexp.compile("\\P{}")
     testing.expect(e12 != nil, "err \\P{} empty")
+    [r13, e13] = regexp.compile("\\p{lu}")
+    testing.expect(e13 != nil, "err \\p{lu} lowercase name")
 }

@@ -2912,7 +2912,15 @@ int64_t rt_stat(OxlStr path, RtSlice *out) {
     ft.LowPart = i.ftLastWriteTime.dwLowDateTime;
     ft.HighPart = i.ftLastWriteTime.dwHighDateTime;
     o[0] = ((int64_t)i.nFileSizeHigh << 32) | i.nFileSizeLow;
-    o[1] = ((int64_t)ft.QuadPart - 116444736000000000LL) * 100;
+    /* FILETIME 0 (filesystems that don't track timestamps) and values
+     * outside ~1678-2262 overflow the epoch shift — report 0 rather
+     * than wrap to a nonsense ns count */
+    if (ft.QuadPart == 0) {
+        o[1] = 0;
+    } else {
+        int64_t ns = ((int64_t)ft.QuadPart - 116444736000000000LL) * 100;
+        o[1] = ns < 0 ? 0 : ns;
+    }
     o[2] = (dir ? 0040000 : 0100000)
          | ((i.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666);
     o[3] = dir;
@@ -3492,6 +3500,13 @@ int64_t rt_term_suspend(int64_t fd) {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTSTP, &sa, NULL);
     oxl_sig_flags[SIGTSTP] = 0;
+    /* a masked SIGTSTP turns the raise into a pending signal — the
+     * process keeps running (tty already handed off) and stops later
+     * in a confusing state. Unblock so the stop lands now. */
+    sigset_t un;
+    sigemptyset(&un);
+    sigaddset(&un, SIGTSTP);
+    sigprocmask(SIG_UNBLOCK, &un, NULL);
     kill(getpid(), SIGTSTP);
     return 0;
 #endif

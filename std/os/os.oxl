@@ -214,16 +214,18 @@ fn getenv(name: str) -> str {
 struct EnvVar { name: str, value: str }
 
 /// environ returns a snapshot of the process environment as
-/// name/value pairs (read-only — there is no setenv surface).
+/// name/value pairs (read-only — there is no setenv surface). On
+/// POSIX the strings are borrowed into `environ` — valid for the
+/// process lifetime unless a C library call mutates the environment.
 /// Entries carrying no '=' (a POSIX bare name) are skipped.
 fn environ() -> own []EnvVar {
     return new(rt_environ())
 }
 
 /// Stat is a file's metadata snapshot: size in bytes, last-modified
-/// time as nanoseconds since the unix epoch (Windows timestamps carry
-/// whole-second precision), mode bits (POSIX full mode; Windows the
-/// CRT's subset), and a directory flag.
+/// time as nanoseconds since the unix epoch (Windows FILETIME keeps
+/// ~100ns precision minus the epoch shift's lost digits), mode bits
+/// (POSIX full mode; Windows the CRT's subset), and a directory flag.
 struct Stat { size: int, mtime_ns: int, mode: int, is_dir: bool }
 
 /// stat returns path's metadata, following symlinks (like Go's

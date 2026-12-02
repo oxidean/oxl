@@ -100,7 +100,9 @@ fn get() -> [str, err] {
         args := mkslice(str, 0)
         args = push(args, "-NoProfile")
         args = push(args, "-Command")
-        args = push(args, "Get-Clipboard")
+        // powershell 5.1 writes redirected stdout in the console codepage
+        // — force UTF-8 or non-ASCII clipboard text returns as mojibake
+        args = push(args, "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-Clipboard")
         c := exec.cmd("powershell", args)
         [o, e] = c.output()
         if e != nil || o.status != 0 {

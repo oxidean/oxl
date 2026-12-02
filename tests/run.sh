@@ -4405,7 +4405,9 @@ echo "== os surfaces (s7) =="
 # environ/stat/abspath/clipboard/raise surface contract — the two env
 # markers prove environ() delivers name/value pairs intact ('a=b'
 # carries an '=' inside the value)
-out=$(OXL_SURF_ENVTEST="marker-7x" OXL_SURF_ENVEQ='a=b' "$OXL" test tests/os_surfaces_test.oxl) || {
+# clipboard probes spawn up to 4 external tools with no internal
+# deadline — bound the whole test like archive_hostile above
+out=$(with_timeout 60 env OXL_SURF_ENVTEST="marker-7x" OXL_SURF_ENVEQ='a=b' "$OXL" test tests/os_surfaces_test.oxl) || {
     printf '%s\n' "$out" >&2
     exit 1
 }
@@ -4467,6 +4469,11 @@ EOF
         if [ -s "$scratch/tstp.out" ]; then
             grep -q "suspend/resume ok" "$scratch/tstp.out" \
                 || { echo "FAIL tstp: $(cat "$scratch/tstp-script.out") $(cat "$scratch/tstp.out")"; exit 1; }
+        elif grep -qE "never stopped|FAIL" "$scratch/tstp-script.out" 2>/dev/null; then
+            # the probe ran and failed before writing output — a real
+            # regression, not a missing pty
+            echo "FAIL tstp: $(cat "$scratch/tstp-script.out")"
+            exit 1
         elif [ "$src" -ne 0 ]; then
             echo "  tstp: skipped — script(1) could not open a pty"
         else

@@ -10,10 +10,10 @@ import "std/os/term"
 
 import "std/time"
 
-// suspend/resume probe — run.sh runs this POSIX-only: it waits for
-// the process to actually stop (ps state T), then kill -CONTs it.
-// stdin is a pipe, so suspend skips the tcsetpgrp hand-off and goes
-// straight to the stop — which is what lets the probe run pty-free.
+// suspend/resume probe — run.sh runs this POSIX-only under a script(1)
+// pty with job-control bash: the probe is its own foreground group, it
+// waits for the process to actually stop (ps state T), then kill -CONTs
+// it. stdin is the pty, so suspend exercises the tcsetpgrp hand-off.
 fn main() {
     if signal.arm("SIGCONT") != nil {
         println("FAIL arm sigcont")

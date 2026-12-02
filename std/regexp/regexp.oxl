@@ -4,8 +4,12 @@ package regexp
 // to a Thompson NFA, executed as a Pike VM with ordered
 // thread lists. Matching is O(len(pattern) x len(input)) — no
 // backtracking, so the exponential-blowup class of regexps doesn't
-// exist here. Runes throughout (utf8), ASCII-word \b.
+// exist here. Runes throughout (utf8), ASCII-word \b, RFC 9485
+// \p{Cat}/\P{Cat} unicode category escapes (generated tables in
+// unicode_tables.oxl — scripts/gen_unicode_categories.py).
 import "std/errors"
+
+import "std/sort"
 
 import "std/unicode/utf8"
 
@@ -98,8 +102,42 @@ fn pnode(p: mut Par, n: Node) -> int {
 }
 
 fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> int {
-    p.cls = push(p.cls, Cls{neg: neg, lo: lo, hi: hi})
+    nr := norm_ranges(lo, hi)
+    p.cls = push(p.cls, Cls{neg: neg, lo: nr.lo, hi: nr.hi})
     return len(p.cls) - 1
+}
+
+// norm_ranges returns the sorted, disjoint union of the [lo,hi]
+// pairs: each pair packs as lo*2^21+hi (bounds are code points <
+// 2^21, so the packed int orders exactly like the pair), the keys
+// sort, and overlapping or touching intervals merge. incls
+// binary-searches, so every Cls must be in this normalized form.
+fn norm_ranges(lo: []int, hi: []int) -> Ranges {
+    n := len(lo)
+    keys := mkslice(int, n)
+    i := 0
+    for i < n {
+        keys[i] = lo[i] * 2097152 + hi[i]
+        i = i + 1
+    }
+    sort.sort(keys)
+    slo := mkslice(int, 0)
+    shi := mkslice(int, 0)
+    i = 0
+    for i < n {
+        l := keys[i] / 2097152
+        h := keys[i] % 2097152
+        if len(shi) > 0 && l <= shi[len(shi) - 1] + 1 {
+            if h > shi[len(shi) - 1] {
+                shi[len(shi) - 1] = h
+            }
+        } else {
+            slo = push(slo, l)
+            shi = push(shi, h)
+        }
+        i = i + 1
+    }
+    return Ranges{lo: slo, hi: shi}
 }
 
 // prune decodes the rune at p.pos without advancing.
@@ -468,6 +506,34 @@ fn esc_literal(c: int) -> int {
     return -1
 }
 
+// pcat parses `\p{Name}` / `\P{Name}` — the braced RFC 9485 form
+// only (\pL without braces stays an error). `name` is 1-2 ASCII
+// letters naming a Unicode general category; the intervals (or
+// their complement, for \P) merge into rg like \d-style escapes.
+fn pcat(p: mut Par, rg: mut Ranges, neg: int) -> err {
+    if p.pos >= len(p.s) || byteat(p.s, p.pos) != 123 { // {
+        return perr("invalid escape sequence: `\\p`")
+    }
+    p.pos = p.pos + 1
+    st := p.pos
+    for p.pos < len(p.s) && byteat(p.s, p.pos) != 125 { // }
+        c := byteat(p.s, p.pos)
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90) {
+            return perr("invalid character class")
+        }
+        p.pos = p.pos + 1
+    }
+    if p.pos >= len(p.s) || p.pos == st {
+        return perr("invalid character class")
+    }
+    name := substr(p.s, st, p.pos)
+    p.pos = p.pos + 1 // }
+    if neg == 1 {
+        return ucat_neg(name, rg)
+    }
+    return ucat_ranges(name, rg)
+}
+
 // pesc parses one escape after `\`, used in atom position and inside
 // classes. Result: kind 0 = literal rune in `out`, kind 1 = a class
 // escape merged into `rg`, kind 2 = an assertion node kind (>0).
@@ -485,6 +551,19 @@ fn pesc(p: mut Par, rg: mut Ranges, inclass: int) -> [Esc, err] {
     c := pnext(p)
     // class escapes \d\s\w\D\S\W merge ranges in both contexts
     if esc_class(c, rg) {
+        return Esc{kind: 1, out: 0, nod: 0}, nil
+    }
+    // \p{Cat} / \P{Cat} — unicode general-category escapes, likewise
+    // a range merge in both atom and in-class contexts.
+    if c == 112 || c == 80 { // p / P
+        neg := 0
+        if c == 80 {
+            neg = 1
+        }
+        e := pcat(p, rg, neg)
+        if e != nil {
+            return Esc{kind: 0, out: 0, nod: 0}, e
+        }
         return Esc{kind: 1, out: 0, nod: 0}, nil
     }
     l := esc_literal(c)
@@ -1245,15 +1324,23 @@ fn isword(r: int) -> bool {
     return r >= 48 && r <= 57 || r >= 97 && r <= 122 || r >= 65 && r <= 90 || r == 95
 }
 
+// incls binary-searches the sorted disjoint intervals (pcls
+// normalizes on registration) — \p{L}-size tables stay O(log n)
+// per rune instead of a linear scan.
 fn incls(c: Cls, r: int) -> bool {
-    i := 0
+    lo := 0
+    hi := len(c.lo) - 1
     hit := 0
-    for i < len(c.lo) {
-        if r >= c.lo[i] && r <= c.hi[i] {
+    for lo <= hi {
+        mid := (lo + hi) / 2
+        if r < c.lo[mid] {
+            hi = mid - 1
+        } else if r > c.hi[mid] {
+            lo = mid + 1
+        } else {
             hit = 1
             break
         }
-        i = i + 1
     }
     if c.neg == 1 {
         return hit == 0

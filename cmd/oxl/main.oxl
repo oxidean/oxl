@@ -1396,7 +1396,7 @@ fn cmd_test() {
             fails = 1
         }
         if rt_scope_join_free(rsc) != 0 {
-            eprintln("oxl test: scope trap in " + src)
+            eprintln("oxl test: scope trap in " + src.dir)
             fails = 1
         }
         i = i + 1

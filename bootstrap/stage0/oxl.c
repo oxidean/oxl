@@ -44493,6 +44493,7 @@ void o_f_cmd_test(void) {
     fails = 1LL;
     }
     if ((rt_scope_join_free(rsc) != 0LL)) {
+    o_f_eprintln(rt_strcat(rt_str_lit("oxl test: scope trap in "), src.f_dir));
     fails = 1LL;
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));

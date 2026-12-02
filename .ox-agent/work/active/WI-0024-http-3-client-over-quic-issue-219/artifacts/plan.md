@@ -7,13 +7,14 @@ the handoff for implementation work items.
 
 ## Stage map (PR decomposition, dependency order)
 
-### Stage 0 — prerequisite: PacketConn contract freeze [external]
+### Stage 0 — prerequisite: UDP transport contract freeze [external]
 
 - Dependency: parallel UDP workstream (IN-0013). Not implemented here.
-- Gate: the landed `PacketConn` public API matches the consumed contract in
-  spec.md (send/recv datagrams, deadlines, bounded buffer, IPv4-only,
-  explicit errors); if shape differs, land a thin adapter inside
-  `std/net/quic` before Stage 2 merges.
+- Gate: the landed UDP transport API (`UDPConn`/`UDPAddr`/`listen_udp`/
+  `dial_udp`, codenamed `PacketConn` in IN-0013) matches the consumed
+  contract in spec.md (send/recv datagrams, deadlines, bounded buffer,
+  IPv4-only, explicit errors); if shape differs, land a thin adapter
+  inside `std/net/quic` before Stage 2 merges.
 - Risk if skipped: QUIC code written against an imagined API.
 
 ### Stage 1 — PR (a): transport-independent TLS 1.3 core
@@ -38,7 +39,7 @@ the handoff for implementation work items.
   AES-128/256 paths reuse public aes.encrypt_block), key schedule/update,
   CRYPTO reassembly into TLS core, ACK ranges, loss/PTO/congestion (NewReno
   acceptable), flow control, transport parameters, close/idle/drain.
-- Depends on: Stage 1 (TLS core), Stage 0 (PacketConn).
+- Depends on: Stage 1 (TLS core), Stage 0 (UDP transport).
 - Tests: RFC 9000/9001/9002 deterministic vectors; malformed-packet
   negatives; cap-overflow tests; minimal aioquic handshake fixture if the
   peer lands early, else vectors-only gate with interop deferred to Stage 4.
@@ -87,7 +88,7 @@ the handoff for implementation work items.
 
 ## Risks and assumptions
 
-- PacketConn shape is assumed per IN-0013; drift handled by Stage 0 gate.
+- UDP transport shape is assumed per IN-0013; drift handled by Stage 0 gate.
 - aioquic pinned version must be recorded in `tests/h3_server.py` header
   and CI setup; license BSD-3-Clause noted in ADR-0016.
 - TLS-core refactor is the highest-risk stage (touches shipped 1.3/1.2

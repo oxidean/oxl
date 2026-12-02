@@ -38,9 +38,11 @@ IN-0013 resolved the open forks recorded in the spike.
    `quic_transport_parameters` extension (0x0039) and ALPN `h3` while
    preserving ADR-0012 certificate-chain, hostname, and trust verification
    unchanged — no duplicated verify logic in the QUIC layer.
-4. **Unified `PacketConn` UDP dependency, IPv4-only first.** QUIC consumes
-   the ratified `PacketConn` API (IN-0013) landing on a parallel branch; it
-   is a dependency, not this work item's scope. No raw-fd public API.
+4. **Unified UDP transport dependency, IPv4-only first.** QUIC consumes
+   the ratified transport API (IN-0013) landing on a parallel branch —
+   codenamed `PacketConn` in the inputs, realized as the
+   `UDPConn`/`UDPAddr`/`listen_udp`/`dial_udp` surface; it is a dependency,
+   not this work item's scope. No raw-fd public API.
 5. **aioquic as the pinned CI interop peer (IN-0012).** An independently
    implemented QUIC/H3 peer (`tests/h3_server.py`, pinned aioquic) with a
    `tests/run.sh` lane matching the Node h2 lane: required and hard-fail in
@@ -57,7 +59,7 @@ IN-0013 resolved the open forks recorded in the spike.
    probing initially; no 0-RTT, no DATAGRAM frames, no client migration, no
    H3 server, single origin.
 7. **PR decomposition.** (a) TLS-core refactor (prerequisite, own PR);
-   (b) UDP/PacketConn transport (external dependency, referenced); (c) QUIC
+   (b) UDP transport — UDPConn/UDPAddr (external dependency, referenced); (c) QUIC
    transport RFC 9000/9001/9002; (d) QPACK; (e) HTTP/3 client +
    `std/net/http` integration + aioquic interop lane. Each lands as a
    separately reviewable PR in dependency order.

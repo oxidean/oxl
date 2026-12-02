@@ -1141,7 +1141,7 @@ echo "== oxl test: regexp (s5) =="
 out=$("$OXL" test tests/regexp_test.oxl)
 printf '%s
 ' "$out" >&2
-for t in test_literals test_anchors test_dot test_classes test_posix test_alternation test_quantifiers test_lazy test_escapes test_word_boundary test_utf8 test_findall test_replaceall test_split test_compile_errors test_pathological; do
+for t in test_literals test_anchors test_dot test_classes test_posix test_alternation test_quantifiers test_lazy test_escapes test_word_boundary test_utf8 test_findall test_replaceall test_split test_compile_errors test_unicode_categories test_unicode_errors test_pathological; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL regexp: $out"; exit 1; }
 done
 # the client test runs under `oxl run`: it exits the process to end
@@ -2184,7 +2184,7 @@ grep -q 'rt_csrand(' "$cgen_dir/rx.c" && { rxcrypto="-DOXL_CRYPTO"; rxcryptolib=
 "$cgen_dir/rx$EXE" > "$cgen_dir/rx.out"
 printf '%s
 ' "$(cat "$cgen_dir/rx.out")" >&2
-for t in test_literals test_anchors test_dot test_classes test_posix test_alternation test_quantifiers test_lazy test_escapes test_word_boundary test_utf8 test_findall test_replaceall test_split test_compile_errors test_pathological; do
+for t in test_literals test_anchors test_dot test_classes test_posix test_alternation test_quantifiers test_lazy test_escapes test_word_boundary test_utf8 test_findall test_replaceall test_split test_compile_errors test_unicode_categories test_unicode_errors test_pathological; do
     grep -q "$t ... ok" "$cgen_dir/rx.out" || { echo "FAIL codegen regexp $t"; cat "$cgen_dir/rx.out"; exit 1; }
 done
 # http pilot through the self-hosted codegen: the Handler param is an

@@ -3,13 +3,20 @@ package main
 // S5 acceptance: the ported regexp corpus — literals, anchors,
 // classes (incl. posix + rune ranges), alternation priority,
 // quantifiers (greedy/lazy/bounded), escapes, findall/split/
-// replaceall semantics, compile-error cases, and the pathological
-// pattern that hangs backtrackers but not a Pike VM.
+// replaceall semantics, compile-error cases, RFC 9485 \p{...}
+// unicode categories, and the pathological pattern that hangs
+// backtrackers but not a Pike VM.
 import "std/testing"
 
 import "std/regexp"
 
 import "std/slices"
+
+import "std/unicode/utf8"
+
+import "std/bytes"
+
+import "std/encoding/hex"
 
 // -- list helpers: expected []str built via pushes, compared with
 // slices.equal (no slice literals in the language).
@@ -479,4 +486,227 @@ fn test_pathological() {
     testing.expect_streq(aa.find("aaab"), "", "star dup empty at end")
     ok := must("a+")
     testing.expect_streq(ok.find("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "long run")
+}
+
+// RFC 9485 \p{...}/\P{...}: per-major positive/negative coverage,
+// subcategories on concrete codepoints ('A' Lu, 'à' Ll, '中' Lo,
+// '5' Nd, '_' Pc, ' ' Zs, '€' Sc, U+0301 Mn), complements, and
+// in-class unions. utf8.encode builds the inputs that can't live
+// in a literal (combining marks, format/private/unassigned).
+fn test_unicode_categories() {
+    // — L major + subcategories —
+    l := must("\\p{L}+")
+    testing.expect_streq(l.find("12中aéz34"), "中aéz", "\\p{L} letters")
+    testing.expect(!l.matchstr("123 !"), "\\p{L} rejects non-letters")
+    lu := must("\\p{Lu}+")
+    testing.expect_streq(lu.find("abÀÉZcd"), "ÀÉZ", "\\p{Lu} upper")
+    testing.expect(!lu.matchstr("abc中"), "\\p{Lu} rejects lower+Lo")
+    ll := must("\\p{Ll}+")
+    testing.expect_streq(ll.find("ABàµéCD"), "àµé", "\\p{Ll} lower à")
+    lo := must("\\p{Lo}+")
+    testing.expect_streq(lo.find("ab中xy"), "中", "\\p{Lo} cjk")
+    lt := must("\\p{Lt}")
+    testing.expect(lt.matchstr(utf8.encode(453)), "\\p{Lt} titlecase ǅ")
+    lm := must("\\p{Lm}")
+    testing.expect(lm.matchstr(utf8.encode(710)), "\\p{Lm} modifier ˆ")
+
+    // — M major + subcategories —
+    m := must("\\p{M}+")
+    testing.expect(m.matchstr("a" + utf8.encode(769)), "\\p{M} combining mark")
+    mn := must("\\p{Mn}")
+    testing.expect(mn.matchstr(utf8.encode(769)), "\\p{Mn} U+0301")
+    testing.expect(!mn.matchstr("a"), "\\p{Mn} rejects letter")
+    mc := must("\\p{Mc}")
+    testing.expect(mc.matchstr(utf8.encode(2307)), "\\p{Mc} U+0903")
+    me := must("\\p{Me}")
+    testing.expect(me.matchstr(utf8.encode(1160)), "\\p{Me} U+0488")
+
+    // — N major + subcategories —
+    n := must("\\p{N}+")
+    testing.expect_streq(n.find("a5²Ⅻb"), "5²Ⅻ", "\\p{N} all numbers")
+    nd := must("\\p{Nd}+")
+    testing.expect_streq(nd.find("ab５5z"), "５5", "\\p{Nd} ascii+fullwidth")
+    testing.expect(!nd.matchstr("²"), "\\p{Nd} rejects No")
+    nl := must("\\p{Nl}")
+    testing.expect(nl.matchstr("Ⅻ"), "\\p{Nl} roman numeral")
+    no := must("\\p{No}")
+    testing.expect(no.matchstr("²"), "\\p{No} superscript")
+
+    // — P major + subcategories —
+    p := must("\\p{P}+")
+    testing.expect_streq(p.find("ab!-_c"), "!-_", "\\p{P} punct")
+    pc := must("\\p{Pc}")
+    testing.expect(pc.matchstr("_"), "\\p{Pc} underscore")
+    pd := must("\\p{Pd}")
+    testing.expect(pd.matchstr("-"), "\\p{Pd} dash")
+    ps := must("\\p{Ps}")
+    pe := must("\\p{Pe}")
+    testing.expect(ps.matchstr("(") && pe.matchstr(")"), "\\p{Ps}/\\p{Pe} parens")
+    pi := must("\\p{Pi}")
+    pf := must("\\p{Pf}")
+    testing.expect(pi.matchstr("«") && pf.matchstr("»"), "\\p{Pi}/\\p{Pf} quotes")
+    po := must("\\p{Po}")
+    testing.expect(po.matchstr("!"), "\\p{Po} bang")
+
+    // — Z major + subcategories —
+    z := must("\\p{Z}+")
+    testing.expect_streq(z.find("a b"), " ", "\\p{Z} space")
+    zs := must("\\p{Zs}+")
+    testing.expect_streq(zs.find("a" + utf8.encode(160) + "b"), utf8.encode(160), "\\p{Zs} nbsp")
+    zl := must("\\p{Zl}")
+    zp := must("\\p{Zp}")
+    testing.expect(zl.matchstr(utf8.encode(8232)) && zp.matchstr(utf8.encode(8233)), "\\p{Zl}/\\p{Zp}")
+
+    // — S major + subcategories —
+    s := must("\\p{S}+")
+    testing.expect_streq(s.find("a+€©b"), "+€©", "\\p{S} symbols")
+    sc := must("\\p{Sc}")
+    testing.expect(sc.matchstr("€"), "\\p{Sc} euro")
+    sk := must("\\p{Sk}")
+    testing.expect(sk.matchstr("^"), "\\p{Sk} caret")
+    sm := must("\\p{Sm}")
+    testing.expect(sm.matchstr("+"), "\\p{Sm} plus")
+    so := must("\\p{So}")
+    testing.expect(so.matchstr("©"), "\\p{So} copyright")
+
+    // — C major + subcategories (Cn accepted — RFC 9485 superset of Go) —
+    c := must("\\p{C}+")
+    testing.expect(c.matchstr("\n" + utf8.encode(57344) + utf8.encode(888)), "\\p{C} union")
+    cc := must("\\p{Cc}")
+    testing.expect(cc.matchstr("\n"), "\\p{Cc} newline")
+    cf := must("\\p{Cf}")
+    testing.expect(cf.matchstr(utf8.encode(8203)), "\\p{Cf} zwsp")
+    co := must("\\p{Co}")
+    testing.expect(co.matchstr(utf8.encode(57344)), "\\p{Co} private use")
+    cn := must("\\p{Cn}")
+    testing.expect(cn.matchstr(utf8.encode(888)), "\\p{Cn} unassigned U+0378")
+    testing.expect(!cn.matchstr("a"), "\\p{Cn} rejects assigned")
+
+    // — \P complements —
+    nl2 := must("\\P{L}+")
+    testing.expect_streq(nl2.find("abc123!?de"), "123!?", "\\P{L} non-letters")
+    testing.expect(!nl2.matchstr("abc"), "\\P{L} rejects letters")
+    pnd := must("\\P{Nd}+")
+    testing.expect_streq(pnd.find("12ab34"), "ab", "\\P{Nd}")
+    plu := must("\\P{Lu}+")
+    testing.expect_streq(plu.find("ABab1"), "ab1", "\\P{Lu} complement")
+    // astral plane: \P{L} takes an astral symbol but rejects the
+    // astral letter U+20000 (Lo)
+    pnl := must("\\P{L}")
+    testing.expect(pnl.matchstr(utf8.encode(128512)), "\\P{L} astral symbol")
+    testing.expect(!pnl.matchstr(utf8.encode(131072)), "\\P{L} rejects astral letter")
+
+    // — inside [...] classes: unions, complements, mixed literals —
+    ident := must("[\\p{L}\\p{N}_]+")
+    testing.expect_streq(ident.find("==x_5中=="), "x_5中", "[\\p{L}\\p{N}_] ident")
+    testing.expect(!ident.matchstr("=!"), "[\\p{L}\\p{N}_] rejects punct")
+    npl := must("[\\P{L}]+")
+    testing.expect_streq(npl.find("ab12"), "12", "[\\P{L}] in class")
+    neg := must("[^\\p{L}]+")
+    testing.expect_streq(neg.find("ab12!cd"), "12!", "[^\\p{L}] negated")
+    mix := must("[\\p{Lu}0-9]+")
+    testing.expect_streq(mix.find("abA1z"), "A1", "[\\p{Lu}0-9] mixed")
+
+    // — interaction: anchors, quantifiers, groups, alternation, lazy —
+    anch := must("^\\p{L}{3}$")
+    testing.expect(anch.matchstr("中ab"), "^\\p{L}{3}$ anchored")
+    testing.expect(!anch.matchstr("ab"), "{3} floor rejects")
+    alt := must("\\p{Lu}+|\\p{Ll}+")
+    testing.expect_streq(alt.find("abAB"), "ab", "alt first arm priority")
+    testing.expect_streq(alt.find("1AB"), "AB", "alt second arm")
+    lazy := must("\\p{L}+?")
+    testing.expect_streq(lazy.find("abc"), "a", "lazy category")
+    grp := must("(\\p{Nd},)+")
+    testing.expect_streq(grp.find("x1,2,3,y"), "1,2,3,", "category in group")
+    rep := must("\\p{Lu}{2,3}")
+    testing.expect_streq(rep.find("ABCD"), "ABC", "bounded category")
+
+    // — supplementary plane (intervals above U+FFFF) —
+    alo := must("\\p{Lo}+")
+    testing.expect_streq(alo.find("a" + utf8.encode(131072) + "b"), utf8.encode(131072), "\\p{Lo} U+20000 cjk ext-b")
+    and2 := must("\\p{Nd}")
+    testing.expect(and2.matchstr(utf8.encode(120782)), "\\p{Nd} U+1D7CE math digit")
+    testing.expect(!and2.matchstr("中"), "\\p{Nd} rejects astral Lo")
+    aco := must("\\p{Co}")
+    testing.expect(aco.matchstr(utf8.encode(1048576)), "\\p{Co} U+100000 plane16")
+    acn := must("\\p{Cn}")
+    testing.expect(acn.matchstr(utf8.encode(1114110)), "\\p{Cn} U+10FFFE")
+    aso := must("\\p{So}")
+    testing.expect(aso.matchstr(utf8.encode(128512)), "\\p{So} U+1F600 emoji")
+
+    // — negation algebra: [^\\p{X}] ≡ [\\P{X}] —
+    negp := must("[^\\p{L}]+")
+    posp := must("[\\P{L}]+")
+    testing.expect_streq(negp.find("ab12!cd"), "12!", "[^\\p{L}]")
+    testing.expect_streq(posp.find("ab12!cd"), "12!", "[\\P{L}] same as negated")
+    plx := must("[\\P{L}x]+")
+    testing.expect_streq(plx.find("ab1,2xxy"), "1,2xx", "[\\P{L}x] complement+literal")
+    dneg := must("[^\\P{L}]+")
+    testing.expect_streq(dneg.find("12ab!"), "ab", "[^\\P{L}] double negation")
+
+    // — surrogate-encoded bytes decode to U+FFFD (So), never to the
+    //   Cs interval folded into \p{C} — pins that fold unobservable —
+    [sb, sbE] = hex.decode("eda080")
+    testing.expect(sbE == nil, "hex decode")
+    cs := must("\\p{C}")
+    testing.expect(!cs.matchstr(bytes.tostr(sb)), "\\p{C} rejects surrogate bytes")
+    sop := must("\\p{So}")
+    testing.expect(sop.matchstr(bytes.tostr(sb)), "\\p{So} matches U+FFFD from bad bytes")
+
+    // — \P{Cn}: the complement of "unassigned" is "assigned" —
+    pcn := must("\\P{Cn}")
+    testing.expect(pcn.matchstr("a"), "\\P{Cn} matches assigned ascii")
+    testing.expect(pcn.matchstr(utf8.encode(20013)), "\\P{Cn} matches CJK")
+    testing.expect(!pcn.matchstr(utf8.encode(1114110)), "\\P{Cn} rejects unassigned U+10FFFE")
+}
+
+fn test_unicode_errors() {
+    [r1, e1] = regexp.compile("\\p")
+    testing.expect(e1 != nil, "err bare \\p")
+    [r2, e2] = regexp.compile("\\pL")
+    testing.expect(e2 != nil, "err \\pL brace-less")
+    [r3, e3] = regexp.compile("\\p{}")
+    testing.expect(e3 != nil, "err \\p{} empty")
+    [r4, e4] = regexp.compile("\\p{Lu")
+    testing.expect(e4 != nil, "err \\p{Lu unclosed")
+    [r5, e5] = regexp.compile("\\p{Foo}")
+    testing.expect(e5 != nil, "err \\p{Foo}")
+    [r6, e6] = regexp.compile("\\p{Greek}")
+    testing.expect(e6 != nil, "err \\p{Greek} script")
+    [r7, e7] = regexp.compile("\\p{Cs}")
+    testing.expect(e7 != nil, "err \\p{Cs} surrogates")
+    [r8, e8] = regexp.compile("\\p{letter}")
+    testing.expect(e8 != nil, "err \\p{letter} long name")
+    [r9, e9] = regexp.compile("\\p{1}")
+    testing.expect(e9 != nil, "err \\p{1} non-letter")
+    [r10, e10] = regexp.compile("\\P")
+    testing.expect(e10 != nil, "err bare \\P")
+    [r11, e11] = regexp.compile("[\\p{Fuzz}]")
+    testing.expect(e11 != nil, "err in-class bad cat")
+    [r12, e12] = regexp.compile("\\P{}")
+    testing.expect(e12 != nil, "err \\P{} empty")
+    [r13, e13] = regexp.compile("\\p{lu}")
+    testing.expect(e13 != nil, "err \\p{lu} lowercase name")
+    // a class escape can't anchor a range — `[\p{L}-a]` must error,
+    // not silently widen to L + '-'..'a'
+    [r14, e14] = regexp.compile("[\\p{L}-a]")
+    testing.expect(e14 != nil, "err [\\p{L}-a] range after class escape")
+    [r15, e15] = regexp.compile("[a-\\p{L}]")
+    testing.expect(e15 != nil, "err [a-\\p{L}] class escape endpoint")
+    // `-` before `]` stays a legal literal hyphen
+    [r16, e16] = regexp.compile("[\\p{L}-]")
+    testing.expect(e16 == nil, "ok [\\p{L}-] literal hyphen")
+    // XSD-style forms are not part of the accepted grammar
+    [r17, e17] = regexp.compile("\\p{IsLu}")
+    testing.expect(e17 != nil, "err \\p{IsLu} Is-prefix")
+    [r18, e18] = regexp.compile("\\p{gc=Lu}")
+    testing.expect(e18 != nil, "err \\p{gc=Lu} gc= form")
+    // \d-style escapes follow the same no-range-anchor rule
+    [r19, e19] = regexp.compile("[\\d-z]")
+    testing.expect(e19 != nil, "err [\\d-z] range after class escape")
+    // posix classes can't anchor a range either
+    [r20, e20] = regexp.compile("[[:digit:]-x]")
+    testing.expect(e20 != nil, "err [[:digit:]-x] range after posix class")
+    [r21, e21] = regexp.compile("[[:digit:]-]")
+    testing.expect(e21 == nil, "ok [[:digit:]-] literal hyphen")
 }

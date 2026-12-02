@@ -108,6 +108,7 @@ fn pnode(p: mut Par, n: Node) -> int {
 // classes (each a fresh ~700-interval \p table, or thousands of tiny
 // ones) would otherwise pin unbounded memory and an O(n²) intern scan
 let MAXCLS = 4096
+
 let MAXCLSIV = 65536
 
 fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> [int, err] {

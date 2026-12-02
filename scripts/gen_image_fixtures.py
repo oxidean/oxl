@@ -147,7 +147,7 @@ def main():
         ((x // 4 * 30) % 256, (y // 4 * 30) % 256, ((x + y) // 8 * 20) % 256)
         for y in range(48) for x in range(48)
     ])
-    save(img, "webp_cache.webp", lossless=True)
+    save(img, "webp_cache.webp", lossless=True, quality=100, method=6)
 
 
 if __name__ == "__main__":

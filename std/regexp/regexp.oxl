@@ -85,6 +85,7 @@ struct Par {
     pos: int,
     nodes: []Node,
     cls: []Cls,
+    clsh: []int,
     depth: int,
     qtail: int,
     prep_lo: int,
@@ -103,8 +104,50 @@ fn pnode(p: mut Par, n: Node) -> int {
 
 fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> int {
     nr := norm_ranges(lo, hi)
+    // intern identical classes — a repeated `\p{...}` atom would
+    // otherwise store a fresh copy of the ~700-interval table per
+    // occurrence; clsh keeps a parallel hash so the scan is an int
+    // compare and stays O(1) when dedupe hits
+    h := clshash(neg, nr)
+    i := 0
+    for i < len(p.cls) {
+        if p.clsh[i] == h && clseq(p.cls[i], neg, nr) {
+            return i
+        }
+        i = i + 1
+    }
     p.cls = push(p.cls, Cls{neg: neg, lo: nr.lo, hi: nr.hi})
+    p.clsh = push(p.clsh, h)
     return len(p.cls) - 1
+}
+
+// clshash folds a normalized class into an i64 tag; wrap-around is
+// deliberate — equal classes always hash equal.
+fn clshash(neg: int, r: Ranges) -> int {
+    h := (neg + 1) * 31 + len(r.lo)
+    i := 0
+    for i < len(r.lo) {
+        h = h * 1099511628211 + r.lo[i] * 2097152 + r.hi[i]
+        i = i + 1
+    }
+    return h
+}
+
+// clseq reports whether an interned class equals (neg, r) —
+// intervals compare element-wise since normalized forms are
+// canonical (sorted, disjoint, merged-adjacent).
+fn clseq(c: Cls, neg: int, r: Ranges) -> bool {
+    if c.neg != neg || len(c.lo) != len(r.lo) {
+        return false
+    }
+    i := 0
+    for i < len(r.lo) {
+        if c.lo[i] != r.lo[i] || c.hi[i] != r.hi[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
 }
 
 // norm_ranges returns the sorted, disjoint union of the [lo,hi]
@@ -507,11 +550,15 @@ fn esc_literal(c: int) -> int {
 }
 
 // pcat parses `\p{Name}` / `\P{Name}` — the braced RFC 9485 form
-// only (\pL without braces stays an error). `name` is 1-2 ASCII
-// letters naming a Unicode general category; the intervals (or
-// their complement, for \P) merge into rg like \d-style escapes.
+// only (\pL without braces stays an error). `name` is a run of
+// ASCII letters naming a Unicode general category (ucat_ranges
+// rejects unknown names); the intervals (or their complement, for
+// \P) merge into rg like \d-style escapes.
 fn pcat(p: mut Par, rg: mut Ranges, neg: int) -> err {
     if p.pos >= len(p.s) || byteat(p.s, p.pos) != 123 { // {
+        if neg == 1 {
+            return perr("invalid escape sequence: `\\P`")
+        }
         return perr("invalid escape sequence: `\\p`")
     }
     p.pos = p.pos + 1
@@ -1299,7 +1346,7 @@ fn emit_rep(pg: mut Pg, ns: []Node, n: Node) -> err {
 
 /// compile parses pat and lowers it to an NFA program: [Re, err].
 fn compile(pat: str) -> [Re, err] {
-    p := new(Par{s: pat, pos: 0, nodes: mkslice(Node, 0), cls: mkslice(Cls, 0), depth: 0, qtail: -1, prep_lo: -1, prep_hi: 0, prep_lazy: 0})
+    p := new(Par{s: pat, pos: 0, nodes: mkslice(Node, 0), cls: mkslice(Cls, 0), clsh: mkslice(int, 0), depth: 0, qtail: -1, prep_lo: -1, prep_hi: 0, prep_lazy: 0})
     [root, e] = pa_alt(p)
     if e != nil {
         return Re{ins: nil, cls: nil, pat: ""}, e

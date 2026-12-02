@@ -6730,13 +6730,17 @@ fn ucat_neg(name: str, r: mut Ranges) -> err {
     if e != nil {
         return e
     }
+    // gap-walking assumes sorted disjoint intervals —
+    // normalize defensively so a table regression breaks
+    // loudly instead of corrupting every \P silently
+    tn := norm_ranges(t.lo, t.hi)
     next := 0
     i := 0
-    for i < len(t.lo) {
-        if t.lo[i] > next {
-            addr(r, next, t.lo[i] - 1)
+    for i < len(tn.lo) {
+        if tn.lo[i] > next {
+            addr(r, next, tn.lo[i] - 1)
         }
-        next = t.hi[i] + 1
+        next = tn.hi[i] + 1
         i = i + 1
     }
     if next <= 1114111 {

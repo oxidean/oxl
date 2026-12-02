@@ -14,6 +14,10 @@ import "std/slices"
 
 import "std/unicode/utf8"
 
+import "std/bytes"
+
+import "std/encoding/hex"
+
 // -- list helpers: expected []str built via pushes, compared with
 // slices.equal (no slice literals in the language).
 fn eqs(got: []str, want: []str, msg: str) {
@@ -611,6 +615,38 @@ fn test_unicode_categories() {
     testing.expect_streq(grp.find("x1,2,3,y"), "1,2,3,", "category in group")
     rep := must("\\p{Lu}{2,3}")
     testing.expect_streq(rep.find("ABCD"), "ABC", "bounded category")
+
+    // — supplementary plane (intervals above U+FFFF) —
+    alo := must("\\p{Lo}+")
+    testing.expect_streq(alo.find("a" + utf8.encode(131072) + "b"), utf8.encode(131072), "\\p{Lo} U+20000 cjk ext-b")
+    and2 := must("\\p{Nd}")
+    testing.expect(and2.matchstr(utf8.encode(120782)), "\\p{Nd} U+1D7CE math digit")
+    testing.expect(!and2.matchstr("中"), "\\p{Nd} rejects astral Lo")
+    aco := must("\\p{Co}")
+    testing.expect(aco.matchstr(utf8.encode(1048576)), "\\p{Co} U+100000 plane15")
+    acn := must("\\p{Cn}")
+    testing.expect(acn.matchstr(utf8.encode(1114110)), "\\p{Cn} U+10FFFE")
+    aso := must("\\p{So}")
+    testing.expect(aso.matchstr(utf8.encode(128512)), "\\p{So} U+1F600 emoji")
+
+    // — negation algebra: [^\\p{X}] ≡ [\\P{X}] —
+    negp := must("[^\\p{L}]+")
+    posp := must("[\\P{L}]+")
+    testing.expect_streq(negp.find("ab12!cd"), "12!", "[^\\p{L}]")
+    testing.expect_streq(posp.find("ab12!cd"), "12!", "[\\P{L}] same as negated")
+    plx := must("[\\P{L}x]+")
+    testing.expect_streq(plx.find("ab1,2xxy"), "1,2xx", "[\\P{L}x] complement+literal")
+    dneg := must("[^\\P{L}]+")
+    testing.expect_streq(dneg.find("12ab!"), "ab", "[^\\P{L}] double negation")
+
+    // — surrogate-encoded bytes decode to U+FFFD (So), never to the
+    //   Cs interval folded into \p{C} — pins that fold unobservable —
+    [sb, sbE] = hex.decode("eda080")
+    testing.expect(sbE == nil, "hex decode")
+    cs := must("\\p{C}")
+    testing.expect(!cs.matchstr(bytes.tostr(sb)), "\\p{C} rejects surrogate bytes")
+    sop := must("\\p{So}")
+    testing.expect(sop.matchstr(bytes.tostr(sb)), "\\p{So} matches U+FFFD from bad bytes")
 }
 
 fn test_unicode_errors() {

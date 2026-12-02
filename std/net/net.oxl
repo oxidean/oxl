@@ -489,14 +489,16 @@ fn listen_unix(path: str) -> [UnixListener, err] {
     if fd < 0 {
         return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: socket failed")
     }
-    if rt_sock_unix_bind(fd, path) != 0 {
+    brc := rt_sock_unix_bind(fd, path)
+    if brc != 0 {
         rt_sock_close(fd)
-        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: bind/listen failed on " + path)
+        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: bind failed on " + path + ": " + rt_errstr(0 - brc))
     }
-    if rt_sock_listen(fd, 64) != 0 {
+    lrc := rt_sock_listen(fd, 64)
+    if lrc != 0 {
         rt_sock_close(fd)
         rt_sock_unix_unlink(path)
-        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: listen failed on " + path)
+        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: listen failed on " + path + ": " + rt_errstr(0 - lrc))
     }
     return mkulisten(fd, path), nil
 }
@@ -611,9 +613,10 @@ fn listen_udp(port: int) -> [UDPConn, err] {
     if fd < 0 {
         return badudp(), errors.new("net: udp: socket failed")
     }
-    if rt_bind_any(fd, port) != 0 {
+    brc := rt_bind_any(fd, port)
+    if brc != 0 {
         rt_sock_close(fd)
-        return badudp(), errors.new("net: udp: bind failed on :" + itoa(port))
+        return badudp(), errors.new("net: udp: bind failed on :" + itoa(port) + ": " + rt_errstr(0 - brc))
     }
     return mkudp(fd, 0), nil
 }
@@ -635,9 +638,10 @@ fn dial_udp(host: str, port: int) -> [UDPConn, err] {
     if fd < 0 {
         return badudp(), errors.new("net: udp: socket failed")
     }
-    if rt_sock_udp_connect(fd, ip, port) != 0 {
+    crc := rt_sock_udp_connect(fd, ip, port)
+    if crc != 0 {
         rt_sock_close(fd)
-        return badudp(), errors.new("net: udp: connect " + host + ":" + itoa(port) + " failed")
+        return badudp(), errors.new("net: udp: connect " + host + ":" + itoa(port) + " failed: " + rt_errstr(0 - crc))
     }
     return mkudp(fd, 1), nil
 }

@@ -4119,6 +4119,13 @@ int64_t rt_sock_close(int64_t fd) {
 static int64_t rt_unix_addr(struct sockaddr_un *a, OxlStr path) {
     memset(a, 0, sizeof *a);
     a->sun_family = AF_UNIX;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+    defined(__NetBSD__) || defined(__DragonFly__)
+    /* BSD sockaddr_un carries sun_len and the kernel derives the
+     * usable path bound from it — leave it 0 and bind/connect
+     * misbehave on macOS (the CI leg that exercises this) */
+    a->sun_len = (unsigned char)sizeof *a;
+#endif
     /* NUL bytes would silently truncate the path (or mint an
      * abstract-socket address on Linux) — reject like rt_remove */
     if (path.n <= 0) return -(int64_t)EINVAL;
@@ -4176,14 +4183,35 @@ int64_t rt_sock_unix_bind(int64_t fd, OxlStr path) {
 #endif
     if (!rt_unix_node_is_socket(path)) return rc;
     /* probe: connect to the node — a live listener accepts (or at
-     * least completes the handshake); a stale node refuses fast */
+     * least completes the handshake). Only a repeated ECONNREFUSED
+     * marks the node stale: ETIMEDOUT/EAGAIN (wedged peer, saturated
+     * probe window) must not cost a live listener its name. Residual
+     * race — a listener with a full backlog can also refuse — is
+     * documented on listen_unix. */
     {
-        int pfd = socket(AF_UNIX, SOCK_STREAM, 0);
-        if (pfd >= 0) {
+        int refused = 1;
+        for (int i = 0; i < 2; i++) {
+            int pfd = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (pfd < 0) { refused = 0; break; }
             int64_t prc = rt_sock_unix_connect(pfd, path, 250);
             rt_sock_close(pfd);
-            if (prc == 0) return rc;   /* live listener — keep its name */
+#ifdef _WIN32
+            if (prc == 0) return rc;
+            if (prc != -(int64_t)WSAECONNREFUSED) { refused = 0; break; }
+#else
+            if (prc == 0) return rc;
+            if (prc != -(int64_t)ECONNREFUSED) { refused = 0; break; }
+#endif
+            if (i == 0) {
+#ifdef _WIN32
+                Sleep(100);
+#else
+                struct timespec ts = {0, 100000000};
+                nanosleep(&ts, NULL);
+#endif
+            }
         }
+        if (!refused) return rc;
     }
     /* stale socket node — safe to unlink and retry once */
     {
@@ -4380,7 +4408,9 @@ int64_t rt_sock_recvfrom(int64_t fd, RtSlice b, RtSlice addr_out) {
         mh.msg_namelen = sizeof a;
         mh.msg_iov = &io;
         mh.msg_iovlen = 1;
-        n = recvmsg((int)fd, &mh, 0);
+        /* request MSG_TRUNC: on BSD/macOS msg_flags is only reliable
+         * when the flag is asked for; Linux tolerates either way */
+        n = recvmsg((int)fd, &mh, MSG_TRUNC);
         if (n >= 0) {
             rt_put_addr4(addr_out, &a);
             if (mh.msg_flags & MSG_TRUNC) return -(int64_t)EMSGSIZE;

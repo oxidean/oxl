@@ -4116,41 +4116,22 @@ int64_t rt_sock_close(int64_t fd) {
  * afunix.h dance above. sun_path length is platform-variable (108
  * Linux/Win, 104 BSD/mac) — sizeof the field keeps the bound right
  * everywhere; ENAMETOOLONG when it doesn't fit. */
-static int rt_unix_addr(struct sockaddr_un *a, OxlStr path) {
+static int64_t rt_unix_addr(struct sockaddr_un *a, OxlStr path) {
     memset(a, 0, sizeof *a);
     a->sun_family = AF_UNIX;
-    if (path.n <= 0 || (size_t)path.n >= sizeof a->sun_path) return -1;
+    /* NUL bytes would silently truncate the path (or mint an
+     * abstract-socket address on Linux) — reject like rt_remove */
+    if (path.n <= 0) return -(int64_t)EINVAL;
+    if (memchr(path.p, 0, (size_t)path.n)) return -(int64_t)EINVAL;
+    if ((size_t)path.n >= sizeof a->sun_path) return -(int64_t)ENAMETOOLONG;
     memcpy(a->sun_path, path.p, (size_t)path.n);
     return 0;
 }
 
-/* bind + stale-file cleanup: a restart over a live-traffic socket
- * fails EADDRINUSE on POSIX / WSAEADDRINUSE on WinSock unless the old
- * filesystem node is removed first — Go's ListenUnix contract. The
- * unlink is unconditional (not existence-gated): a regular file at the
- * path is as fatal to bind as a stale socket. */
-int64_t rt_sock_unix_bind(int64_t fd, OxlStr path) {
-    struct sockaddr_un a;
-    if (rt_unix_addr(&a, path) != 0) return -(int64_t)ENAMETOOLONG;
-#ifdef _WIN32
-    {
-        /* DeleteFile needs a NUL-terminated copy — OxlStr isn't */
-        char *p = xmalloc((size_t)path.n + 1);
-        memcpy(p, path.p, (size_t)path.n);
-        p[path.n] = 0;
-        DeleteFileA(p);
-        free(p);
-    }
-#else
-    {
-        char *p = xmalloc((size_t)path.n + 1);
-        memcpy(p, path.p, (size_t)path.n);
-        p[path.n] = 0;
-        unlink(p);
-        free(p);
-    }
-#endif
-    if (bind((oxl_sock_t)fd, (struct sockaddr *)&a, sizeof a) != 0) {
+int64_t rt_sock_unix_connect(int64_t fd, OxlStr path, int64_t tmo_ms);
+
+static int64_t rt_unix_try_bind(int64_t fd, struct sockaddr_un *a) {
+    if (bind((oxl_sock_t)fd, (struct sockaddr *)a, sizeof *a) != 0) {
 #ifdef _WIN32
         return -(int64_t)WSAGetLastError();
 #else
@@ -4158,6 +4139,87 @@ int64_t rt_sock_unix_bind(int64_t fd, OxlStr path) {
 #endif
     }
     return 0;
+}
+
+/* is the node at path a socket (not a regular file)? POSIX lstats for
+ * S_ISSOCK; Windows AF_UNIX nodes are reparse points. */
+static int rt_unix_node_is_socket(OxlStr path) {
+    char *p = xmalloc((size_t)path.n + 1);
+    memcpy(p, path.p, (size_t)path.n);
+    p[path.n] = 0;
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(p);
+    int r = attr != INVALID_FILE_ATTRIBUTES
+         && (attr & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+#else
+    struct stat st;
+    int r = lstat(p, &st) == 0 && S_ISSOCK(st.st_mode);
+#endif
+    free(p);
+    return r;
+}
+
+/* bind, recovering a STALE socket node only: EADDRINUSE means either
+ * a live listener (refuse — never steal its name) or a crash-leftover
+ * socket file (probe: a connect that is refused means nobody listens).
+ * A regular file at the path is never deleted. */
+int64_t rt_sock_unix_bind(int64_t fd, OxlStr path) {
+    struct sockaddr_un a;
+    int64_t rc = rt_unix_addr(&a, path);
+    if (rc != 0) return rc;
+    rc = rt_unix_try_bind(fd, &a);
+    if (rc == 0) return 0;
+#ifdef _WIN32
+    if (rc != -(int64_t)WSAEADDRINUSE) return rc;
+#else
+    if (rc != -(int64_t)EADDRINUSE) return rc;
+#endif
+    if (!rt_unix_node_is_socket(path)) return rc;
+    /* probe: connect to the node — a live listener accepts (or at
+     * least completes the handshake); a stale node refuses fast */
+    {
+        int pfd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (pfd >= 0) {
+            int64_t prc = rt_sock_unix_connect(pfd, path, 250);
+            rt_sock_close(pfd);
+            if (prc == 0) return rc;   /* live listener — keep its name */
+        }
+    }
+    /* stale socket node — safe to unlink and retry once */
+    {
+        char *p = xmalloc((size_t)path.n + 1);
+        memcpy(p, path.p, (size_t)path.n);
+        p[path.n] = 0;
+#ifdef _WIN32
+        DeleteFileA(p);
+#else
+        unlink(p);
+#endif
+        free(p);
+    }
+    return rt_unix_try_bind(fd, &a);
+}
+
+/* close-time node removal — deletes the path ONLY when it is a
+ * socket. UnixListener.path is a public field; without the check a
+ * mutated path could turn close() into arbitrary file deletion. */
+int64_t rt_sock_unix_unlink(OxlStr path) {
+    if (path.n <= 0 || (size_t)path.n >= 4096) return -(int64_t)EINVAL;
+    if (memchr(path.p, 0, (size_t)path.n)) return -(int64_t)EINVAL;
+    char *p = xmalloc((size_t)path.n + 1);
+    memcpy(p, path.p, (size_t)path.n);
+    p[path.n] = 0;
+    if (!rt_unix_node_is_socket(path)) {
+        free(p);
+        return 0;
+    }
+#ifdef _WIN32
+    int r = DeleteFileA(p) ? 0 : -(int64_t)GetLastError();
+#else
+    int r = unlink(p) == 0 ? 0 : -(int64_t)errno;
+#endif
+    free(p);
+    return r;
 }
 
 /* connect to a unix socket path with a millisecond deadline — the
@@ -4169,7 +4231,8 @@ int64_t rt_sock_unix_connect(int64_t fd, OxlStr path, int64_t tmo_ms) {
     struct sockaddr_un a;
     int rc, err = 0;
     socklen_t el = sizeof err;
-    if (rt_unix_addr(&a, path) != 0) return -(int64_t)ENAMETOOLONG;
+    int64_t ua = rt_unix_addr(&a, path);
+    if (ua != 0) return ua;
 #ifdef _WIN32
     {
         u_long nb = 1;
@@ -4265,10 +4328,12 @@ int64_t rt_sock_sendto(int64_t fd, RtSlice b, int64_t ip_h32, int64_t port) {
     struct sockaddr_in a;
     rt_get_addr4(&a, ip_h32, port);
 #ifdef _WIN32
-    {
+    for (;;) {
         int n = sendto((SOCKET)fd, (const char *)b.ptr, (int)b.len, 0,
                        (struct sockaddr *)&a, sizeof a);
-        return n < 0 ? -(int64_t)WSAGetLastError() : (int64_t)n;
+        if (n >= 0) return (int64_t)n;
+        int we = WSAGetLastError();
+        if (we != WSAEINTR) return -(int64_t)we;
     }
 #else
     for (;;) {
@@ -4291,15 +4356,16 @@ int64_t rt_sock_sendto(int64_t fd, RtSlice b, int64_t ip_h32, int64_t port) {
 int64_t rt_sock_recvfrom(int64_t fd, RtSlice b, RtSlice addr_out) {
     struct sockaddr_in a;
 #ifdef _WIN32
-    {
+    for (;;) {
         int n;
         socklen_t al = sizeof a;
         memset(&a, 0, sizeof a);
         n = recvfrom((SOCKET)fd, (char *)b.ptr, (int)b.len, 0,
                      (struct sockaddr *)&a, &al);
         rt_put_addr4(addr_out, &a);
-        if (n < 0) return -(int64_t)WSAGetLastError();
-        return (int64_t)n;
+        if (n >= 0) return (int64_t)n;
+        int we = WSAGetLastError();
+        if (we != WSAEINTR) return -(int64_t)we;
     }
 #else
     for (;;) {

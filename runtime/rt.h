@@ -490,6 +490,7 @@ RtShared *rt_lookup_start(OxlStr host); /* detached-thread lookup — cell posts
 void rt_lookup_release(RtShared *s);    /* caller's ref out; last ref frees the handle */
 int64_t rt_sock_unix_bind(int64_t fd, OxlStr path);              /* unlink + AF_UNIX bind, 0/err */
 int64_t rt_sock_unix_connect(int64_t fd, OxlStr path, int64_t tmo_ms); /* timed AF_UNIX dial, -errno */
+int64_t rt_sock_unix_unlink(OxlStr path);                          /* remove node iff socket, 0/err */
 int64_t rt_sock_sendto(int64_t fd, RtSlice b, int64_t ip_h32, int64_t port); /* sendto, -errno */
 int64_t rt_sock_recvfrom(int64_t fd, RtSlice b, RtSlice addr_out);         /* recvfrom + peer capture */
 int64_t rt_sock_udp_connect(int64_t fd, int64_t ip_h32, int64_t port);     /* UDP default peer */

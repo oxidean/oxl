@@ -447,7 +447,7 @@ extern fn rt_sock_unix_bind(fd: int, path: str) -> int
 
 extern fn rt_sock_unix_connect(fd: int, path: str, tmo_ms: int) -> int
 
-extern fn rt_remove(path: str) -> int
+extern fn rt_sock_unix_unlink(path: str) -> int
 
 /// UnixListener is a bound, listening unix-domain socket. `path` rides
 /// in the struct so close() can remove the filesystem node — copies
@@ -489,9 +489,14 @@ fn listen_unix(path: str) -> [UnixListener, err] {
     if fd < 0 {
         return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: socket failed")
     }
-    if rt_sock_unix_bind(fd, path) != 0 || rt_sock_listen(fd, 64) != 0 {
+    if rt_sock_unix_bind(fd, path) != 0 {
         rt_sock_close(fd)
         return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: bind/listen failed on " + path)
+    }
+    if rt_sock_listen(fd, 64) != 0 {
+        rt_sock_close(fd)
+        rt_sock_unix_unlink(path)
+        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: listen failed on " + path)
     }
     return mkulisten(fd, path), nil
 }
@@ -517,7 +522,9 @@ fn (l mut UnixListener) close() -> err {
     }
     rt_sock_close(l.fd)
     l.fd = -1
-    rt_remove(l.path)
+    // removes the node only when it is a socket — a mutated path can
+    // never turn close() into arbitrary file deletion
+    rt_sock_unix_unlink(l.path)
     rt_latch_free(l.st)
     return nil
 }
@@ -651,6 +658,14 @@ fn (c mut UDPConn) sendto(b: []byte, a: UDPAddr) -> [int, err] {
     if c.conn != 0 {
         return 0, errors.new("net: udp: sendto on connected conn")
     }
+    // UDPAddr is a public struct — a hand-built value must not wrap
+    // the port/ip casts inside rt_get_addr4
+    if a.port <= 0 || a.port > 65535 {
+        return 0, errors.new("net: udp: sendto: bad port " + itoa(a.port))
+    }
+    if a.ip < 0 || a.ip > 4294967295 {
+        return 0, errors.new("net: udp: sendto: bad ip")
+    }
     n := rt_sock_sendto(c.fd, b, a.ip, a.port)
     if n < 0 {
         return 0, errors.new("net: udp: sendto: " + rt_errstr(0 - n))
@@ -751,6 +766,9 @@ fn (c ref UDPConn) remote_addr() -> UDPAddr {
 /// callers, it never spins; 0 clears. Expired receives report the
 /// interned "net: udp: timed out" err.
 fn (c mut UDPConn) set_recv_deadline_ms(ms: int) -> err {
+    if ms < 0 {
+        return errors.new("net: udp: negative deadline")
+    }
     if set_rcvtimo_ms(c.fd, ms) != 0 {
         return errors.new("net: udp: set_recv_deadline_ms failed")
     }

@@ -100,6 +100,7 @@ export function install(api) {
     rt_sock_connect_ipv4: trap21,
     rt_sock_unix_bind: trap21,
     rt_sock_unix_connect: trap21,
+    rt_sock_unix_unlink: trap21,
     rt_sock_sendto: trap21,
     rt_sock_recvfrom: trap21,
     rt_sock_udp_connect: trap21,

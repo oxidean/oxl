@@ -82,24 +82,34 @@ fn test_unix_echo() {
 }
 
 fn test_unix_rebind() {
-    // a stale file (crash-leftover or plain junk) must not block a new
-    // listener — unlink-before-bind is the contract
+    // a regular file at the path must NOT be unlinked or stolen —
+    // bind fails honestly and the file's bytes survive
     path := "oxl-unix-rebind-" + itoa(now_ms()) + ".sock"
     writefile(path, "stale")
     [l, e] = net.listen_unix(path)
-    ck(e, "listen over stale node")
-    if e != nil {
-        os.remove(path)
+    testing.expect(e != nil, "listen over regular file errs")
+    testing.expect(os.exists(path), "regular file preserved")
+    testing.expect_streq(os.readfile_(path), "stale", "file contents intact")
+    os.remove(path)
+
+    // a LIVE listener's node is not stolen either — second bind errs
+    path2 := "oxl-unix-live-" + itoa(now_ms()) + ".sock"
+    [l1, e1] = net.listen_unix(path2)
+    ck(e1, "first listen")
+    if e1 != nil {
+        os.remove(path2)
         return
     }
-    l.close()
-    // and a second bind right after close works — the node is gone
-    [l2, e2] = net.listen_unix(path)
-    ck(e2, "listen after close")
-    if e2 == nil {
-        l2.close()
+    [l2, e2] = net.listen_unix(path2)
+    testing.expect(e2 != nil, "second listen over live socket errs")
+    l1.close()
+    // after close the node is gone — a fresh bind works
+    [l3, e3] = net.listen_unix(path2)
+    ck(e3, "listen after close")
+    if e3 == nil {
+        l3.close()
     }
-    os.remove(path)
+    os.remove(path2)
 }
 
 fn test_unix_refused() {

@@ -2696,6 +2696,13 @@ OxlStr rt_fullpath(OxlStr path) {
     cp[path.n] = 0;
 #ifdef _WIN32
     char *r = _fullpath(NULL, cp, 0);
+    /* _fullpath is lexical only — it never checks existence, while
+     * realpath(3) fails on a missing target. Honor the shared
+     * existence contract by probing the resolved path. */
+    if (r && GetFileAttributesA(r) == INVALID_FILE_ATTRIBUTES) {
+        free(r);
+        r = NULL;
+    }
 #else
     char *r = realpath(cp, NULL);
 #endif

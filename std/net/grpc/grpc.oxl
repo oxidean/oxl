@@ -31,10 +31,9 @@ let call_guard = sync.mutex()
 
 let active_calls = sync.counter()
 
-// The current H2 surface has no flow-control pump; cap each request below
-// the initial 65,535-byte send window until that transport API is extended.
-let MAX_OUTBOUND_BYTES = 60000
-
+// The H2 transport's flow-control pump streams outbound DATA past the
+// initial 65,535-byte send window — sends block until WINDOW_UPDATEs
+// arrive instead of capping per-call bytes.
 let STATUS_OK = 0
 
 let STATUS_CANCELLED = 1
@@ -361,8 +360,10 @@ fn (call mut Call) fail_send(operation: str, cause: err) -> err {
     return errors.wrap("grpc: " + operation, cause)
 }
 
-/// send_message writes one uncompressed payload. Outbound frames per call
-/// are capped at 60,000 bytes because H2 lacks a public flow-control pump.
+/// send_message writes one uncompressed payload. The conn's
+/// flow-control pump streams frames past the send-window budget —
+/// large messages wait on WINDOW_UPDATEs instead of erroring, and
+/// frames interleaved while waiting are queued for the consumer.
 fn (call mut Call) send_message(message: []byte) -> err {
     if call.finished || call.cancelled || call.send_closed {
         return errors.new("grpc: RPC is already finished")
@@ -371,35 +372,12 @@ fn (call mut Call) send_message(message: []byte) -> err {
     if fe != nil {
         return fe
     }
-    limit := MAX_OUTBOUND_BYTES
-    if call.conn.peer_initial_window < limit {
-        limit = call.conn.peer_initial_window
-    }
-    stream_index := http2.stream_index(call.conn, call.stream_id)
-    if stream_index < 0 {
+    if http2.stream_index(call.conn, call.stream_id) < 0 {
         return errors.new("grpc: HTTP/2 stream is not available")
     }
-    available := call.conn.conn_send_window
-    if call.conn.streams[stream_index].send_window < available {
-        available = call.conn.streams[stream_index].send_window
-    }
-    if call.tx_bytes + len(frame) > limit {
-        return errors.new("grpc: outbound stream exceeds 60000-byte HTTP/2 window budget")
-    }
-    if len(frame) > available {
-        return errors.new("grpc: outbound message exceeds current HTTP/2 flow-control window")
-    }
-    pos := 0
-    for pos < len(frame) {
-        end := pos + 16384
-        if end > len(frame) {
-            end = len(frame)
-        }
-        e := call.conn.send_data(call.stream_id, frame[pos:end], false)
-        if e != nil {
-            return call.fail_send("send message", e)
-        }
-        pos = end
+    e := call.conn.send_stream_data(call.stream_id, frame)
+    if e != nil {
+        return call.fail_send("send message", e)
     }
     call.tx_bytes = call.tx_bytes + len(frame)
     return nil

@@ -74,6 +74,23 @@ fn test_grpc_interop_client_streaming() {
     [large_response, large_response_err] = large_call.receive_message()
     testing.expect(large_response_err == nil && len(large_response) == 20000 && large_response[19999] == 120, "reassemble message split over HTTP/2 DATA frames")
     large_call.close()
+
+    // 100KiB exceeds the 65535-byte connection send window — the
+    // transport's flow-control pump must stream it through on
+    // WINDOW_UPDATEs rather than hitting the old ~60KiB hard error.
+    [pump_call, pump_begin_err] = client.begin("/svc/client-stream", mkslice(grpc.Metadata, 0))
+    testing.expect(pump_begin_err == nil, "begin window-exceeding client-stream")
+    pump_request := mkslice(byte, 100000)
+    i = 0
+    for i < len(pump_request) {
+        pump_request[i] = 99
+        i = i + 1
+    }
+    testing.expect(pump_call.send_message(pump_request) == nil, "pump message past connection send window")
+    testing.expect(pump_call.close_send() == nil, "close window-exceeding client-stream")
+    [pump_response, pump_response_err] = pump_call.receive_message()
+    testing.expect(pump_response_err == nil && len(pump_response) == 100000 && pump_response[99999] == 99, "receive message sent past the connection window")
+    pump_call.close()
 }
 
 fn test_grpc_interop_server_streaming() {

@@ -4429,13 +4429,19 @@ MINGW*|MSYS*|CYGWIN*) ;;
             || { echo "FAIL tstp build"; exit 1; }
         cat > "$scratch/tstp-inner.sh" <<'EOF'
 # runs under `bash -m` inside the script pty: the probe is its own
-# foreground group — SIGTSTP stops it for real; we CONT and wait
+# process group — SIGTSTP stops it for real; we CONT and wait
 probe="$1"; out="$2"
 "$probe" > "$out" 2>&1 &
 p=$!
+# the pgrp was assigned at fork; monitor-mode job notifications now
+# only derail the poll loop — bash aborts the compound `while` on the
+# stop report (throw_to_top_level) and resumes after `done` with st
+# still empty, killing a legitimately-stopped probe. `set +m` silences
+# them; the job keeps its group and `wait` still reaps it.
+set +m
 st=""
 tries=0
-ext_sent=0
+raw=""
 while [ "$tries" -lt 200 ]; do
     raw=$(ps -o stat= -p "$p" 2>/dev/null)
     # BSD ps pads/labels differently — match T anywhere in the stat
@@ -4443,24 +4449,12 @@ while [ "$tries" -lt 200 ]; do
     case "$raw" in *T*) st=T; break ;; esac
     st=$(printf '%s' "$raw" | cut -c1)
     kill -0 "$p" 2>/dev/null || break
-    # ~4s without a stop: send SIGTSTP externally once — if the probe
-    # then stops, the self-raise inside term.suspend is what failed
-    # on this platform; if it still won't stop, the environment can't
-    # job-control stop at all
-    if [ "$ext_sent" -eq 0 ] && [ "$tries" -ge 80 ]; then
-        kill -TSTP "$p" 2>/dev/null && echo "DBG sent external SIGTSTP (stat was: $raw)"
-        ext_sent=1
-    fi
-    if [ "$tries" -eq 100 ] || [ "$tries" -eq 199 ]; then
-        echo "DBG poll $tries stat=[$raw]"
-        ps -o pid=,ppid=,pgid=,sess=,stat=,tty=,comm= -p "$p" 2>/dev/null | sed 's/^/DBG ps /'
-    fi
     sleep 0.05
     tries=$((tries + 1))
 done
 if [ "$st" != "T" ]; then
-    echo "probe never stopped (stat=$st raw=[$raw] ext=$ext_sent)"
-    ps -o pid=,ppid=,pgid=,sess=,stat=,tty=,comm= -p "$p" 2>/dev/null | sed 's/^/DBG final /'
+    echo "probe never stopped (stat=$st raw=[$raw])"
+    ps -o pid=,ppid=,pgid=,sess=,stat=,tty=,comm= -p "$p" 2>/dev/null | sed 's/^/DBG /'
     kill -KILL "$p" 2>/dev/null
     exit 3
 fi

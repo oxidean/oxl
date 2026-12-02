@@ -1,0 +1,28 @@
+package webp
+
+// std/image/webp — the spelled WebP surface over package image's
+// codec, matching how std/image/png and std/image/gif wrap the
+// dispatch-side implementation (it lives in package image so
+// image.decode can reach it without an import cycle). Coverage:
+// still-image WebP — VP8L lossless (incl. all four transforms, the
+// color cache, meta prefix codes, LZ77), VP8 lossy keyframes
+// (incl. i4/i16 modes, segments, token partitions, fancy 4:2:0
+// upsampling), and the VP8X ALPH chunk (raw and VP8L-coded). The VP8
+// in-loop deblocking filter is intentionally omitted — decoded
+// output can differ from a filtering decoder by a few units.
+// Animated WebP (ANIM/ANMF) and the EXIF/ICCP/XMP metadata chunks
+// are out of scope. No encoder.
+import "std/io"
+
+import "std/image"
+
+/// decode reads a static WebP stream — webp.Decode over
+/// image.webp_decode.
+fn decode(r: io.Reader) -> [image.Image, err] {
+    return image.webp_decode(r)
+}
+
+/// decodebytes decodes a static WebP held in memory.
+fn decodebytes(b: []byte) -> [image.Image, err] {
+    return image.webp_decodebytes(b)
+}

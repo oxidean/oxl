@@ -4105,13 +4105,18 @@ int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
     int n = select(0, &r, NULL, NULL, &tv);
     return n < 0 ? -(int64_t)WSAGetLastError() : (int64_t)n;
 #else
+    /* negative fd matches the Windows lane's WSAEINVAL refusal —
+     * poll(2) would silently skip the entry and look like a timeout */
+    if (fd < 0) return -(int64_t)EINVAL;
     struct pollfd p;
     p.fd = (int)fd;
     p.events = POLLIN;
     p.revents = 0;
     /* poll(2) takes an int ms — an i64 beyond INT_MAX would wrap
-     * negative and wait forever; clamp instead */
+     * negative and wait forever; a negative input does the same, so
+     * clamp both ends (Windows lane maps negative to "no wait") */
     int tmo = tmo_ms > 2147483647 ? 2147483647 : (int)tmo_ms;
+    if (tmo < 0) tmo = 0;
     if (poll(&p, 1, tmo) < 0) return -(int64_t)errno;
     if (p.revents & POLLNVAL) return -(int64_t)EBADF;
     return p.revents ? 1 : 0;

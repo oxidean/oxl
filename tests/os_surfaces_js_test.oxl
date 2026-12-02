@@ -24,7 +24,8 @@ fn test_environ() {
     i := 0
     for i < len(env) {
         testing.expect(len(env[i].name) > 0, "name nonempty")
-        if env[i].name == "PATH" {
+        // Windows env blocks store `Path`, not `PATH` — match folded
+        if strings.upper(env[i].name) == "PATH" {
             found = true
             testing.expect(len(env[i].value) > 0, "PATH value nonempty")
         }

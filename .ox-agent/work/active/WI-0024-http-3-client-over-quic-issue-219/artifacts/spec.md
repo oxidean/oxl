@@ -33,9 +33,11 @@ connection (Initial/Handshake/1-RTT packet protection, header protection,
 key schedule, key update, ACK/loss recovery, congestion control, flow
 control, stream limits, connection IDs, NEW_TOKEN, Retry, stateless-reset
 detection, connection close); QPACK static/literal profile; H3 control,
-request, push-promise-rejection, and GOAWAY streams with bounded frame
-parsing; `std/net/http` h3 selection; deterministic RFC vectors; aioquic
-interop lane.
+unidirectional control (SETTINGS/GOAWAY/PRIORITY_UPDATE frames),
+QPACK encoder and decoder streams, and bidirectional request streams
+(HEADERS/DATA/trailers), with bounded frame parsing; push streams are
+received and declined per RFC 9114 §4.6; `std/net/http` h3 selection;
+deterministic RFC vectors; aioquic interop lane.
 
 Out of scope (deferred-with-trigger, each needs its own decision): H3
 server, 0-RTT, QUIC DATAGRAM, client migration, dual-stack IPv6, ECN, PMTU
@@ -156,9 +158,14 @@ Acceptance criteria:
 ### PR (e) — HTTP/3 client + `std/net/http` integration + interop lane
 
 `std/net/http3`: control stream (SETTINGS with required H3 defaults,
-GREASE), request streams (HEADERS + DATA + trailers), QPACK decode on
-response HEADERS, bounded frame parsing, stream cancellation via STOP_SENDING
-/RESET_STREAM, GOAWAY handling, H3 error mapping to `err` values.
+GREASE, GOAWAY, PRIORITY_UPDATE), the mandatory QPACK encoder and
+decoder unidirectional streams (RFC 9114 §4.2 — encoder stream carries
+literal/static-table instructions only per the PR (d) profile; decoder
+stream acknowledges insertions and unblocks QPACK-blocked streams),
+request streams (HEADERS + DATA + trailers), QPACK decode on response
+HEADERS, bounded frame parsing, stream cancellation via STOP_SENDING
+/RESET_STREAM, push stream receipt declined via STOP_SENDING +
+RESET_STREAM, GOAWAY handling, H3 error mapping to `err` values.
 `std/net/http`: `http_version` accepts `"3"` (ALPN `h3` over QUIC for
 `https://`, `"3-prior-knowledge"` for cleartext h3) alongside the
 existing `"2"` forms. Transport is chosen BEFORE TLS ALPN: an h3

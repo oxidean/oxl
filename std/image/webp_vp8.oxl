@@ -1,0 +1,1693 @@
+package image
+
+// std/image webp vp8 — the lossy half of the static WebP decoder
+// (container + VP8L live in webp.oxl). Implements the RFC 6386
+// key-frame intra decode: boolean arithmetic stream, segment/quant
+// headers, intra mode trees, coefficient token trees with the
+// spatially-shared nonzero contexts, dequantization, inverse WHT/DCT,
+// all fourteen intra predictors, and libwebp's fancy 4:2:0 chroma
+// upsampling. The loop filter is not applied — output is the
+// unfiltered reconstruction, which can show blocking on strong
+// quantizers. Multiple token partitions are supported.
+import "std/errors"
+
+import "std/encoding/hex"
+
+// ---------- boolean arithmetic decoder ----------
+struct vbool { b: []byte, pos: int, v: int, rng: int, bc: int }
+
+fn (r mut vbool) vinit() {
+    if len(r.b) >= 2 {
+        r.v = r.b[0] * 256 + r.b[1]
+        r.pos = 2
+    } else if len(r.b) == 1 {
+        r.v = r.b[0] * 256
+        r.pos = 1
+    } else {
+        r.v = 0
+        r.pos = 0
+    }
+    r.rng = 255
+    r.bc = 0
+}
+
+// get decodes one bit under probability prob — exhausted input feeds
+// zero bytes (per the spec's tolerance for truncation).
+fn (r mut vbool) get(prob: int) -> int {
+    split := 1 + (r.rng - 1) * prob / 256
+    big := split * 256
+    ret := 0
+    if r.v >= big {
+        r.rng = r.rng - split
+        r.v = r.v - big
+        ret = 1
+    } else {
+        r.rng = split
+    }
+    for r.rng < 128 {
+        r.v = r.v * 2
+        r.rng = r.rng * 2
+        r.bc = r.bc + 1
+        if r.bc == 8 {
+            r.bc = 0
+            if r.pos < len(r.b) {
+                r.v = r.v | r.b[r.pos]
+                r.pos = r.pos + 1
+            }
+        }
+    }
+    return ret
+}
+
+fn (r mut vbool) getv(n: int) -> int {
+    v := 0
+    for n > 0 {
+        n = n - 1
+        v = v | r.get(128) * pw2(n)
+    }
+    return v
+}
+
+fn (r mut vbool) getsgn(n: int) -> int {
+    v := r.getv(n)
+    if r.get(128) == 1 {
+        return -v
+    }
+    return v
+}
+
+// signed reads one sign bit and returns +-v.
+fn (r mut vbool) signed(v: int) -> int {
+    if r.get(128) == 1 {
+        return -v
+    }
+    return v
+}
+
+// ---------- tables ----------
+
+// vband maps zigzag position+1 to the coefficient band.
+fn vband(n: int) -> int {
+    b := mkslice(int, 17)
+    b[0] = 0
+    b[1] = 1
+    b[2] = 2
+    b[3] = 3
+    b[4] = 6
+    b[5] = 4
+    b[6] = 5
+    b[7] = 6
+    b[8] = 6
+    b[9] = 6
+    b[10] = 6
+    b[11] = 6
+    b[12] = 6
+    b[13] = 6
+    b[14] = 6
+    b[15] = 7
+    return b[n]
+}
+
+// vzig is the VP8 zigzag order (differs from JPEG's).
+fn vzig(n: int) -> int {
+    z := mkslice(int, 16)
+    z[0] = 0
+    z[1] = 1
+    z[2] = 4
+    z[3] = 8
+    z[4] = 5
+    z[5] = 2
+    z[6] = 3
+    z[7] = 6
+    z[8] = 9
+    z[9] = 12
+    z[10] = 13
+    z[11] = 10
+    z[12] = 7
+    z[13] = 11
+    z[14] = 14
+    z[15] = 15
+    return z[n]
+}
+
+fn vhextab(h: str, n: int) -> []byte {
+    [b, e] = hex.decode(h)
+    if e != nil || len(b) < n {
+        return mkslice(byte, n)
+    }
+    return b
+}
+
+// vproba0 is the default token probability table [4][8][3][11].
+fn vproba0() -> []byte {
+    return vhextab(vproba0hex(), 1056)
+}
+
+fn vproba0hex() -> str {
+    return "808080808080808080808080808080808080808080808080808080808080808080fd88feffe4db8080808080bd81f2ffe3d5ffdb8080806a7ee3fcd6d1ffff8080800162f8ffece2ffff808080b585eefeddeaff9a8080804e86caf7c6b4ffdb80808001b9f9fff3ff8080808080b896f7ffece080808080804d6ed8ffece680808080800165fbfff1ff8080808080aa8bf1fcecd1ffff8080802574c4f3e4ffffff80808001ccfefff5ff8080808080cfa0faffee8080808080806667e7ffd3ab80808080800198fcfff0ff8080808080b187f3ffeae180808080805081d3ffc2e080808080800101ff8080808080808080f601ff8080808080808080ff80808080808080808080c623eddfc1bba2a0919b3e832dc6ddacb0dc9dfcdd01442f92d095a7dda2ffdf800195f1ffdde0ffff808080b88deafddedcffc78080805163b5f2b0bef9caffff800181e8fdd6c5f2c4ffff806379d2fac9c6ffca808080175ba3f2aabbf7d2ffff8001c8f6ffeaff80808080806db2f1ffe7f5ffff8080802c82c9fdcdc0ffff8080800184effbdbd1ffa58080805e88e1fbdabeffff8080801664aef5baa1ffc780808001b6f9ffe8eb80808080807c8ff1ffe3ea8080808080234db5fbc1d3ffcd808080019df7ffece7ffff808080798debffe1e3ffff8080802d63bcfbc3d9ffe08080800101fbffd5ff8080808080cb01f8ffff8080808080808901b1ffe0ff8080808080fd09f8fbcfd0ffc0808080af0de0f3c1b9f9c6ffff804911abdda1b3eca7ffea80015ff7fdd4b7ffff808080ef5af4fad3d1ffff8080809b4dc3f8bcc3ffff8080800118effbdadbffcd808080c933dbffc4ba8080808080452ebeefc9daffe480808001bffbffff808080808080dfa5f9ffd5ff80808080808d7cf8ffff8080808080800110f8ffff808080808080be24e6ffecff80808080809501ff808080808080808001e2ff8080808080808080f7c0ff8080808080808080f080ff80808080808080800186fcffff808080808080d53efaffff808080808080375dff8080808080808080808080808080808080808080808080808080808080808080808080808080808080ca18d5ebbabfdca0f0afff7e26b6e8a9b8e4aeffbb803d2e8adb97b2f0aaffd8800170e6fac7bff79fffff80a66de4fcd3d7ffae808080274da2e8acb4f5b2ffff800134dcf6c6c7f9dcffff807c4abff3b7c1faddffff80184782db9aaaf3b6ffff8001b6e1f9dbf0ffe08080809596e2fcd8cdffab8080801c6caaf2b7c2fedfffff800151e6fccccbffc08080807b66d1f7bcc4ffe9808080145f99f3a4adffcb80808001def8ffd8d58080808080a8aff6fcebcdffff8080802f74d7ffd3d4ffff8080800179ecfdd4d6ffff8080808d54d5fcc9caffdb8080802a50a0f0a2b9ffcd8080800101ff8080808080808080f401ff8080808080808080ee01ff8080808080808080"
+}
+
+// vupd is the token update probability table [4][8][3][11].
+fn vupd() -> []byte {
+    return vhextab(vupdhex(), 1056)
+}
+
+fn vupdhex() -> str {
+    return "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb0f6ffffffffffffffffffdff1fcfffffffffffffffff9fdfdfffffffffffffffffff4fcffffffffffffffffeafefefffffffffffffffffdfffffffffffffffffffffff6feffffffffffffffffeffdfefffffffffffffffffefffefffffffffffffffffff8fefffffffffffffffffbfffefffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffbfefefffffffffffffffffefffefffffffffffffffffffefdfffefffffffffffffafffefffefffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd9ffffffffffffffffffffe1fcf1fdfffffeffffffffeafaf1fafdfffdfefffffffffeffffffffffffffffffdffefeffffffffffffffffeefdfefefffffffffffffffff8fefffffffffffffffff9fefffffffffffffffffffffffffffffffffffffffffffdfffffffffffffffffff7fefffffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffcfffffffffffffffffffffffffffffffffffffffffffffefefffffffffffffffffdfffffffffffffffffffffffffffffffffffffffffffffefdfffffffffffffffffafffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbafbfaffffffffffffffffeafbf4fefffffffffffffffbfbf3fdfefffefffffffffffdfeffffffffffffffffecfdfefffffffffffffffffbfdfdfefefffffffffffffffefefffffffffffffffffefefefffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffefefffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8fffffffffffffffffffffafefcfefffffffffffffff8fef9fdfffffffffffffffffdfdfffffffffffffffff6fdfdfffffffffffffffffcfefbfefefffffffffffffffefcfffffffffffffffff8fefdfffffffffffffffffdfffefefffffffffffffffffbfefffffffffffffffff5fbfefffffffffffffffffdfdfefffffffffffffffffffbfdfffffffffffffffffcfdfefffffffffffffffffffefffffffffffffffffffffcfffffffffffffffffff9fffefffffffffffffffffffffefffffffffffffffffffffdfffffffffffffffffafffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffff"
+}
+
+// vbmodep is kBModesProba[above][left][i] — 10*10*9 bytes.
+fn vbmodep() -> []byte {
+    return vhextab(vbmodephex(), 900)
+}
+
+fn vbmodephex() -> str {
+    return "e7783059737178987098b3407eaa762e465faf458f505552489b67383a0aabdabd110d98721a11a32cc3150aad791850c31a3e2c405590470a26abd590221aaa2e371388a021ce473f14087272d00c09e251280b60b6541d102486b7598962656aa59448bb64829d6f204b504266a7634a3e28ea80293509b2f18d1a086b4a2b1a9249a631179d412669a033341f7380684f0c1bd9ff5711075744472c72330fba172f290e6eb6b71511c2422d1966c5bd171216585893962a2e2dc4cd2b61b775552623b33d2735c8571a152be8ab3822336872661d5d4d271c55ab3aa55a6240221674ce17222ba6496b36201a3301512b1f44196a1640ab24e1722213156684bc104c7c3e124e5f5539323033c165239fd76f592e6f3c941facdbe415126f70714d55b3ff267872282a01c4f5d10a196d582b1d8ca6d5252b9a3d3f1e9b432d4401d16450082b9a01331a478e4e4e10ff8022c5ab29280566d3b70401dd333211a8d1c01719528a1f24ab1ba6262ce543573aa952731a3bb33f3b5ab43ba65d499a282815748fd12227af2f0f10b722df312db72e1121b706620f20b7392e16188001361125412049731c801780cd2803097333c01206df572509733b4d40152f68372cda09363582e2405a46cd2829171a39363970b8052926a6d51e221a8598740a2086271335dd1a722049ff1f0941ea020f0176494b200c33c0ffa02b33581f2343665537ba553815176f3bcd2d25c03726467c49660122627d622a58685575af525f543559806471652d4b4f7b2f338051ab0139110547663935293126210d7939491a0155290a438a4d6e5a2f727315020a66ffa61706651d100a558065c41a39120a6666d522142b75140f24a38044011a663d472522351ff3c0453c472649771cde25442d8022012f0bf5ab3e1113469255373e46252b259a64a355a0013f095c881c4020c9554b0f090940ffb8771056061c0540ff19f8013808118489ff3774803a0f145287391a7928a4321f899a851923da33672c83837b1f069e5628408794e02db780161a1183f09a0e01d12d10155b40de0701c53815279b3c8a1766d5530c0d36c0ff442f1c551a555580802092ab120b073f90ab0404f6231b0a92aeab0c1a80be502363b4507e362d557e2f57b033291420654b808b769274805538290fb0ec5525093e471e117776ff11128a65263c8a37462b1a8e9224131eabff611b148a2d3d3edb0151bc4020291475978e1415a370130c3dc380300418"
+}
+
+// vdcq / vacq are the quantizer lookup tables.
+fn vdcq(q: int) -> int {
+    if q < 0 {
+        q = 0
+    }
+    if q > 127 {
+        q = 127
+    }
+    t := vhextab(vdcqhex(), 128)
+    return t[q]
+}
+
+// vacq is kAcTable — uint16 packed little-endian.
+fn vacq(q: int) -> int {
+    if q < 0 {
+        q = 0
+    }
+    if q > 127 {
+        q = 127
+    }
+    t := vhextab(vacqhex(), 256)
+    return t[q * 2] + t[q * 2 + 1] * 256
+}
+
+fn vplanehex() -> str {
+    return "1807171928062729161a262a38053739151b363a252b48044749141c353b464a242c58454b343c035759131d565a232d444c555b333d68026769121e666a222e545c434d656b323e78017779535d111f646c424e767a212f757b313f636d525e00747c414f1020626e30737d515f40727e616f50717f6070"
+}
+
+fn vdcqhex() -> str {
+    return "0405060708090a0a0b0c0d0e0f101111121314141515161617171819191a1b1c1d1e1f20212223242525262728292a2b2c2d2e2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4c4d4e4f505152535455565758595b5d5f6062646566686a6c6e707274767a7c7e80828486888a8c8f9194979a9d"
+}
+
+fn vacqhex() -> str {
+    return "0400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003c003e00400042004400460048004a004c004e00500052005400560058005a005c005e00600062006400660068006a006c006e0070007200740077007a007d0080008300860089008c008f009200950098009b009e00a100a400a700aa00ad00b100b500b900bd00c100c500c900cd00d100d500d900dd00e100e500ea00ef00f500f900fe00030108010d01120117011c01"
+}
+
+// ---------- decoder state ----------
+struct vmb {
+    is4: int,
+    ymode: int,
+    uv: int,
+    skip: int,
+    seg: int,
+    imodes: []int,
+    coef: []int,
+}
+
+struct vp8d {
+    probs: []byte,
+    segp: []int,
+    dqm: []int,
+    use_skip: int,
+    skip_p: int,
+    seg_on: int,
+    seg_upd: int,
+    seg_abs: int,
+    segq: []int,
+    nz: []int,
+    nzdc: []int,
+    lnz: int,
+    lnzdc: int,
+    intra_t: []int,
+    intra_l: []int,
+    br: vbool,
+    tbr: vbool,
+    parts: []vbool,
+    mbs: []vmb,
+}
+
+// vcat3456 returns the catN probability list.
+fn vcat3456(cat: int, i: int) -> int {
+    if cat == 0 {
+        t := mkslice(int, 3)
+        t[0] = 173
+        t[1] = 148
+        t[2] = 140
+        return t[i]
+    }
+    if cat == 1 {
+        t := mkslice(int, 4)
+        t[0] = 176
+        t[1] = 155
+        t[2] = 140
+        t[3] = 135
+        return t[i]
+    }
+    if cat == 2 {
+        t := mkslice(int, 5)
+        t[0] = 180
+        t[1] = 157
+        t[2] = 141
+        t[3] = 134
+        t[4] = 130
+        return t[i]
+    }
+    t := mkslice(int, 11)
+    t[0] = 254
+    t[1] = 254
+    t[2] = 243
+    t[3] = 230
+    t[4] = 196
+    t[5] = 177
+    t[6] = 153
+    t[7] = 140
+    t[8] = 133
+    t[9] = 130
+    t[10] = 129
+    return t[i]
+}
+
+// vprob indexes the [4][8][3][11] token probability table.
+fn (d mut vp8d) vprob(t: int, n: int, c: int, p: int) -> int {
+    return d.probs[((t * 8 + vband(n)) * 3 + c) * 11 + p]
+}
+
+// vlarge decodes the >1 coefficient magnitudes.
+fn (d mut vp8d) vlarge(t: int, n: int, c: int) -> int {
+    v := 0
+    if d.tbr.get(d.vprob(t, n, c, 3)) == 0 {
+        if d.tbr.get(d.vprob(t, n, c, 4)) == 0 {
+            v = 2
+        } else {
+            v = 3 + d.tbr.get(d.vprob(t, n, c, 5))
+        }
+    } else if d.tbr.get(d.vprob(t, n, c, 6)) == 0 {
+        if d.tbr.get(d.vprob(t, n, c, 7)) == 0 {
+            v = 5 + d.tbr.get(159)
+        } else {
+            v = 7 + 2 * d.tbr.get(165)
+            v = v + d.tbr.get(145)
+        }
+    } else {
+        bit1 := d.tbr.get(d.vprob(t, n, c, 8))
+        bit0 := d.tbr.get(d.vprob(t, n, c, 9 + bit1))
+        cat := 2 * bit1 + bit0
+        nb := 0
+        if cat == 0 {
+            nb = 3
+        } else if cat == 1 {
+            nb = 4
+        } else if cat == 2 {
+            nb = 5
+        } else {
+            nb = 11
+        }
+        v = 0
+        i := 0
+        for i < nb {
+            v = v + v + d.tbr.get(vcat3456(cat, i))
+            i = i + 1
+        }
+        v = v + 3 + 8 * pw2(cat)
+    }
+    return v
+}
+
+// getcoeffs decodes one 4x4 block of coefficients — returns the
+// position after the last nonzero (0 when empty). n is the starting
+// position (1 skips the DC slot for i16x16 MBs after the WHT fill).
+fn (d mut vp8d) getcoeffs(t: int, ctx: int, dqdc: int, dqac: int, n: int, out: []int, off: int) -> int {
+    c := ctx
+    for n < 16 {
+        if d.tbr.get(d.vprob(t, n, c, 0)) == 0 {
+            return n
+        }
+        for d.tbr.get(d.vprob(t, n, c, 1)) == 0 {
+            n = n + 1
+            if n == 16 {
+                return 16
+            }
+            c = 0
+        }
+        v := 0
+        nc := 1
+        if d.tbr.get(d.vprob(t, n, c, 2)) == 0 {
+            v = 1
+        } else {
+            v = d.vlarge(t, n, c)
+            nc = 2
+        }
+        dq := dqdc
+        if n > 0 {
+            dq = dqac
+        }
+        out[off + vzig(n)] = d.tbr.signed(v) * dq
+        n = n + 1
+        c = nc
+    }
+    return 16
+}
+
+// residuals decodes one MB's coefficient planes — a transliteration
+// of libwebp's ParseResiduals incl. the shared nonzero contexts.
+fn (d mut vp8d) residuals(mbx: int) {
+    cf := d.mbs[mbx].coef
+    i := 0
+    for i < 384 {
+        cf[i] = 0
+        i = i + 1
+    }
+    q := d.mbs[mbx].seg
+    y1dc := d.dqm[q * 6]
+    y1ac := d.dqm[q * 6 + 1]
+    y2dc := d.dqm[q * 6 + 2]
+    y2ac := d.dqm[q * 6 + 3]
+    uvdc := d.dqm[q * 6 + 4]
+    uvac := d.dqm[q * 6 + 5]
+    first := 0
+    typ := 3
+    if d.mbs[mbx].is4 == 0 {
+        // Y2: 16 DC coefficients through the WHT
+        dc := mkslice(int, 16)
+        i = 0
+        for i < 16 {
+            dc[i] = 0
+            i = i + 1
+        }
+        ctx := d.nzdc[mbx] + d.lnzdc
+        nz := d.getcoeffs(1, ctx, y2dc, y2ac, 0, dc, 0)
+        b := 0
+        if nz > 0 {
+            b = 1
+        }
+        d.nzdc[mbx] = b
+        d.lnzdc = b
+        if nz > 1 {
+            vwht(dc, cf)
+        } else {
+            dc0 := (dc[0] + 3) / 8
+            i = 0
+            for i < 16 {
+                cf[i * 16] = dc0
+                i = i + 1
+            }
+        }
+        first = 1
+        typ = 0
+    }
+    // luma — 4x4 raster, shared nz contexts with above/left
+    tnz := d.nz[mbx] & 15
+    lnz := d.lnz & 15
+    n := 0
+    y := 0
+    for y < 4 {
+        l := lnz & 1
+        x := 0
+        for x < 4 {
+            ctx := l + (tnz & 1)
+            nz := d.getcoeffs(typ, ctx, y1dc, y1ac, first, cf, n * 16)
+            l = 0
+            if nz > first {
+                l = 1
+            }
+            tnz = tnz / 2 | l * 128
+            n = n + 1
+            x = x + 1
+        }
+        tnz = tnz / 16
+        lnz = lnz / 2 | l * 128
+        y = y + 1
+    }
+    outt := tnz
+    outl := lnz / 16
+    // chroma — U then V blocks in the same 2x2 raster order
+    ch := 0
+    n = 16
+    for ch < 4 {
+        tnz = d.nz[mbx] / pw2(4 + ch) & 255
+        lnz = d.lnz / pw2(4 + ch) & 255
+        y = 0
+        for y < 2 {
+            l := lnz & 1
+            x := 0
+            for x < 2 {
+                ctx := l + (tnz & 1)
+                nz := d.getcoeffs(2, ctx, uvdc, uvac, 0, cf, n * 16)
+                l = 0
+                if nz > 0 {
+                    l = 1
+                }
+                tnz = tnz / 2 | l * 8
+                n = n + 1
+                x = x + 1
+            }
+            tnz = tnz / 4
+            lnz = lnz / 2 | l * 32
+            y = y + 1
+        }
+        outt = outt | tnz * pw2(4 + ch)
+        outl = outl | (lnz & 240) * pw2(ch)
+        ch = ch + 2
+    }
+    d.nz[mbx] = outt
+    d.lnz = outl
+}
+
+// vwht is the inverse Walsh-Hadamard transform scattering the 16 DC
+// values into each luma block's slot 0.
+fn vwht(inp: []int, dst: []int) {
+    tmp := mkslice(int, 16)
+    i := 0
+    for i < 4 {
+        a0 := inp[i] + inp[12 + i]
+        a1 := inp[4 + i] + inp[8 + i]
+        a2 := inp[4 + i] - inp[8 + i]
+        a3 := inp[i] - inp[12 + i]
+        tmp[i] = a0 + a1
+        tmp[8 + i] = a0 - a1
+        tmp[4 + i] = a3 + a2
+        tmp[12 + i] = a3 - a2
+        i = i + 1
+    }
+    i = 0
+    for i < 4 {
+        dc := tmp[i * 4] + 3
+        a0 := dc + tmp[3 + i * 4]
+        a1 := tmp[1 + i * 4] + tmp[2 + i * 4]
+        a2 := tmp[1 + i * 4] - tmp[2 + i * 4]
+        a3 := dc - tmp[3 + i * 4]
+        dst[i * 64] = fdiv8(a0 + a1)
+        dst[i * 64 + 16] = fdiv8(a3 + a2)
+        dst[i * 64 + 32] = fdiv8(a0 - a1)
+        dst[i * 64 + 48] = fdiv8(a3 - a2)
+        i = i + 1
+    }
+}
+
+// vidct adds the inverse-DCT residual into the predicted 4x4 at
+// dst[off] — the libwebp two-pass fixed-point version.
+fn vidct(inp: []int, ioff: int, dst: []byte, off: int) {
+    c := mkslice(int, 16)
+    i := 0
+    for i < 4 {
+        j := ioff + i
+        a := inp[j] + inp[j + 8]
+        b := inp[j] - inp[j + 8]
+        m2 := vmul2(inp[j + 4])
+        m1 := vmul1(inp[j + 12])
+        cc := m2 - m1
+        dd := vmul1(inp[j + 4]) + vmul2(inp[j + 12])
+        c[i * 4] = a + dd
+        c[i * 4 + 1] = b + cc
+        c[i * 4 + 2] = b - cc
+        c[i * 4 + 3] = a - dd
+        i = i + 1
+    }
+    i = 0
+    for i < 4 {
+        dc := c[i] + 4
+        a := dc + c[8 + i]
+        b := dc - c[8 + i]
+        cc := vmul2(c[4 + i]) - vmul1(c[12 + i])
+        dd := vmul1(c[4 + i]) + vmul2(c[12 + i])
+        v := mkslice(int, 4)
+        v[0] = a + dd
+        v[1] = b + cc
+        v[2] = b - cc
+        v[3] = a - dd
+        x := 0
+        for x < 4 {
+            dst[off + i * 32 + x] = jclamp8(dst[off + i * 32 + x] as int + fdiv8(v[x]))
+            x = x + 1
+        }
+        i = i + 1
+    }
+}
+
+// fdiv8 is v>>3 spelled for a value that may go negative — oxl
+// integer division truncates toward zero where the reference code
+// uses arithmetic shifts.
+fn fdiv8(v: int) -> int {
+    if v < 0 {
+        return -((-v + 7) / 8)
+    }
+    return v / 8
+}
+
+fn vmul1(a: int) -> int {
+    v := a * 20091
+    if v < 0 {
+        return -((-v + 65535) / 65536) + a
+    }
+    return v / 65536 + a
+}
+
+fn vmul2(a: int) -> int {
+    v := a * 35468
+    if v < 0 {
+        return -((-v + 65535) / 65536)
+    }
+    return v / 65536
+}
+
+// ---------- intra predictors (stride 32 cache) ----------
+
+// a3 is the 3-tap average; a2 the rounding 2-tap average.
+fn a3(a: int, b: int, c: int) -> int {
+    return (a + 2 * b + c + 2) / 4
+}
+
+fn a2(a: int, b: int) -> int {
+    return (a + b + 1) / 2
+}
+
+// vpred16 writes the 16x16 luma prediction. mode is CheckMode output:
+// 0..3 plain, 4..6 the DC edge variants.
+fn vpred16(mode: int, d: []byte, o: int) {
+    if mode == 2 { // VE
+        y := 0
+        for y < 16 {
+            x := 0
+            for x < 16 {
+                d[o + y * 32 + x] = d[o - 32 + x]
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 3 { // HE
+        y := 0
+        for y < 16 {
+            v := d[o + y * 32 - 1] as int
+            x := 0
+            for x < 16 {
+                d[o + y * 32 + x] = v
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 1 { // TM
+        tl := d[o - 33] as int
+        y := 0
+        for y < 16 {
+            l := d[o + y * 32 - 1] as int
+            x := 0
+            for x < 16 {
+                d[o + y * 32 + x] = jclamp8(l + d[o - 32 + x] - tl)
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else {
+        dc := 0
+        sh := 4
+        if mode == 0 {
+            dc = 16
+            sh = 5
+            y := 0
+            for y < 16 {
+                dc = dc + d[o + y * 32 - 1] + d[o - 32 + y]
+                y = y + 1
+            }
+        } else if mode == 4 { // no top
+            dc = 8
+            y := 0
+            for y < 16 {
+                dc = dc + d[o + y * 32 - 1]
+                y = y + 1
+            }
+        } else if mode == 5 { // no left
+            dc = 8
+            x := 0
+            for x < 16 {
+                dc = dc + d[o - 32 + x]
+                x = x + 1
+            }
+        } else {
+            dc = 128
+            sh = 0
+        }
+        v := dc / pw2(sh)
+        y := 0
+        for y < 16 {
+            x := 0
+            for x < 16 {
+                d[o + y * 32 + x] = v
+                x = x + 1
+            }
+            y = y + 1
+        }
+    }
+}
+
+// vpred8 writes the 8x8 chroma prediction — same mode numbering.
+fn vpred8(mode: int, d: []byte, o: int) {
+    if mode == 2 {
+        y := 0
+        for y < 8 {
+            x := 0
+            for x < 8 {
+                d[o + y * 32 + x] = d[o - 32 + x]
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 3 {
+        y := 0
+        for y < 8 {
+            v := d[o + y * 32 - 1] as int
+            x := 0
+            for x < 8 {
+                d[o + y * 32 + x] = v
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 1 {
+        tl := d[o - 33] as int
+        y := 0
+        for y < 8 {
+            l := d[o + y * 32 - 1] as int
+            x := 0
+            for x < 8 {
+                d[o + y * 32 + x] = jclamp8(l + d[o - 32 + x] - tl)
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else {
+        dc := 0
+        sh := 4
+        if mode == 0 {
+            dc = 8
+            y := 0
+            for y < 8 {
+                dc = dc + d[o + y * 32 - 1] + d[o - 32 + y]
+                y = y + 1
+            }
+        } else if mode == 4 {
+            dc = 4
+            y := 0
+            for y < 8 {
+                dc = dc + d[o + y * 32 - 1]
+                y = y + 1
+            }
+        } else if mode == 5 {
+            dc = 4
+            x := 0
+            for x < 8 {
+                dc = dc + d[o - 32 + x]
+                x = x + 1
+            }
+        } else {
+            dc = 128
+            sh = 0
+        }
+        v := dc / pw2(sh)
+        y := 0
+        for y < 8 {
+            x := 0
+            for x < 8 {
+                d[o + y * 32 + x] = v
+                x = x + 1
+            }
+            y = y + 1
+        }
+    }
+}
+
+// vpred4 writes one 4x4 sub-block prediction (the 10 B_PRED modes).
+fn vpred4(mode: int, d: []byte, o: int) {
+    if mode == 0 { // DC
+        dc := 4
+        i := 0
+        for i < 4 {
+            dc = dc + d[o + i - 32] + d[o - 1 + i * 32]
+            i = i + 1
+        }
+        v := dc / 8
+        y := 0
+        for y < 4 {
+            x := 0
+            for x < 4 {
+                d[o + y * 32 + x] = v
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 1 { // TM
+        tl := d[o - 33] as int
+        y := 0
+        for y < 4 {
+            l := d[o + y * 32 - 1] as int
+            x := 0
+            for x < 4 {
+                d[o + y * 32 + x] = jclamp8(l + d[o - 32 + x] - tl)
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 2 { // VE
+        v := mkslice(byte, 4)
+        v[0] = a3(d[o - 33], d[o - 32], d[o - 31])
+        v[1] = a3(d[o - 32], d[o - 31], d[o - 30])
+        v[2] = a3(d[o - 31], d[o - 30], d[o - 29])
+        v[3] = a3(d[o - 30], d[o - 29], d[o - 28])
+        y := 0
+        for y < 4 {
+            x := 0
+            for x < 4 {
+                d[o + y * 32 + x] = v[x]
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 3 { // HE
+        a := d[o - 33] as int
+        b := d[o - 1] as int
+        c := d[o - 1 + 32] as int
+        e := d[o - 1 + 64] as int
+        v := mkslice(byte, 4)
+        v[0] = a3(a, b, c)
+        v[1] = a3(b, c, e)
+        v[2] = a3(c, e, d[o - 1 + 96])
+        v[3] = a3(e, d[o - 1 + 96], d[o - 1 + 96])
+        y := 0
+        for y < 4 {
+            x := 0
+            for x < 4 {
+                d[o + y * 32 + x] = v[y]
+                x = x + 1
+            }
+            y = y + 1
+        }
+    } else if mode == 4 { // RD — down-right
+        i := d[o - 1] as int
+        j := d[o - 1 + 32] as int
+        k := d[o - 1 + 64] as int
+        l := d[o - 1 + 96] as int
+        x := d[o - 33] as int
+        a := d[o - 32] as int
+        b := d[o - 31] as int
+        c := d[o - 30] as int
+        e := d[o - 29] as int
+        d[o + 3 * 32] = a3(j, k, l)
+        d[o + 2 * 32] = a3(i, j, k)
+        d[o + 3 * 32 + 1] = a3(i, j, k)
+        d[o + 32] = a3(x, i, j)
+        d[o + 2 * 32 + 1] = a3(x, i, j)
+        d[o + 3 * 32 + 2] = a3(x, i, j)
+        d[o] = a3(a, x, i)
+        d[o + 32 + 1] = a3(a, x, i)
+        d[o + 2 * 32 + 2] = a3(a, x, i)
+        d[o + 3 * 32 + 3] = a3(a, x, i)
+        d[o + 1] = a3(b, a, x)
+        d[o + 32 + 2] = a3(b, a, x)
+        d[o + 2 * 32 + 3] = a3(b, a, x)
+        d[o + 2] = a3(c, b, a)
+        d[o + 32 + 3] = a3(c, b, a)
+        d[o + 3] = a3(e, c, b)
+    } else if mode == 5 { // VR — vertical-right
+        i := d[o - 1] as int
+        j := d[o - 1 + 32] as int
+        k := d[o - 1 + 64] as int
+        x := d[o - 33] as int
+        a := d[o - 32] as int
+        b := d[o - 31] as int
+        c := d[o - 30] as int
+        e := d[o - 29] as int
+        d[o] = a2(x, a)
+        d[o + 2 * 32 + 1] = a2(x, a)
+        d[o + 1] = a2(a, b)
+        d[o + 2 * 32 + 2] = a2(a, b)
+        d[o + 2] = a2(b, c)
+        d[o + 2 * 32 + 3] = a2(b, c)
+        d[o + 3] = a2(c, e)
+        d[o + 3 * 32] = a3(k, j, i)
+        d[o + 2 * 32] = a3(j, i, x)
+        d[o + 32] = a3(i, x, a)
+        d[o + 3 * 32 + 1] = a3(i, x, a)
+        d[o + 32 + 1] = a3(x, a, b)
+        d[o + 3 * 32 + 2] = a3(x, a, b)
+        d[o + 32 + 2] = a3(a, b, c)
+        d[o + 3 * 32 + 3] = a3(a, b, c)
+        d[o + 32 + 3] = a3(b, c, e)
+    } else if mode == 6 { // LD — down-left
+        a := d[o - 32] as int
+        b := d[o - 31] as int
+        c := d[o - 30] as int
+        e := d[o - 29] as int
+        f := d[o - 28]
+        g := d[o - 27]
+        h := d[o - 26]
+        ii := d[o - 25]
+        d[o] = a3(a, b, c)
+        d[o + 1] = a3(b, c, e)
+        d[o + 32] = a3(b, c, e)
+        d[o + 2] = a3(c, e, f)
+        d[o + 32 + 1] = a3(c, e, f)
+        d[o + 2 * 32] = a3(c, e, f)
+        d[o + 3] = a3(e, f, g)
+        d[o + 32 + 2] = a3(e, f, g)
+        d[o + 2 * 32 + 1] = a3(e, f, g)
+        d[o + 3 * 32] = a3(e, f, g)
+        d[o + 32 + 3] = a3(f, g, h)
+        d[o + 2 * 32 + 2] = a3(f, g, h)
+        d[o + 3 * 32 + 1] = a3(f, g, h)
+        d[o + 2 * 32 + 3] = a3(g, h, ii)
+        d[o + 3 * 32 + 2] = a3(g, h, ii)
+        d[o + 3 * 32 + 3] = a3(h, ii, ii)
+    } else if mode == 7 { // VL — vertical-left
+        a := d[o - 32] as int
+        b := d[o - 31] as int
+        c := d[o - 30] as int
+        e := d[o - 29] as int
+        f := d[o - 28]
+        g := d[o - 27]
+        h := d[o - 26]
+        ii := d[o - 25]
+        d[o] = a2(a, b)
+        d[o + 1] = a2(b, c)
+        d[o + 2 * 32] = a2(b, c)
+        d[o + 2] = a2(c, e)
+        d[o + 2 * 32 + 1] = a2(c, e)
+        d[o + 3] = a2(e, f)
+        d[o + 2 * 32 + 2] = a2(e, f)
+        d[o + 32] = a3(a, b, c)
+        d[o + 32 + 1] = a3(b, c, e)
+        d[o + 3 * 32] = a3(b, c, e)
+        d[o + 32 + 2] = a3(c, e, f)
+        d[o + 3 * 32 + 1] = a3(c, e, f)
+        d[o + 32 + 3] = a3(e, f, g)
+        d[o + 3 * 32 + 2] = a3(e, f, g)
+        d[o + 2 * 32 + 3] = a3(f, g, h)
+        d[o + 3 * 32 + 3] = a3(g, h, ii)
+    } else if mode == 8 { // HD — horizontal-down
+        i := d[o - 1] as int
+        j := d[o - 1 + 32] as int
+        k := d[o - 1 + 64] as int
+        l := d[o - 1 + 96] as int
+        x := d[o - 33] as int
+        a := d[o - 32] as int
+        b := d[o - 31] as int
+        c := d[o - 30] as int
+        d[o] = a2(i, x)
+        d[o + 32 + 2] = a2(i, x)
+        d[o + 32] = a2(j, i)
+        d[o + 2 * 32 + 2] = a2(j, i)
+        d[o + 2 * 32] = a2(k, j)
+        d[o + 3 * 32 + 2] = a2(k, j)
+        d[o + 3 * 32] = a2(l, k)
+        d[o + 3] = a3(a, b, c)
+        d[o + 2] = a3(x, a, b)
+        d[o + 1] = a3(i, x, a)
+        d[o + 3 * 32 + 1] = a3(i, x, a)
+        d[o + 32 + 1] = a3(j, i, x)
+        d[o + 2 * 32 + 3] = a3(j, i, x)
+        d[o + 2 * 32 + 1] = a3(k, j, i)
+        d[o + 3 * 32 + 3] = a3(k, j, i)
+        d[o + 3 * 32 + 1] = a3(l, k, j)
+    } else { // HU — horizontal-up
+        i := d[o - 1] as int
+        j := d[o - 1 + 32] as int
+        k := d[o - 1 + 64] as int
+        l := d[o - 1 + 96] as int
+        d[o] = a2(i, j)
+        d[o + 2] = a2(j, k)
+        d[o + 32] = a2(j, k)
+        d[o + 2 * 32] = a2(k, l)
+        d[o + 32 + 2] = a2(k, l)
+        d[o + 1] = a3(i, j, k)
+        d[o + 3] = a3(j, k, l)
+        d[o + 32 + 1] = a3(j, k, l)
+        d[o + 32 + 3] = a3(k, l, l)
+        d[o + 2 * 32 + 1] = a3(k, l, l)
+        d[o + 3 * 32] = l
+        d[o + 2 * 32 + 2] = l
+        d[o + 2 * 32 + 3] = l
+        d[o + 3 * 32 + 1] = l
+        d[o + 3 * 32 + 2] = l
+        d[o + 3 * 32 + 3] = l
+    }
+}
+
+// ---------- mode parsing ----------
+
+// vymode4 decodes one B_PRED sub-block mode through the generic tree
+// kYModesIntra4 under the above/left context probabilities.
+fn (r mut vbool) vymode4(probs: []byte, po: int) -> int {
+    i := vymtree(r.get(probs[po]))
+    for i > 0 {
+        i = vymtree(2 * i + r.get(probs[po + i]))
+    }
+    return -i
+}
+
+// vymtree is kYModesIntra4 — leaf modes are stored negated.
+fn vymtree(i: int) -> int {
+    t := mkslice(int, 18)
+    t[0] = 0
+    t[1] = 1
+    t[2] = -1
+    t[3] = 2
+    t[4] = -2
+    t[5] = 3
+    t[6] = 4
+    t[7] = 6
+    t[8] = -3
+    t[9] = 5
+    t[10] = -4
+    t[11] = -5
+    t[12] = -6
+    t[13] = 7
+    t[14] = -7
+    t[15] = 8
+    t[16] = -8
+    t[17] = -9
+    return t[i]
+}
+
+// parsemb reads one MB's intra modes from the first partition.
+fn (d mut vp8d) parsemb(mbx: int, bmp: []byte) {
+    if d.seg_upd == 1 {
+        if d.br.get(d.segp[0]) == 0 {
+            d.mbs[mbx].seg = d.br.get(d.segp[1])
+        } else {
+            d.mbs[mbx].seg = d.br.get(d.segp[2]) + 2
+        }
+    } else {
+        d.mbs[mbx].seg = 0
+    }
+    d.mbs[mbx].skip = 0
+    if d.use_skip == 1 {
+        d.mbs[mbx].skip = d.br.get(d.skip_p)
+    }
+    d.mbs[mbx].is4 = 0
+    if d.br.get(145) == 0 {
+        d.mbs[mbx].is4 = 1
+    }
+    if d.mbs[mbx].is4 == 0 {
+        ym := 0
+        if d.br.get(156) == 1 {
+            if d.br.get(128) == 1 {
+                ym = 3
+            } else {
+                ym = 2
+            }
+        } else if d.br.get(163) == 1 {
+            ym = 1
+        }
+        d.mbs[mbx].ymode = ym
+        i := 0
+        for i < 4 {
+            d.intra_t[mbx * 4 + i] = ym
+            d.intra_l[i] = ym
+            i = i + 1
+        }
+    } else {
+        y := 0
+        for y < 4 {
+            ym := d.intra_l[y]
+            x := 0
+            for x < 4 {
+                a := d.intra_t[mbx * 4 + x]
+                po := (a * 10 + ym) * 9
+                ym = d.br.vymode4(bmp, po)
+                d.mbs[mbx].imodes[y * 4 + x] = ym
+                d.intra_t[mbx * 4 + x] = ym
+                x = x + 1
+            }
+            d.intra_l[y] = ym
+            y = y + 1
+        }
+    }
+    if d.br.get(142) == 0 {
+        d.mbs[mbx].uv = 0
+    } else if d.br.get(114) == 0 {
+        d.mbs[mbx].uv = 1
+    } else if d.br.get(183) == 1 {
+        d.mbs[mbx].uv = 3
+    } else {
+        d.mbs[mbx].uv = 2
+    }
+}
+
+// vcheckmode applies the DC edge-variant rule.
+fn vcheckmode(mbx: int, mby: int, mode: int) -> int {
+    if mode == 0 {
+        if mbx == 0 {
+            if mby == 0 {
+                return 6
+            }
+            return 5
+        }
+        if mby == 0 {
+            return 4
+        }
+        return 0
+    }
+    return mode
+}
+
+// ---------- reconstruction ----------
+
+// vrecon reconstructs one MB row into the Y/U/V planes (stride-32
+// scratch caches with borders, mirroring libwebp's ReconstructRow).
+fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byte, vb: []byte, ty: []byte, tu: []byte, tv: []byte, yp: []byte, up: []byte, vp: []byte, mbw: int) {
+    yo := 32 + 1
+    uo := 32 + 1
+    // left borders = 129
+    j := 0
+    for j < 16 {
+        yb[yo + j * 32 - 1] = 129
+        j = j + 1
+    }
+    j = 0
+    for j < 8 {
+        ub[uo + j * 32 - 1] = 129
+        vb[uo + j * 32 - 1] = 129
+        j = j + 1
+    }
+    if mby > 0 {
+        yb[yo - 33] = 129
+        ub[uo - 33] = 129
+        vb[uo - 33] = 129
+    } else {
+        j = -1
+        for j < 21 {
+            yb[yo - 32 + j] = 127
+            j = j + 1
+        }
+        j = -1
+        for j < 9 {
+            ub[uo - 32 + j] = 127
+            vb[uo - 32 + j] = 127
+            j = j + 1
+        }
+    }
+    mbx := 0
+    for mbx < mbw {
+        mb := mbs[mbx]
+        // rotate in left samples from the previous MB (the -1 row's
+        // corner is refreshed from the saved top row instead — the
+        // four-byte-granularity rotation in libwebp lands on the same
+        // value there)
+        if mbx > 0 {
+            j = 0
+            for j < 16 {
+                k := 0
+                for k < 4 {
+                    yb[yo + j * 32 - 4 + k] = yb[yo + j * 32 + 12 + k]
+                    k = k + 1
+                }
+                j = j + 1
+            }
+            j = 0
+            for j < 8 {
+                k := 0
+                for k < 4 {
+                    ub[uo + j * 32 - 4 + k] = ub[uo + j * 32 + 4 + k]
+                    vb[uo + j * 32 - 4 + k] = vb[uo + j * 32 + 4 + k]
+                    k = k + 1
+                }
+                j = j + 1
+            }
+            if mby > 0 {
+                yb[yo - 33] = ty[mbx * 16 - 1]
+                ub[uo - 33] = tu[mbx * 8 - 1]
+                vb[uo - 33] = tv[mbx * 8 - 1]
+            }
+        }
+        // bring in top samples
+        if mby > 0 {
+            j = 0
+            for j < 16 {
+                yb[yo - 32 + j] = ty[mbx * 16 + j]
+                j = j + 1
+            }
+            j = 0
+            for j < 8 {
+                ub[uo - 32 + j] = tu[mbx * 8 + j]
+                vb[uo - 32 + j] = tv[mbx * 8 + j]
+                j = j + 1
+            }
+        }
+        if mb.is4 == 1 {
+            // top-right 4 bytes at row -1, cols 16..19 — replicated
+            // down to rows 3/7/11 for the right-column sub-blocks
+            if mby > 0 {
+                if mbx >= mbw - 1 {
+                    j = 0
+                    for j < 4 {
+                        yb[yo - 32 + 16 + j] = ty[mbx * 16 + 15]
+                        j = j + 1
+                    }
+                } else {
+                    j = 0
+                    for j < 4 {
+                        yb[yo - 32 + 16 + j] = ty[mbx * 16 + 16 + j]
+                        j = j + 1
+                    }
+                }
+            }
+            // replicate the top-right samples at rows 3, 7, 11 (the
+            // row above each right-column 4x4 sub-block below the
+            // first) — libwebp's top_right[BPS] strides by uint32
+            j = 0
+            for j < 4 {
+                yb[yo + 3 * 32 + 16 + j] = yb[yo - 32 + 16 + j]
+                yb[yo + 7 * 32 + 16 + j] = yb[yo - 32 + 16 + j]
+                yb[yo + 11 * 32 + 16 + j] = yb[yo - 32 + 16 + j]
+                j = j + 1
+            }
+            n := 0
+            for n < 16 {
+                off := yo + n / 4 * 128 + n % 4 * 4
+                vpred4(mb.imodes[n], yb, off)
+                has := 0
+                i := 0
+                for i < 16 {
+                    if mb.coef[n * 16 + i] != 0 {
+                        has = 1
+                    }
+                    i = i + 1
+                }
+                if has == 1 {
+                    vidct(mb.coef, n * 16, yb, off)
+                }
+                n = n + 1
+            }
+        } else {
+            vpred16(vcheckmode(mbx, mby, mb.ymode), yb, yo)
+            n := 0
+            for n < 16 {
+                has := 0
+                i := 0
+                for i < 16 {
+                    if mb.coef[n * 16 + i] != 0 {
+                        has = 1
+                    }
+                    i = i + 1
+                }
+                if has == 1 {
+                    vidct(mb.coef, n * 16, yb, yo + n / 4 * 128 + n % 4 * 4)
+                }
+                n = n + 1
+            }
+        }
+        // chroma
+        cm := vcheckmode(mbx, mby, mb.uv)
+        vpred8(cm, ub, uo)
+        vpred8(cm, vb, uo)
+        n := 0
+        for n < 4 {
+            has := 0
+            i := 0
+            for i < 16 {
+                if mb.coef[(16 + n) * 16 + i] != 0 {
+                    has = 1
+                }
+                i = i + 1
+            }
+            if has == 1 {
+                vidct(mb.coef, (16 + n) * 16, ub, uo + n / 2 * 128 + n % 2 * 4)
+            }
+            n = n + 1
+        }
+        n = 0
+        for n < 4 {
+            has := 0
+            i := 0
+            for i < 16 {
+                if mb.coef[(20 + n) * 16 + i] != 0 {
+                    has = 1
+                }
+                i = i + 1
+            }
+            if has == 1 {
+                vidct(mb.coef, (20 + n) * 16, vb, uo + n / 2 * 128 + n % 2 * 4)
+            }
+            n = n + 1
+        }
+        // stash bottom row for the next MB row
+        j = 0
+        for j < 16 {
+            ty[mbx * 16 + j] = yb[yo + 15 * 32 + j]
+            j = j + 1
+        }
+        j = 0
+        for j < 8 {
+            tu[mbx * 8 + j] = ub[uo + 7 * 32 + j]
+            tv[mbx * 8 + j] = vb[uo + 7 * 32 + j]
+            j = j + 1
+        }
+        // copy into the full planes
+        j = 0
+        for j < 16 {
+            x := 0
+            for x < 16 {
+                yp[(mby * 16 + j) * (mbw * 16) + mbx * 16 + x] = yb[yo + j * 32 + x]
+                x = x + 1
+            }
+            j = j + 1
+        }
+        j = 0
+        for j < 8 {
+            x := 0
+            for x < 8 {
+                up[(mby * 8 + j) * (mbw * 8) + mbx * 8 + x] = ub[uo + j * 32 + x]
+                vp[(mby * 8 + j) * (mbw * 8) + mbx * 8 + x] = vb[uo + j * 32 + x]
+                x = x + 1
+            }
+            j = j + 1
+        }
+        mbx = mbx + 1
+    }
+}
+
+// ---------- YUV -> RGB ----------
+
+// the yuv mix is Q6 fixed point — clip to the 14-bit window then
+// shift out the fraction (libwebp VP8Clip8)
+fn vclip8(v: int) -> int {
+    if v < 0 {
+        return 0
+    }
+    if v >= 16384 {
+        return 255
+    }
+    return v / 64
+}
+
+fn vyuvr(y: int, v: int) -> int {
+    return vclip8(y * 19077 / 256 + v * 26149 / 256 - 14234)
+}
+
+fn vyuvg(y: int, u: int, v: int) -> int {
+    return vclip8(y * 19077 / 256 - u * 6419 / 256 - v * 13320 / 256 + 8708)
+}
+
+fn vyuvb(y: int, u: int) -> int {
+    return vclip8(y * 19077 / 256 + u * 33050 / 256 - 17685)
+}
+
+// vfancy upsamples one chroma row pair — transliteration of
+// libwebp's diagonal kernel, scalar per channel. top_* is the chroma
+// row above, cur_* the current one (both are row offsets into up/vp
+// via tu/tv/cu/cv byte offsets). Writes RGB into pix at byte offsets
+// o_top (and o_bot when >= 0).
+fn vfancy(pix: []byte, w: int, o_top: int, o_bot: int, up: []byte, vp: []byte, tuo: int, cuo: int, yp: []byte, y_top: int, y_bot: int) {
+    tlu := up[tuo] as int
+    tlv := vp[tuo] as int
+    lu := up[cuo] as int
+    lv := vp[cuo] as int
+    lp := (w - 1) / 2
+    // column 0 — mirrored edge weights
+    u := (3 * tlu + lu + 2) / 4
+    v := (3 * tlv + lv + 2) / 4
+    y := yp[y_top] as int
+    pix[o_top] = vyuvr(y, v)
+    pix[o_top + 1] = vyuvg(y, u, v)
+    pix[o_top + 2] = vyuvb(y, u)
+    pix[o_top + 3] = 255
+    if o_bot >= 0 {
+        u = (3 * lu + tlu + 2) / 4
+        v = (3 * lv + tlv + 2) / 4
+        y = yp[y_bot]
+        pix[o_bot] = vyuvr(y, v)
+        pix[o_bot + 1] = vyuvg(y, u, v)
+        pix[o_bot + 2] = vyuvb(y, u)
+        pix[o_bot + 3] = 255
+    }
+    x := 1
+    for x <= lp {
+        tu := up[tuo + x] as int
+        tv := vp[tuo + x] as int
+        cu := up[cuo + x] as int
+        cv := vp[cuo + x] as int
+        avgu := tlu + tu + lu + cu + 8
+        avgv := tlv + tv + lv + cv + 8
+        d12u := (avgu + 2 * (tu + lu)) / 8
+        d12v := (avgv + 2 * (tv + lv)) / 8
+        d03u := (avgu + 2 * (tlu + cu)) / 8
+        d03v := (avgv + 2 * (tlv + cv)) / 8
+        u = (d12u + tlu) / 2
+        v = (d12v + tlv) / 2
+        o := o_top + (2 * x - 1) * 4
+        y = yp[y_top + 2 * x - 1]
+        if o_top == 0 {}
+        pix[o] = vyuvr(y, v)
+        pix[o + 1] = vyuvg(y, u, v)
+        pix[o + 2] = vyuvb(y, u)
+        pix[o + 3] = 255
+        u = (d03u + tu) / 2
+        v = (d03v + tv) / 2
+        o = o_top + 2 * x * 4
+        y = yp[y_top + 2 * x]
+        pix[o] = vyuvr(y, v)
+        pix[o + 1] = vyuvg(y, u, v)
+        pix[o + 2] = vyuvb(y, u)
+        pix[o + 3] = 255
+        if o_bot >= 0 {
+            u = (d03u + lu) / 2
+            v = (d03v + lv) / 2
+            o = o_bot + (2 * x - 1) * 4
+            y = yp[y_bot + 2 * x - 1]
+            pix[o] = vyuvr(y, v)
+            pix[o + 1] = vyuvg(y, u, v)
+            pix[o + 2] = vyuvb(y, u)
+            pix[o + 3] = 255
+            u = (d12u + cu) / 2
+            v = (d12v + cv) / 2
+            o = o_bot + 2 * x * 4
+            y = yp[y_bot + 2 * x]
+            pix[o] = vyuvr(y, v)
+            pix[o + 1] = vyuvg(y, u, v)
+            pix[o + 2] = vyuvb(y, u)
+            pix[o + 3] = 255
+        }
+        tlu = tu
+        tlv = tv
+        lu = cu
+        lv = cv
+        x = x + 1
+    }
+    if w % 2 == 0 {
+        u = (3 * tlu + lu + 2) / 4
+        v = (3 * tlv + lv + 2) / 4
+        o := o_top + (w - 1) * 4
+        y = yp[y_top + w - 1]
+        pix[o] = vyuvr(y, v)
+        pix[o + 1] = vyuvg(y, u, v)
+        pix[o + 2] = vyuvb(y, u)
+        pix[o + 3] = 255
+        if o_bot >= 0 {
+            u = (3 * lu + tlu + 2) / 4
+            v = (3 * lv + tlv + 2) / 4
+            o = o_bot + (w - 1) * 4
+            y = yp[y_bot + w - 1]
+            pix[o] = vyuvr(y, v)
+            pix[o + 1] = vyuvg(y, u, v)
+            pix[o + 2] = vyuvb(y, u)
+            pix[o + 3] = 255
+        }
+    }
+}
+
+// ---------- top-level VP8 ----------
+
+// vp8_nrgba decodes a VP8 chunk payload into an NRGBA (unfiltered).
+fn vp8_nrgba(b: []byte) -> [own NRGBA, err] {
+    if len(b) < 10 {
+        return nil, errors.new("webp: truncated VP8 frame")
+    }
+    bits := b[0] + b[1] * 256 + b[2] * 65536
+    if (bits & 1) != 0 {
+        return nil, errors.new("webp: non-key-frame VP8 not supported")
+    }
+    if (bits / 2 & 7) > 3 {
+        return nil, errors.new("webp: bad VP8 profile")
+    }
+    if (bits / 16 & 1) == 0 {
+        return nil, errors.new("webp: invisible VP8 frame")
+    }
+    plen := bits / 32
+    if b[3] != 157 || b[4] != 1 || b[5] != 42 {
+        return nil, errors.new("webp: bad VP8 signature")
+    }
+    w := b[7] * 256 + b[6] & 16383
+    h := b[9] * 256 + b[8] & 16383
+    if w <= 0 || h <= 0 || !image_dims_ok(w, h) {
+        return nil, errors.new("webp: image dimensions exceed limits")
+    }
+    if len(b) < 10 + plen {
+        return nil, errors.new("webp: truncated VP8 partition")
+    }
+    d := vp8d{probs: vproba0(), segp: mkslice(int, 3), dqm: mkslice(int, 24), use_skip: 0, skip_p: 0, seg_on: 0, seg_upd: 0, seg_abs: 1, segq: mkslice(int, 4), nz: nil, nzdc: nil, lnz: 0, lnzdc: 0, intra_t: nil, intra_l: nil, br: vbool{b: b[10:10 + plen], pos: 0, v: 0, rng: 0, bc: 0}, tbr: vbool{b: nil, pos: 0, v: 0, rng: 0, bc: 0}, parts: nil, mbs: nil}
+    d.br.vinit()
+    d.segp[0] = 255
+    d.segp[1] = 255
+    d.segp[2] = 255
+    // color space + clamp flag
+    csp := d.br.get(128)
+    d.br.get(128) // clamp flag — ignored
+    if csp != 0 {
+        return nil, errors.new("webp: bad VP8 color space")
+    }
+    // segmentation header
+    d.seg_on = d.br.get(128)
+    if d.seg_on == 1 {
+        d.seg_upd = d.br.get(128)
+        if d.br.get(128) == 1 {
+            d.seg_abs = d.br.get(128)
+            s := 0
+            for s < 4 {
+                if d.br.get(128) == 1 {
+                    d.segq[s] = d.br.getsgn(7)
+                }
+                s = s + 1
+            }
+            s = 0
+            for s < 4 {
+                if d.br.get(128) == 1 {
+                    d.br.getsgn(6)
+                }
+                s = s + 1
+            }
+        }
+        if d.seg_upd == 1 {
+            s := 0
+            for s < 3 {
+                if d.br.get(128) == 1 {
+                    d.segp[s] = d.br.getv(8)
+                }
+                s = s + 1
+            }
+        }
+    }
+    // filter header — parsed but the loop filter is not applied
+    d.br.get(128)
+    d.br.getv(6)
+    d.br.getv(3)
+    if d.br.get(128) == 1 {
+        if d.br.get(128) == 1 {
+            i := 0
+            for i < 8 {
+                if d.br.get(128) == 1 {
+                    d.br.getsgn(6)
+                }
+                i = i + 1
+            }
+        }
+    }
+    // token partitions
+    nparts := pw2(d.br.getv(2))
+    rest := b[10 + plen:]
+    last := nparts - 1
+    if len(rest) < last * 3 {
+        return nil, errors.new("webp: truncated token partitions")
+    }
+    d.parts = mkslice(vbool, nparts)
+    dpos := last * 3
+    szpos := 0
+    p := 0
+    for p < last {
+        psize := rest[szpos] + rest[szpos + 1] * 256 + rest[szpos + 2] * 65536
+        szpos = szpos + 3
+        if dpos + psize > len(rest) {
+            psize = len(rest) - dpos
+        }
+        tb := vbool{b: rest[dpos:dpos + psize], pos: 0, v: 0, rng: 0, bc: 0}
+        tb.vinit()
+        d.parts[p] = tb
+        dpos = dpos + psize
+        p = p + 1
+    }
+    tb := vbool{b: rest[dpos:], pos: 0, v: 0, rng: 0, bc: 0}
+    tb.vinit()
+    d.parts[last] = tb
+    // quantizer
+    base_q := d.br.getv(7)
+    dqy1dc := 0
+    dqy2dc := 0
+    dqy2ac := 0
+    dquvdc := 0
+    dquvac := 0
+    if d.br.get(128) == 1 {
+        dqy1dc = d.br.getsgn(4)
+    }
+    if d.br.get(128) == 1 {
+        dqy2dc = d.br.getsgn(4)
+    }
+    if d.br.get(128) == 1 {
+        dqy2ac = d.br.getsgn(4)
+    }
+    if d.br.get(128) == 1 {
+        dquvdc = d.br.getsgn(4)
+    }
+    if d.br.get(128) == 1 {
+        dquvac = d.br.getsgn(4)
+    }
+    i := 0
+    for i < 4 {
+        q := base_q
+        if d.seg_on == 1 {
+            q = d.segq[i]
+            if d.seg_abs == 0 {
+                q = q + base_q
+            }
+        }
+        d.dqm[i * 6] = vdcq(q + dqy1dc)
+        d.dqm[i * 6 + 1] = vacq(q)
+        d.dqm[i * 6 + 2] = vdcq(q + dqy2dc) * 2
+        a := vacq(q + dqy2ac) * 101581 / 65536
+        if a < 8 {
+            a = 8
+        }
+        d.dqm[i * 6 + 3] = a
+        uvq := q + dquvdc
+        if uvq > 117 {
+            uvq = 117
+        }
+        if uvq < 0 {
+            uvq = 0
+        }
+        d.dqm[i * 6 + 4] = vdcq(uvq)
+        d.dqm[i * 6 + 5] = vacq(q + dquvac)
+        i = i + 1
+    }
+    if d.seg_on == 0 {
+        // one quant matrix replicated
+        i = 1
+        for i < 4 {
+            k := 0
+            for k < 6 {
+                d.dqm[i * 6 + k] = d.dqm[k]
+                k = k + 1
+            }
+            i = i + 1
+        }
+    }
+    d.br.get(128) // refresh-entropy flag, ignored
+    // token probability updates
+    upd := vupd()
+    t := 0
+    for t < 4 {
+        bb := 0
+        for bb < 8 {
+            c := 0
+            for c < 3 {
+                pp := 0
+                for pp < 11 {
+                    idx := ((t * 8 + bb) * 3 + c) * 11 + pp
+                    if d.br.get(upd[idx]) == 1 {
+                        d.probs[idx] = d.br.getv(8)
+                    }
+                    pp = pp + 1
+                }
+                c = c + 1
+            }
+            bb = bb + 1
+        }
+        t = t + 1
+    }
+    d.use_skip = d.br.get(128)
+    if d.use_skip == 1 {
+        d.skip_p = d.br.getv(8)
+    }
+    // frame decode
+    mbw := (w + 15) / 16
+    mbh := (h + 15) / 16
+    bmp := vbmodep()
+    d.nz = mkslice(int, mbw)
+    d.nzdc = mkslice(int, mbw)
+    d.intra_t = mkslice(int, mbw * 4)
+    d.intra_l = mkslice(int, 4)
+    i = 0
+    for i < mbw {
+        d.nz[i] = 0
+        d.nzdc[i] = 0
+        k := 0
+        for k < 4 {
+            d.intra_t[i * 4 + k] = 0
+            k = k + 1
+        }
+        i = i + 1
+    }
+    w16 := mbw * 16
+    h16 := mbh * 16
+    w8 := mbw * 8
+    h8 := mbh * 8
+    yp := mkslice(byte, w16 * h16)
+    up := mkslice(byte, w8 * h8)
+    vp := mkslice(byte, w8 * h8)
+    yb := mkslice(byte, 32 * 17)
+    ub := mkslice(byte, 32 * 10)
+    vb := mkslice(byte, 32 * 10)
+    ty := mkslice(byte, mbw * 16 + 4)
+    tu := mkslice(byte, mbw * 8)
+    tv := mkslice(byte, mbw * 8)
+    mby := 0
+    for mby < mbh {
+        d.lnz = 0
+        d.lnzdc = 0
+        i = 0
+        for i < 4 {
+            d.intra_l[i] = 0
+            i = i + 1
+        }
+        // modes for the row
+        d.mbs = mkslice(vmb, mbw)
+        mbx := 0
+        for mbx < mbw {
+            d.mbs[mbx].imodes = mkslice(int, 16)
+            d.mbs[mbx].coef = mkslice(int, 384)
+            d.parsemb(mbx, bmp)
+            mbx = mbx + 1
+        }
+        // residuals + reconstruct — the partition reader is copied
+        // out, consumed across the row, then stored back (strict
+        // row order keeps partition state advancing correctly)
+        pidx := mby & last
+        d.tbr = d.parts[pidx]
+        mbx = 0
+        for mbx < mbw {
+            if d.mbs[mbx].skip == 0 {
+                d.residuals(mbx)
+            } else {
+                d.nz[mbx] = 0
+                d.lnz = 0
+                if d.mbs[mbx].is4 == 0 {
+                    d.nzdc[mbx] = 0
+                    d.lnzdc = 0
+                }
+            }
+            mbx = mbx + 1
+        }
+        d.parts[pidx] = d.tbr
+        d.vrecon(d.mbs, mbw, mby, yb, ub, vb, ty, tu, tv, yp, up, vp, mbw)
+        mby = mby + 1
+    }
+    m := new(new_nrgba(rect(0, 0, w, h)))
+    // fancy-upsample the 4:2:0 chroma into the NRGBA — row 0 alone,
+    // then (2j-1, 2j) pairs on chroma rows (j-1, j), and a mirrored
+    // trailing row for even heights
+    vfancy(m.pix, w, 0, -1, up, vp, 0, 0, yp, 0, 0)
+    j := 1
+    for 2 * j < h {
+        vfancy(m.pix, w, (2 * j - 1) * w * 4, 2 * j * w * 4, up, vp, (j - 1) * w8, j * w8, yp, (2 * j - 1) * w16, 2 * j * w16)
+        j = j + 1
+    }
+    if h % 2 == 0 && h > 1 {
+        cl := (h / 2 - 1) * w8
+        vfancy(m.pix, w, (h - 1) * w * 4, -1, up, vp, cl, cl, yp, (h - 1) * w16, 0)
+    }
+    return m, nil
+}

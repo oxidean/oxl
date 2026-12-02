@@ -1,0 +1,23 @@
+package gif
+
+// std/image/gif — the spelled GIF surface over package image's
+// codec, for the same reason std/image/png is a thin surface: the
+// implementation lives in package image so image.decode can dispatch
+// to it without an import cycle. Coverage: first-frame decode of
+// GIF87a/89a — logical screen descriptor, global/local color tables,
+// graphic control transparency, LZW, interlace; animation, disposal,
+// and non-GCE extensions are out of scope. No encoder.
+import "std/io"
+
+import "std/image"
+
+/// decode reads a GIF stream's first frame — gif.Decode over
+/// image.gif_decode.
+fn decode(r: io.Reader) -> [image.Image, err] {
+    return image.gif_decode(r)
+}
+
+/// decodebytes decodes the first frame of a GIF held in memory.
+fn decodebytes(b: []byte) -> [image.Image, err] {
+    return image.gif_decodebytes(b)
+}

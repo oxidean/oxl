@@ -1,0 +1,23 @@
+package jpeg
+
+// std/image/jpeg — the spelled JPEG surface over package image's
+// codec, matching how std/image/png and std/image/gif wrap the
+// dispatch-side implementation (it lives in package image so
+// image.decode can reach it without an import cycle). Coverage:
+// baseline DCT JPEG — 8-bit Huffman scans, 4:4:4/4:2:2/4:2:0/4:1:1
+// chroma subsampling, grayscale, restart markers. Progressive JPEG
+// and arithmetic coding are out of scope. No encoder.
+import "std/io"
+
+import "std/image"
+
+/// decode reads a baseline JPEG stream — jpeg.Decode over
+/// image.jpeg_decode.
+fn decode(r: io.Reader) -> [image.Image, err] {
+    return image.jpeg_decode(r)
+}
+
+/// decodebytes decodes a baseline JPEG held in memory.
+fn decodebytes(b: []byte) -> [image.Image, err] {
+    return image.jpeg_decodebytes(b)
+}

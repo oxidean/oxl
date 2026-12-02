@@ -15,9 +15,10 @@ import sys
 import unicodedata
 
 # the generated tables are only meaningful against the Unicode version
-# they were cut from — refuse to emit on any other
-assert unicodedata.unidata_version == "16.0.0", \
-    "unicodedata %s != pinned 16.0.0 — regenerate on the pinned Python" % unicodedata.unidata_version
+# they were cut from — refuse to emit on any other (an explicit check,
+# not assert: `python3 -O` strips asserts)
+if unicodedata.unidata_version != "16.0.0":
+    sys.exit("unicodedata %s != pinned 16.0.0 — regenerate on the pinned Python" % unicodedata.unidata_version)
 
 OUT = "std/regexp/unicode_tables.oxl"
 MAXCP = 0x10FFFF

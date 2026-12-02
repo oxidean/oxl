@@ -652,6 +652,12 @@ fn test_unicode_categories() {
     testing.expect(!cs.matchstr(bytes.tostr(sb)), "\\p{C} rejects surrogate bytes")
     sop := must("\\p{So}")
     testing.expect(sop.matchstr(bytes.tostr(sb)), "\\p{So} matches U+FFFD from bad bytes")
+
+    // — \P{Cn}: the complement of "unassigned" is "assigned" —
+    pcn := must("\\P{Cn}")
+    testing.expect(pcn.matchstr("a"), "\\P{Cn} matches assigned ascii")
+    testing.expect(pcn.matchstr(utf8.encode(20013)), "\\P{Cn} matches CJK")
+    testing.expect(!pcn.matchstr(utf8.encode(1114110)), "\\P{Cn} rejects unassigned U+10FFFE")
 }
 
 fn test_unicode_errors() {
@@ -690,4 +696,17 @@ fn test_unicode_errors() {
     // `-` before `]` stays a legal literal hyphen
     [r16, e16] = regexp.compile("[\\p{L}-]")
     testing.expect(e16 == nil, "ok [\\p{L}-] literal hyphen")
+    // XSD-style forms are not part of the accepted grammar
+    [r17, e17] = regexp.compile("\\p{IsLu}")
+    testing.expect(e17 != nil, "err \\p{IsLu} Is-prefix")
+    [r18, e18] = regexp.compile("\\p{gc=Lu}")
+    testing.expect(e18 != nil, "err \\p{gc=Lu} gc= form")
+    // \d-style escapes follow the same no-range-anchor rule
+    [r19, e19] = regexp.compile("[\\d-z]")
+    testing.expect(e19 != nil, "err [\\d-z] range after class escape")
+    // posix classes can't anchor a range either
+    [r20, e20] = regexp.compile("[[:digit:]-x]")
+    testing.expect(e20 != nil, "err [[:digit:]-x] range after posix class")
+    [r21, e21] = regexp.compile("[[:digit:]-]")
+    testing.expect(e21 == nil, "ok [[:digit:]-] literal hyphen")
 }

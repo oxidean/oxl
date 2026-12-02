@@ -86,6 +86,7 @@ struct Par {
     nodes: []Node,
     cls: []Cls,
     clsh: []int,
+    cls_iv: int,
     depth: int,
     qtail: int,
     prep_lo: int,
@@ -102,7 +103,14 @@ fn pnode(p: mut Par, n: Node) -> int {
     return len(p.nodes) - 1
 }
 
-fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> int {
+// distinct interned classes and total stored intervals are both
+// bounded — interning dedups repeats, but a pattern of many DISTINCT
+// classes (each a fresh ~700-interval \p table, or thousands of tiny
+// ones) would otherwise pin unbounded memory and an O(n²) intern scan
+let MAXCLS = 4096
+let MAXCLSIV = 65536
+
+fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> [int, err] {
     nr := norm_ranges(lo, hi)
     // intern identical classes — a repeated `\p{...}` atom would
     // otherwise store a fresh copy of the ~700-interval table per
@@ -112,13 +120,17 @@ fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> int {
     i := 0
     for i < len(p.cls) {
         if p.clsh[i] == h && clseq(p.cls[i], neg, nr) {
-            return i
+            return i, nil
         }
         i = i + 1
     }
+    if len(p.cls) >= MAXCLS || p.cls_iv + len(nr.lo) > MAXCLSIV {
+        return 0, perr("too many distinct character classes")
+    }
+    p.cls_iv = p.cls_iv + len(nr.lo)
     p.cls = push(p.cls, Cls{neg: neg, lo: nr.lo, hi: nr.hi})
     p.clsh = push(p.clsh, h)
-    return len(p.cls) - 1
+    return len(p.cls) - 1, nil
 }
 
 // clshash folds a normalized class into an i64 tag; wrap-around is
@@ -748,6 +760,11 @@ fn pa_class(p: mut Par) -> [int, err] {
             if e != nil {
                 return 0, e
             }
+            // a posix class can't anchor a range either — same rule
+            // as \d-style escapes; `-` before `]` stays literal
+            if p.pos < len(p.s) && byteat(p.s, p.pos) == 45 && p.pos + 1 < len(p.s) && byteat(p.s, p.pos + 1) != 93 {
+                return 0, perr("invalid character class range")
+            }
             continue
         }
         [c, e] = cls_char(p, rg)
@@ -784,7 +801,7 @@ fn pa_class(p: mut Par) -> [int, err] {
         }
         addr(rg, c, c)
     }
-    return pcls(p, neg, rg.lo, rg.hi), nil
+    return pcls(p, neg, rg.lo, rg.hi)
 }
 
 // ---- recursive descent ----
@@ -996,7 +1013,10 @@ fn pa_atom(p: mut Par) -> [int, err] {
             return pnode(p, Node{kind: es.nod, ch: 0, cidx: 0, a: 0, b: 0, lo: 0, hi: 0, lazy: 0}), nil
         }
         if es.kind == 1 { // \d-style: ranges → N_CLS
-            ci := pcls(p, 0, rg.lo, rg.hi)
+            [ci, ce] = pcls(p, 0, rg.lo, rg.hi)
+            if ce != nil {
+                return 0, ce
+            }
             return pnode(p, Node{kind: N_CLS, ch: 0, cidx: ci, a: 0, b: 0, lo: 0, hi: 0, lazy: 0}), nil
         }
         return pnode(p, Node{kind: N_LIT, ch: es.out, cidx: 0, a: 0, b: 0, lo: 0, hi: 0, lazy: 0}), nil
@@ -1358,7 +1378,7 @@ fn emit_rep(pg: mut Pg, ns: []Node, n: Node) -> err {
 
 /// compile parses pat and lowers it to an NFA program: [Re, err].
 fn compile(pat: str) -> [Re, err] {
-    p := new(Par{s: pat, pos: 0, nodes: mkslice(Node, 0), cls: mkslice(Cls, 0), clsh: mkslice(int, 0), depth: 0, qtail: -1, prep_lo: -1, prep_hi: 0, prep_lazy: 0})
+    p := new(Par{s: pat, pos: 0, nodes: mkslice(Node, 0), cls: mkslice(Cls, 0), clsh: mkslice(int, 0), cls_iv: 0, depth: 0, qtail: -1, prep_lo: -1, prep_hi: 0, prep_lazy: 0})
     [root, e] = pa_alt(p)
     if e != nil {
         return Re{ins: nil, cls: nil, pat: ""}, e

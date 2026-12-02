@@ -264,7 +264,7 @@ fn gif_run(b: []byte) -> [Image, err] {
     if len(b) < 13 {
         return nil, errors.new("gif: bad signature")
     }
-    if b[0] != 71 || b[1] != 73 || b[2] != 70 || b[3] != 56 || (b[4] != 55 && b[4] != 57) || b[5] != 97 {
+    if b[0] != 71 || b[1] != 73 || b[2] != 70 || b[3] != 56 || b[4] != 55 && b[4] != 57 || b[5] != 97 {
         return nil, errors.new("gif: bad signature")
     }
     w := binary.le_u16(b, 6)

@@ -14,7 +14,6 @@ import "std/errors"
 import "std/encoding/hex"
 
 // ---------- boolean arithmetic decoder ----------
-
 struct vbool { b: []byte, pos: int, v: int, rng: int, bc: int }
 
 fn (r mut vbool) vinit() {
@@ -144,21 +143,27 @@ fn vproba0() -> []byte {
     return vhextab(vproba0hex(), 1056)
 }
 
-fn vproba0hex() -> str { return "808080808080808080808080808080808080808080808080808080808080808080fd88feffe4db8080808080bd81f2ffe3d5ffdb8080806a7ee3fcd6d1ffff8080800162f8ffece2ffff808080b585eefeddeaff9a8080804e86caf7c6b4ffdb80808001b9f9fff3ff8080808080b896f7ffece080808080804d6ed8ffece680808080800165fbfff1ff8080808080aa8bf1fcecd1ffff8080802574c4f3e4ffffff80808001ccfefff5ff8080808080cfa0faffee8080808080806667e7ffd3ab80808080800198fcfff0ff8080808080b187f3ffeae180808080805081d3ffc2e080808080800101ff8080808080808080f601ff8080808080808080ff80808080808080808080c623eddfc1bba2a0919b3e832dc6ddacb0dc9dfcdd01442f92d095a7dda2ffdf800195f1ffdde0ffff808080b88deafddedcffc78080805163b5f2b0bef9caffff800181e8fdd6c5f2c4ffff806379d2fac9c6ffca808080175ba3f2aabbf7d2ffff8001c8f6ffeaff80808080806db2f1ffe7f5ffff8080802c82c9fdcdc0ffff8080800184effbdbd1ffa58080805e88e1fbdabeffff8080801664aef5baa1ffc780808001b6f9ffe8eb80808080807c8ff1ffe3ea8080808080234db5fbc1d3ffcd808080019df7ffece7ffff808080798debffe1e3ffff8080802d63bcfbc3d9ffe08080800101fbffd5ff8080808080cb01f8ffff8080808080808901b1ffe0ff8080808080fd09f8fbcfd0ffc0808080af0de0f3c1b9f9c6ffff804911abdda1b3eca7ffea80015ff7fdd4b7ffff808080ef5af4fad3d1ffff8080809b4dc3f8bcc3ffff8080800118effbdadbffcd808080c933dbffc4ba8080808080452ebeefc9daffe480808001bffbffff808080808080dfa5f9ffd5ff80808080808d7cf8ffff8080808080800110f8ffff808080808080be24e6ffecff80808080809501ff808080808080808001e2ff8080808080808080f7c0ff8080808080808080f080ff80808080808080800186fcffff808080808080d53efaffff808080808080375dff8080808080808080808080808080808080808080808080808080808080808080808080808080808080ca18d5ebbabfdca0f0afff7e26b6e8a9b8e4aeffbb803d2e8adb97b2f0aaffd8800170e6fac7bff79fffff80a66de4fcd3d7ffae808080274da2e8acb4f5b2ffff800134dcf6c6c7f9dcffff807c4abff3b7c1faddffff80184782db9aaaf3b6ffff8001b6e1f9dbf0ffe08080809596e2fcd8cdffab8080801c6caaf2b7c2fedfffff800151e6fccccbffc08080807b66d1f7bcc4ffe9808080145f99f3a4adffcb80808001def8ffd8d58080808080a8aff6fcebcdffff8080802f74d7ffd3d4ffff8080800179ecfdd4d6ffff8080808d54d5fcc9caffdb8080802a50a0f0a2b9ffcd8080800101ff8080808080808080f401ff8080808080808080ee01ff8080808080808080" }
+fn vproba0hex() -> str {
+    return "808080808080808080808080808080808080808080808080808080808080808080fd88feffe4db8080808080bd81f2ffe3d5ffdb8080806a7ee3fcd6d1ffff8080800162f8ffece2ffff808080b585eefeddeaff9a8080804e86caf7c6b4ffdb80808001b9f9fff3ff8080808080b896f7ffece080808080804d6ed8ffece680808080800165fbfff1ff8080808080aa8bf1fcecd1ffff8080802574c4f3e4ffffff80808001ccfefff5ff8080808080cfa0faffee8080808080806667e7ffd3ab80808080800198fcfff0ff8080808080b187f3ffeae180808080805081d3ffc2e080808080800101ff8080808080808080f601ff8080808080808080ff80808080808080808080c623eddfc1bba2a0919b3e832dc6ddacb0dc9dfcdd01442f92d095a7dda2ffdf800195f1ffdde0ffff808080b88deafddedcffc78080805163b5f2b0bef9caffff800181e8fdd6c5f2c4ffff806379d2fac9c6ffca808080175ba3f2aabbf7d2ffff8001c8f6ffeaff80808080806db2f1ffe7f5ffff8080802c82c9fdcdc0ffff8080800184effbdbd1ffa58080805e88e1fbdabeffff8080801664aef5baa1ffc780808001b6f9ffe8eb80808080807c8ff1ffe3ea8080808080234db5fbc1d3ffcd808080019df7ffece7ffff808080798debffe1e3ffff8080802d63bcfbc3d9ffe08080800101fbffd5ff8080808080cb01f8ffff8080808080808901b1ffe0ff8080808080fd09f8fbcfd0ffc0808080af0de0f3c1b9f9c6ffff804911abdda1b3eca7ffea80015ff7fdd4b7ffff808080ef5af4fad3d1ffff8080809b4dc3f8bcc3ffff8080800118effbdadbffcd808080c933dbffc4ba8080808080452ebeefc9daffe480808001bffbffff808080808080dfa5f9ffd5ff80808080808d7cf8ffff8080808080800110f8ffff808080808080be24e6ffecff80808080809501ff808080808080808001e2ff8080808080808080f7c0ff8080808080808080f080ff80808080808080800186fcffff808080808080d53efaffff808080808080375dff8080808080808080808080808080808080808080808080808080808080808080808080808080808080ca18d5ebbabfdca0f0afff7e26b6e8a9b8e4aeffbb803d2e8adb97b2f0aaffd8800170e6fac7bff79fffff80a66de4fcd3d7ffae808080274da2e8acb4f5b2ffff800134dcf6c6c7f9dcffff807c4abff3b7c1faddffff80184782db9aaaf3b6ffff8001b6e1f9dbf0ffe08080809596e2fcd8cdffab8080801c6caaf2b7c2fedfffff800151e6fccccbffc08080807b66d1f7bcc4ffe9808080145f99f3a4adffcb80808001def8ffd8d58080808080a8aff6fcebcdffff8080802f74d7ffd3d4ffff8080800179ecfdd4d6ffff8080808d54d5fcc9caffdb8080802a50a0f0a2b9ffcd8080800101ff8080808080808080f401ff8080808080808080ee01ff8080808080808080"
+}
 
 // vupd is the token update probability table [4][8][3][11].
 fn vupd() -> []byte {
     return vhextab(vupdhex(), 1056)
 }
 
-fn vupdhex() -> str { return "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb0f6ffffffffffffffffffdff1fcfffffffffffffffff9fdfdfffffffffffffffffff4fcffffffffffffffffeafefefffffffffffffffffdfffffffffffffffffffffff6feffffffffffffffffeffdfefffffffffffffffffefffefffffffffffffffffff8fefffffffffffffffffbfffefffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffbfefefffffffffffffffffefffefffffffffffffffffffefdfffefffffffffffffafffefffefffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd9ffffffffffffffffffffe1fcf1fdfffffeffffffffeafaf1fafdfffdfefffffffffeffffffffffffffffffdffefeffffffffffffffffeefdfefefffffffffffffffff8fefffffffffffffffff9fefffffffffffffffffffffffffffffffffffffffffffdfffffffffffffffffff7fefffffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffcfffffffffffffffffffffffffffffffffffffffffffffefefffffffffffffffffdfffffffffffffffffffffffffffffffffffffffffffffefdfffffffffffffffffafffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbafbfaffffffffffffffffeafbf4fefffffffffffffffbfbf3fdfefffefffffffffffdfeffffffffffffffffecfdfefffffffffffffffffbfdfdfefefffffffffffffffefefffffffffffffffffefefefffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffefefffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8fffffffffffffffffffffafefcfefffffffffffffff8fef9fdfffffffffffffffffdfdfffffffffffffffff6fdfdfffffffffffffffffcfefbfefefffffffffffffffefcfffffffffffffffff8fefdfffffffffffffffffdfffefefffffffffffffffffbfefffffffffffffffff5fbfefffffffffffffffffdfdfefffffffffffffffffffbfdfffffffffffffffffcfdfefffffffffffffffffffefffffffffffffffffffffcfffffffffffffffffff9fffefffffffffffffffffffffefffffffffffffffffffffdfffffffffffffffffafffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffff" }
+fn vupdhex() -> str {
+    return "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffb0f6ffffffffffffffffffdff1fcfffffffffffffffff9fdfdfffffffffffffffffff4fcffffffffffffffffeafefefffffffffffffffffdfffffffffffffffffffffff6feffffffffffffffffeffdfefffffffffffffffffefffefffffffffffffffffff8fefffffffffffffffffbfffefffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffbfefefffffffffffffffffefffefffffffffffffffffffefdfffefffffffffffffafffefffefffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffd9ffffffffffffffffffffe1fcf1fdfffffeffffffffeafaf1fafdfffdfefffffffffeffffffffffffffffffdffefeffffffffffffffffeefdfefefffffffffffffffff8fefffffffffffffffff9fefffffffffffffffffffffffffffffffffffffffffffdfffffffffffffffffff7fefffffffffffffffffffffffffffffffffffffffffffdfefffffffffffffffffcfffffffffffffffffffffffffffffffffffffffffffffefefffffffffffffffffdfffffffffffffffffffffffffffffffffffffffffffffefdfffffffffffffffffafffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffbafbfaffffffffffffffffeafbf4fefffffffffffffffbfbf3fdfefffefffffffffffdfeffffffffffffffffecfdfefffffffffffffffffbfdfdfefefffffffffffffffefefffffffffffffffffefefefffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffefefffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffefffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff8fffffffffffffffffffffafefcfefffffffffffffff8fef9fdfffffffffffffffffdfdfffffffffffffffff6fdfdfffffffffffffffffcfefbfefefffffffffffffffefcfffffffffffffffff8fefdfffffffffffffffffdfffefefffffffffffffffffbfefffffffffffffffff5fbfefffffffffffffffffdfdfefffffffffffffffffffbfdfffffffffffffffffcfdfefffffffffffffffffffefffffffffffffffffffffcfffffffffffffffffff9fffefffffffffffffffffffffefffffffffffffffffffffdfffffffffffffffffafffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffffffffffffffffffffffffffffffffffffff"
+}
 
 // vbmodep is kBModesProba[above][left][i] — 10*10*9 bytes.
 fn vbmodep() -> []byte {
     return vhextab(vbmodephex(), 900)
 }
 
-fn vbmodephex() -> str { return "e7783059737178987098b3407eaa762e465faf458f505552489b67383a0aabdabd110d98721a11a32cc3150aad791850c31a3e2c405590470a26abd590221aaa2e371388a021ce473f14087272d00c09e251280b60b6541d102486b7598962656aa59448bb64829d6f204b504266a7634a3e28ea80293509b2f18d1a086b4a2b1a9249a631179d412669a033341f7380684f0c1bd9ff5711075744472c72330fba172f290e6eb6b71511c2422d1966c5bd171216585893962a2e2dc4cd2b61b775552623b33d2735c8571a152be8ab3822336872661d5d4d271c55ab3aa55a6240221674ce17222ba6496b36201a3301512b1f44196a1640ab24e1722213156684bc104c7c3e124e5f5539323033c165239fd76f592e6f3c941facdbe415126f70714d55b3ff267872282a01c4f5d10a196d582b1d8ca6d5252b9a3d3f1e9b432d4401d16450082b9a01331a478e4e4e10ff8022c5ab29280566d3b70401dd333211a8d1c01719528a1f24ab1ba6262ce543573aa952731a3bb33f3b5ab43ba65d499a282815748fd12227af2f0f10b722df312db72e1121b706620f20b7392e16188001361125412049731c801780cd2803097333c01206df572509733b4d40152f68372cda09363582e2405a46cd2829171a39363970b8052926a6d51e221a8598740a2086271335dd1a722049ff1f0941ea020f0176494b200c33c0ffa02b33581f2343665537ba553815176f3bcd2d25c03726467c49660122627d622a58685575af525f543559806471652d4b4f7b2f338051ab0139110547663935293126210d7939491a0155290a438a4d6e5a2f727315020a66ffa61706651d100a558065c41a39120a6666d522142b75140f24a38044011a663d472522351ff3c0453c472649771cde25442d8022012f0bf5ab3e1113469255373e46252b259a64a355a0013f095c881c4020c9554b0f090940ffb8771056061c0540ff19f8013808118489ff3774803a0f145287391a7928a4321f899a851923da33672c83837b1f069e5628408794e02db780161a1183f09a0e01d12d10155b40de0701c53815279b3c8a1766d5530c0d36c0ff442f1c551a555580802092ab120b073f90ab0404f6231b0a92aeab0c1a80be502363b4507e362d557e2f57b033291420654b808b769274805538290fb0ec5525093e471e117776ff11128a65263c8a37462b1a8e9224131eabff611b148a2d3d3edb0151bc4020291475978e1415a370130c3dc380300418" }
+fn vbmodephex() -> str {
+    return "e7783059737178987098b3407eaa762e465faf458f505552489b67383a0aabdabd110d98721a11a32cc3150aad791850c31a3e2c405590470a26abd590221aaa2e371388a021ce473f14087272d00c09e251280b60b6541d102486b7598962656aa59448bb64829d6f204b504266a7634a3e28ea80293509b2f18d1a086b4a2b1a9249a631179d412669a033341f7380684f0c1bd9ff5711075744472c72330fba172f290e6eb6b71511c2422d1966c5bd171216585893962a2e2dc4cd2b61b775552623b33d2735c8571a152be8ab3822336872661d5d4d271c55ab3aa55a6240221674ce17222ba6496b36201a3301512b1f44196a1640ab24e1722213156684bc104c7c3e124e5f5539323033c165239fd76f592e6f3c941facdbe415126f70714d55b3ff267872282a01c4f5d10a196d582b1d8ca6d5252b9a3d3f1e9b432d4401d16450082b9a01331a478e4e4e10ff8022c5ab29280566d3b70401dd333211a8d1c01719528a1f24ab1ba6262ce543573aa952731a3bb33f3b5ab43ba65d499a282815748fd12227af2f0f10b722df312db72e1121b706620f20b7392e16188001361125412049731c801780cd2803097333c01206df572509733b4d40152f68372cda09363582e2405a46cd2829171a39363970b8052926a6d51e221a8598740a2086271335dd1a722049ff1f0941ea020f0176494b200c33c0ffa02b33581f2343665537ba553815176f3bcd2d25c03726467c49660122627d622a58685575af525f543559806471652d4b4f7b2f338051ab0139110547663935293126210d7939491a0155290a438a4d6e5a2f727315020a66ffa61706651d100a558065c41a39120a6666d522142b75140f24a38044011a663d472522351ff3c0453c472649771cde25442d8022012f0bf5ab3e1113469255373e46252b259a64a355a0013f095c881c4020c9554b0f090940ffb8771056061c0540ff19f8013808118489ff3774803a0f145287391a7928a4321f899a851923da33672c83837b1f069e5628408794e02db780161a1183f09a0e01d12d10155b40de0701c53815279b3c8a1766d5530c0d36c0ff442f1c551a555580802092ab120b073f90ab0404f6231b0a92aeab0c1a80be502363b4507e362d557e2f57b033291420654b808b769274805538290fb0ec5525093e471e117776ff11128a65263c8a37462b1a8e9224131eabff611b148a2d3d3edb0151bc4020291475978e1415a370130c3dc380300418"
+}
 
 // vdcq / vacq are the quantizer lookup tables.
 fn vdcq(q: int) -> int {
@@ -184,26 +189,49 @@ fn vacq(q: int) -> int {
     return t[q * 2] + t[q * 2 + 1] * 256
 }
 
-fn vplanehex() -> str { return "1807171928062729161a262a38053739151b363a252b48044749141c353b464a242c58454b343c035759131d565a232d444c555b333d68026769121e666a222e545c434d656b323e78017779535d111f646c424e767a212f757b313f636d525e00747c414f1020626e30737d515f40727e616f50717f6070" }
+fn vplanehex() -> str {
+    return "1807171928062729161a262a38053739151b363a252b48044749141c353b464a242c58454b343c035759131d565a232d444c555b333d68026769121e666a222e545c434d656b323e78017779535d111f646c424e767a212f757b313f636d525e00747c414f1020626e30737d515f40727e616f50717f6070"
+}
 
-fn vdcqhex() -> str { return "0405060708090a0a0b0c0d0e0f101111121314141515161617171819191a1b1c1d1e1f20212223242525262728292a2b2c2d2e2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4c4d4e4f505152535455565758595b5d5f6062646566686a6c6e707274767a7c7e80828486888a8c8f9194979a9d" }
+fn vdcqhex() -> str {
+    return "0405060708090a0a0b0c0d0e0f101111121314141515161617171819191a1b1c1d1e1f20212223242525262728292a2b2c2d2e2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4c4d4e4f505152535455565758595b5d5f6062646566686a6c6e707274767a7c7e80828486888a8c8f9194979a9d"
+}
 
-fn vacqhex() -> str { return "0400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003c003e00400042004400460048004a004c004e00500052005400560058005a005c005e00600062006400660068006a006c006e0070007200740077007a007d0080008300860089008c008f009200950098009b009e00a100a400a700aa00ad00b100b500b900bd00c100c500c900cd00d100d500d900dd00e100e500ea00ef00f500f900fe00030108010d01120117011c01" }
+fn vacqhex() -> str {
+    return "0400050006000700080009000a000b000c000d000e000f0010001100120013001400150016001700180019001a001b001c001d001e001f0020002100220023002400250026002700280029002a002b002c002d002e002f0030003100320033003400350036003700380039003a003c003e00400042004400460048004a004c004e00500052005400560058005a005c005e00600062006400660068006a006c006e0070007200740077007a007d0080008300860089008c008f009200950098009b009e00a100a400a700aa00ad00b100b500b900bd00c100c500c900cd00d100d500d900dd00e100e500ea00ef00f500f900fe00030108010d01120117011c01"
+}
 
 // ---------- decoder state ----------
-
 struct vmb {
-    is4: int, ymode: int, uv: int, skip: int, seg: int,
-    imodes: []int, coef: []int,
+    is4: int,
+    ymode: int,
+    uv: int,
+    skip: int,
+    seg: int,
+    imodes: []int,
+    coef: []int,
 }
 
 struct vp8d {
-    probs: []byte, segp: []int, dqm: []int,
-    use_skip: int, skip_p: int,
-    seg_on: int, seg_upd: int, seg_abs: int, segq: []int,
-    nz: []int, nzdc: []int, lnz: int, lnzdc: int,
-    intra_t: []int, intra_l: []int,
-    br: vbool, tbr: vbool, parts: []vbool, mbs: []vmb,
+    probs: []byte,
+    segp: []int,
+    dqm: []int,
+    use_skip: int,
+    skip_p: int,
+    seg_on: int,
+    seg_upd: int,
+    seg_abs: int,
+    segq: []int,
+    nz: []int,
+    nzdc: []int,
+    lnz: int,
+    lnzdc: int,
+    intra_t: []int,
+    intra_l: []int,
+    br: vbool,
+    tbr: vbool,
+    parts: []vbool,
+    mbs: []vmb,
 }
 
 // vcat3456 returns the catN probability list.
@@ -261,36 +289,34 @@ fn (d mut vp8d) vlarge(t: int, n: int, c: int) -> int {
         } else {
             v = 3 + d.tbr.get(d.vprob(t, n, c, 5))
         }
-    } else {
-        if d.tbr.get(d.vprob(t, n, c, 6)) == 0 {
-            if d.tbr.get(d.vprob(t, n, c, 7)) == 0 {
-                v = 5 + d.tbr.get(159)
-            } else {
-                v = 7 + 2 * d.tbr.get(165)
-                v = v + d.tbr.get(145)
-            }
+    } else if d.tbr.get(d.vprob(t, n, c, 6)) == 0 {
+        if d.tbr.get(d.vprob(t, n, c, 7)) == 0 {
+            v = 5 + d.tbr.get(159)
         } else {
-            bit1 := d.tbr.get(d.vprob(t, n, c, 8))
-            bit0 := d.tbr.get(d.vprob(t, n, c, 9 + bit1))
-            cat := 2 * bit1 + bit0
-            nb := 0
-            if cat == 0 {
-                nb = 3
-            } else if cat == 1 {
-                nb = 4
-            } else if cat == 2 {
-                nb = 5
-            } else {
-                nb = 11
-            }
-            v = 0
-            i := 0
-            for i < nb {
-                v = v + v + d.tbr.get(vcat3456(cat, i))
-                i = i + 1
-            }
-            v = v + 3 + 8 * pw2(cat)
+            v = 7 + 2 * d.tbr.get(165)
+            v = v + d.tbr.get(145)
         }
+    } else {
+        bit1 := d.tbr.get(d.vprob(t, n, c, 8))
+        bit0 := d.tbr.get(d.vprob(t, n, c, 9 + bit1))
+        cat := 2 * bit1 + bit0
+        nb := 0
+        if cat == 0 {
+            nb = 3
+        } else if cat == 1 {
+            nb = 4
+        } else if cat == 2 {
+            nb = 5
+        } else {
+            nb = 11
+        }
+        v = 0
+        i := 0
+        for i < nb {
+            v = v + v + d.tbr.get(vcat3456(cat, i))
+            i = i + 1
+        }
+        v = v + 3 + 8 * pw2(cat)
     }
     return v
 }
@@ -406,8 +432,8 @@ fn (d mut vp8d) residuals(mbx: int) {
     ch := 0
     n = 16
     for ch < 4 {
-        tnz = (d.nz[mbx] / pw2(4 + ch)) & 3
-        lnz = (d.lnz / pw2(4 + ch)) & 3
+        tnz = d.nz[mbx] / pw2(4 + ch) & 255
+        lnz = d.lnz / pw2(4 + ch) & 255
         y = 0
         for y < 2 {
             l := lnz & 1
@@ -535,9 +561,13 @@ fn vmul2(a: int) -> int {
 // ---------- intra predictors (stride 32 cache) ----------
 
 // a3 is the 3-tap average; a2 the rounding 2-tap average.
-fn a3(a: int, b: int, c: int) -> int { return (a + 2 * b + c + 2) / 4 }
+fn a3(a: int, b: int, c: int) -> int {
+    return (a + 2 * b + c + 2) / 4
+}
 
-fn a2(a: int, b: int) -> int { return (a + b + 1) / 2 }
+fn a2(a: int, b: int) -> int {
+    return (a + b + 1) / 2
+}
 
 // vpred16 writes the 16x16 luma prediction. mode is CheckMode output:
 // 0..3 plain, 4..6 the DC edge variants.
@@ -971,10 +1001,8 @@ fn (d mut vp8d) parsemb(mbx: int, bmp: []byte) {
             } else {
                 ym = 2
             }
-        } else {
-            if d.br.get(163) == 1 {
-                ym = 1
-            }
+        } else if d.br.get(163) == 1 {
+            ym = 1
         }
         d.mbs[mbx].ymode = ym
         i := 0
@@ -1053,7 +1081,7 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
         vb[uo - 33] = 129
     } else {
         j = -1
-        for j < 20 {
+        for j < 21 {
             yb[yo - 32 + j] = 127
             j = j + 1
         }
@@ -1067,9 +1095,12 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
     mbx := 0
     for mbx < mbw {
         mb := mbs[mbx]
-        // rotate in left samples (including the -1 row for the corner)
+        // rotate in left samples from the previous MB (the -1 row's
+        // corner is refreshed from the saved top row instead — the
+        // four-byte-granularity rotation in libwebp lands on the same
+        // value there)
         if mbx > 0 {
-            j = -1
+            j = 0
             for j < 16 {
                 k := 0
                 for k < 4 {
@@ -1078,7 +1109,7 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
                 }
                 j = j + 1
             }
-            j = -1
+            j = 0
             for j < 8 {
                 k := 0
                 for k < 4 {
@@ -1087,6 +1118,11 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
                     k = k + 1
                 }
                 j = j + 1
+            }
+            if mby > 0 {
+                yb[yo - 33] = ty[mbx * 16 - 1]
+                ub[uo - 33] = tu[mbx * 8 - 1]
+                vb[uo - 33] = tv[mbx * 8 - 1]
             }
         }
         // bring in top samples
@@ -1121,16 +1157,19 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
                     }
                 }
             }
+            // replicate the top-right samples at rows 3, 7, 11 (the
+            // row above each right-column 4x4 sub-block below the
+            // first) — libwebp's top_right[BPS] strides by uint32
             j = 0
             for j < 4 {
-                yb[yo + 16 + j] = yb[yo - 32 + 16 + j]
-                yb[yo + 64 + 16 + j] = yb[yo - 32 + 16 + j]
-                yb[yo + 128 + 16 + j] = yb[yo - 32 + 16 + j]
+                yb[yo + 3 * 32 + 16 + j] = yb[yo - 32 + 16 + j]
+                yb[yo + 7 * 32 + 16 + j] = yb[yo - 32 + 16 + j]
+                yb[yo + 11 * 32 + 16 + j] = yb[yo - 32 + 16 + j]
                 j = j + 1
             }
             n := 0
             for n < 16 {
-                off := yo + (n / 4) * 128 + (n % 4) * 4
+                off := yo + n / 4 * 128 + n % 4 * 4
                 vpred4(mb.imodes[n], yb, off)
                 has := 0
                 i := 0
@@ -1158,7 +1197,7 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
                     i = i + 1
                 }
                 if has == 1 {
-                    vidct(mb.coef, n * 16, yb, yo + (n / 4) * 128 + (n % 4) * 4)
+                    vidct(mb.coef, n * 16, yb, yo + n / 4 * 128 + n % 4 * 4)
                 }
                 n = n + 1
             }
@@ -1178,7 +1217,7 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
                 i = i + 1
             }
             if has == 1 {
-                vidct(mb.coef, (16 + n) * 16, ub, uo + (n / 2) * 128 + (n % 2) * 4)
+                vidct(mb.coef, (16 + n) * 16, ub, uo + n / 2 * 128 + n % 2 * 4)
             }
             n = n + 1
         }
@@ -1193,7 +1232,7 @@ fn (d mut vp8d) vrecon(mbs: []vmb, mbx_max: int, mby: int, yb: []byte, ub: []byt
                 i = i + 1
             }
             if has == 1 {
-                vidct(mb.coef, (20 + n) * 16, vb, uo + (n / 2) * 128 + (n % 2) * 4)
+                vidct(mb.coef, (20 + n) * 16, vb, uo + n / 2 * 128 + n % 2 * 4)
             }
             n = n + 1
         }
@@ -1247,11 +1286,17 @@ fn vclip8(v: int) -> int {
     return v / 64
 }
 
-fn vyuvr(y: int, v: int) -> int { return vclip8(y * 19077 / 256 + v * 26149 / 256 - 14234) }
+fn vyuvr(y: int, v: int) -> int {
+    return vclip8(y * 19077 / 256 + v * 26149 / 256 - 14234)
+}
 
-fn vyuvg(y: int, u: int, v: int) -> int { return vclip8(y * 19077 / 256 - u * 6419 / 256 - v * 13320 / 256 + 8708) }
+fn vyuvg(y: int, u: int, v: int) -> int {
+    return vclip8(y * 19077 / 256 - u * 6419 / 256 - v * 13320 / 256 + 8708)
+}
 
-fn vyuvb(y: int, u: int) -> int { return vclip8(y * 19077 / 256 + u * 33050 / 256 - 17685) }
+fn vyuvb(y: int, u: int) -> int {
+    return vclip8(y * 19077 / 256 + u * 33050 / 256 - 17685)
+}
 
 // vfancy upsamples one chroma row pair — transliteration of
 // libwebp's diagonal kernel, scalar per channel. top_* is the chroma
@@ -1297,8 +1342,7 @@ fn vfancy(pix: []byte, w: int, o_top: int, o_bot: int, up: []byte, vp: []byte, t
         v = (d12v + tlv) / 2
         o := o_top + (2 * x - 1) * 4
         y = yp[y_top + 2 * x - 1]
-        if o_top == 0 {
-        }
+        if o_top == 0 {}
         pix[o] = vyuvr(y, v)
         pix[o + 1] = vyuvg(y, u, v)
         pix[o + 2] = vyuvb(y, u)
@@ -1368,31 +1412,25 @@ fn vp8_nrgba(b: []byte) -> [own NRGBA, err] {
     if (bits & 1) != 0 {
         return nil, errors.new("webp: non-key-frame VP8 not supported")
     }
-    if ((bits / 2) & 7) > 3 {
+    if (bits / 2 & 7) > 3 {
         return nil, errors.new("webp: bad VP8 profile")
     }
-    if ((bits / 16) & 1) == 0 {
+    if (bits / 16 & 1) == 0 {
         return nil, errors.new("webp: invisible VP8 frame")
     }
     plen := bits / 32
     if b[3] != 157 || b[4] != 1 || b[5] != 42 {
         return nil, errors.new("webp: bad VP8 signature")
     }
-    w := (b[7] * 256 + b[6]) & 16383
-    h := (b[9] * 256 + b[8]) & 16383
+    w := b[7] * 256 + b[6] & 16383
+    h := b[9] * 256 + b[8] & 16383
     if w <= 0 || h <= 0 || !image_dims_ok(w, h) {
         return nil, errors.new("webp: image dimensions exceed limits")
     }
     if len(b) < 10 + plen {
         return nil, errors.new("webp: truncated VP8 partition")
     }
-    d := vp8d{probs: vproba0(), segp: mkslice(int, 3), dqm: mkslice(int, 24),
-              use_skip: 0, skip_p: 0, seg_on: 0, seg_upd: 0, seg_abs: 1,
-              segq: mkslice(int, 4), nz: nil, nzdc: nil, lnz: 0, lnzdc: 0,
-              intra_t: nil, intra_l: nil,
-              br: vbool{b: b[10:10 + plen], pos: 0, v: 0, rng: 0, bc: 0},
-              tbr: vbool{b: nil, pos: 0, v: 0, rng: 0, bc: 0},
-              parts: nil, mbs: nil}
+    d := vp8d{probs: vproba0(), segp: mkslice(int, 3), dqm: mkslice(int, 24), use_skip: 0, skip_p: 0, seg_on: 0, seg_upd: 0, seg_abs: 1, segq: mkslice(int, 4), nz: nil, nzdc: nil, lnz: 0, lnzdc: 0, intra_t: nil, intra_l: nil, br: vbool{b: b[10:10 + plen], pos: 0, v: 0, rng: 0, bc: 0}, tbr: vbool{b: nil, pos: 0, v: 0, rng: 0, bc: 0}, parts: nil, mbs: nil}
     d.br.vinit()
     d.segp[0] = 255
     d.segp[1] = 255
@@ -1626,8 +1664,10 @@ fn vp8_nrgba(b: []byte) -> [own NRGBA, err] {
             } else {
                 d.nz[mbx] = 0
                 d.lnz = 0
-                d.nzdc[mbx] = 0
-                d.lnzdc = 0
+                if d.mbs[mbx].is4 == 0 {
+                    d.nzdc[mbx] = 0
+                    d.lnzdc = 0
+                }
             }
             mbx = mbx + 1
         }
@@ -1642,14 +1682,12 @@ fn vp8_nrgba(b: []byte) -> [own NRGBA, err] {
     vfancy(m.pix, w, 0, -1, up, vp, 0, 0, yp, 0, 0)
     j := 1
     for 2 * j < h {
-        vfancy(m.pix, w, (2 * j - 1) * w * 4, 2 * j * w * 4,
-               up, vp, (j - 1) * w8, j * w8, yp, (2 * j - 1) * w16, 2 * j * w16)
+        vfancy(m.pix, w, (2 * j - 1) * w * 4, 2 * j * w * 4, up, vp, (j - 1) * w8, j * w8, yp, (2 * j - 1) * w16, 2 * j * w16)
         j = j + 1
     }
     if h % 2 == 0 && h > 1 {
         cl := (h / 2 - 1) * w8
-        vfancy(m.pix, w, (h - 1) * w * 4, -1, up, vp, cl, cl,
-               yp, (h - 1) * w16, 0)
+        vfancy(m.pix, w, (h - 1) * w * 4, -1, up, vp, cl, cl, yp, (h - 1) * w16, 0)
     }
     return m, nil
 }

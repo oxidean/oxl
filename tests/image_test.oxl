@@ -786,14 +786,12 @@ fn test_draw_copy() {
     testing.expect(ce3 != nil, "copy invalid operator")
 }
 
-
 // ---------- gif / jpeg / webp fixtures ----------
 // fixtures are PIL-generated (scripts/gen_image_fixtures.py); lossy
 // formats assert reference pixels within a tolerance — JPEG/VP8
 // output is deterministic but the reference decoder itself is
 // libjpeg-turbo / libwebp and small implementation differences are
 // legitimate.
-
 fn fixture(name: str) -> []byte {
     return os.readfile_("tests/fixtures/image/" + name) as []byte
 }

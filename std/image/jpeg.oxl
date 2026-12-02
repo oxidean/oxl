@@ -88,7 +88,7 @@ fn (r mut jbits) jbit() -> [int, err] {
         r.nbits = 8
     }
     r.nbits = r.nbits - 1
-    return (r.bitbuf / pw2(r.nbits)) & 1, nil
+    return r.bitbuf / pw2(r.nbits) & 1, nil
 }
 
 // jread pulls n bits as one MSB-first value.
@@ -631,7 +631,7 @@ fn jpeg_run(b: []byte) -> [Image, err] {
         m := b[pos]
         pos = pos + 1
         // standalone codes: fill/stuff artifacts and restart/TEM/SOI
-        if m == 0 || m == 1 || m == 216 || (m >= 208 && m <= 215) {
+        if m == 0 || m == 1 || m == 216 || m >= 208 && m <= 215 {
             continue
         }
         if m == 217 {

@@ -29,7 +29,7 @@ fn (r mut wbits) get(nbits: int) -> [int, err] {
         if r.pos >= len(r.b) {
             return 0, errors.new("webp: truncated bitstream")
         }
-        v = v | ((r.b[r.pos] / pw2(r.n)) & 1) * pw2(i)
+        v = v | (r.b[r.pos] / pw2(r.n) & 1) * pw2(i)
         r.n = r.n + 1
         if r.n == 8 {
             r.n = 0
@@ -296,7 +296,7 @@ fn wplane(w: int, code: int) -> int {
     }
     c := wcodeplane(code - 1)
     yoff := c / 16
-    xoff := 8 - (c % 16)
+    xoff := 8 - c % 16
     d := yoff * w + xoff
     if d < 1 {
         d = 1
@@ -362,7 +362,7 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
                     s := 0
                     sh := 0
                     for sh < 32 {
-                        s = s + (((prev / pw2(sh)) + (cur / pw2(sh))) & 255) * pw2(sh)
+                        s = s + (prev / pw2(sh) + cur / pw2(sh) & 255) * pw2(sh)
                         sh = sh + 8
                     }
                     pal[i] = s
@@ -472,7 +472,7 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
             huff_image = ei
             i = 0
             for i < huff_w * huff_h {
-                c := (ei[i] / 256) & 65535
+                c := ei[i] / 256 & 65535
                 if remap[c] < 0 {
                     remap[c] = ngroups - 1
                     ngroups = ngroups + 1
@@ -521,7 +521,7 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
         // meta code for this pixel's tile
         grp := 0
         if huff_bits > 0 {
-            mi := (pos / w / pw2(huff_bits)) * huff_w + (pos % w) / pw2(huff_bits)
+            mi := pos / w / pw2(huff_bits) * huff_w + pos % w / pw2(huff_bits)
             grp = huff_image[mi]
             if grp >= ngroups {
                 return nil, errors.new("webp: bad meta code")
@@ -547,7 +547,7 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
             }
             pix[pos] = alpha * 16777216 + red * 65536 + s * 256 + blue
             if cache_bits > 0 {
-                cache[(pix[pos] * 505027772) % 4294967296 / pw2(32 - cache_bits)] = pix[pos]
+                cache[pix[pos] * 505027772 % 4294967296 / pw2(32 - cache_bits)] = pix[pos]
             }
             pos = pos + 1
         } else if s < 280 {
@@ -588,7 +588,7 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
                 }
                 pix[pos] = pix[pos - dist]
                 if cache_bits > 0 {
-                    cache[(pix[pos] * 505027772) % 4294967296 / pw2(32 - cache_bits)] = pix[pos]
+                    cache[pix[pos] * 505027772 % 4294967296 / pw2(32 - cache_bits)] = pix[pos]
                 }
                 pos = pos + 1
                 i = i + 1
@@ -610,8 +610,8 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
             // add green to red+blue
             i := 0
             for i < w * h {
-                g := (pix[i] / 256) & 255
-                r8 := ((pix[i] / 65536) & 255) + g & 255
+                g := pix[i] / 256 & 255
+                r8 := (pix[i] / 65536 & 255) + g & 255
                 b8 := (pix[i] & 255) + g & 255
                 pix[i] = pix[i] & 4278255360 | r8 * 65536 | b8
                 i = i + 1
@@ -637,7 +637,7 @@ fn wpalette(pix: []int, w: int, ow: int, h: int, wbits: int, pal: []int) -> []in
     if wbits == 0 {
         i := 0
         for i < len(pix) {
-            idx := (pix[i] / 256) & 255
+            idx := pix[i] / 256 & 255
             if idx < len(pal) {
                 pix[i] = pal[idx]
             } else {
@@ -657,7 +657,7 @@ fn wpalette(pix: []int, w: int, ow: int, h: int, wbits: int, pal: []int) -> []in
         x := 0
         for x < ow {
             src := pix[y * w + x / per]
-            g := (src / 256) & 255
+            g := src / 256 & 255
             idx := g / pw2(x % per * bpp) & mask
             if idx < len(pal) {
                 out[y * ow + x] = pal[idx]
@@ -676,7 +676,7 @@ fn wavg2(a: int, b: int) -> int {
     av := 0
     sh := 0
     for sh < 32 {
-        av = av | ((((a / pw2(sh)) & 255) + ((b / pw2(sh)) & 255)) / 2) * pw2(sh)
+        av = av | ((a / pw2(sh) & 255) + (b / pw2(sh) & 255)) / 2 * pw2(sh)
         sh = sh + 8
     }
     return av
@@ -701,7 +701,7 @@ fn wpred(pix: []int, w: int, h: int, bits: int, tw: int, modes: []int) {
     for y < h {
         x := 0
         for x < w {
-            mode := (modes[y / bs * tw + x / bs] / 256) & 255
+            mode := modes[y / bs * tw + x / bs] / 256 & 255
             pred := 0
             if x == 0 && y == 0 {
                 pred = 4278190080 // 0xff000000
@@ -742,9 +742,9 @@ fn wpred(pix: []int, w: int, h: int, bits: int, tw: int, modes: []int) {
                     pb := 0
                     sh := 0
                     for sh < 32 {
-                        lc := (l / pw2(sh)) & 255
-                        tc := (t / pw2(sh)) & 255
-                        tlc := (tl / pw2(sh)) & 255
+                        lc := l / pw2(sh) & 255
+                        tc := t / pw2(sh) & 255
+                        tlc := tl / pw2(sh) & 255
                         p := lc + tc - tlc
                         da := p - lc
                         if da < 0 {
@@ -768,7 +768,7 @@ fn wpred(pix: []int, w: int, h: int, bits: int, tw: int, modes: []int) {
                     v := 0
                     sh := 0
                     for sh < 32 {
-                        c := ((l / pw2(sh)) & 255) + ((t / pw2(sh)) & 255) - ((tl / pw2(sh)) & 255)
+                        c := (l / pw2(sh) & 255) + (t / pw2(sh) & 255) - (tl / pw2(sh) & 255)
                         v = v | jclamp8(c) * pw2(sh)
                         sh = sh + 8
                     }
@@ -779,8 +779,8 @@ fn wpred(pix: []int, w: int, h: int, bits: int, tw: int, modes: []int) {
                     v := 0
                     sh := 0
                     for sh < 32 {
-                        a := (ave / pw2(sh)) & 255
-                        b2 := (tl / pw2(sh)) & 255
+                        a := ave / pw2(sh) & 255
+                        b2 := tl / pw2(sh) & 255
                         c := a + (a - b2) / 2
                         v = v | jclamp8(c) * pw2(sh)
                         sh = sh + 8
@@ -793,7 +793,7 @@ fn wpred(pix: []int, w: int, h: int, bits: int, tw: int, modes: []int) {
             v := 0
             sh := 0
             for sh < 32 {
-                v = v | (((res / pw2(sh)) & 255) + ((pred / pw2(sh)) & 255) & 255) * pw2(sh)
+                v = v | ((res / pw2(sh) & 255) + (pred / pw2(sh) & 255) & 255) * pw2(sh)
                 sh = sh + 8
             }
             pix[pos] = v
@@ -816,10 +816,10 @@ fn wcolortx(pix: []int, w: int, h: int, bits: int, tw: int, ctes: []int) {
         for x < w {
             cte := ctes[y / bs * tw + x / bs]
             g2r := wsign8(cte & 255)
-            g2b := wsign8((cte / 256) & 255)
-            r2b := wsign8((cte / 65536) & 255)
-            red := (pix[pos] / 65536) & 255
-            green := (pix[pos] / 256) & 255
+            g2b := wsign8(cte / 256 & 255)
+            r2b := wsign8(cte / 65536 & 255)
+            red := pix[pos] / 65536 & 255
+            green := pix[pos] / 256 & 255
             blue := pix[pos] & 255
             red = red + wcdelta(g2r, green) & 255
             blue = blue + wcdelta(g2b, green) + wcdelta(r2b, red) & 255
@@ -935,7 +935,7 @@ fn walpha(b: []byte, off: int, n: int, pix: []byte, w: int, h: int) -> err {
     }
     flags := b[off]
     method := flags & 3
-    filter := (flags / 4) & 3
+    filter := flags / 4 & 3
     alpha := mkslice(byte, w * h)
     if method == 0 {
         if n < 1 + w * h {
@@ -957,7 +957,7 @@ fn walpha(b: []byte, off: int, n: int, pix: []byte, w: int, h: int) -> err {
         }
         i := 0
         for i < w * h {
-            alpha[i] = (ap[i] / 256) & 255
+            alpha[i] = ap[i] / 256 & 255
             i = i + 1
         }
     }
@@ -1042,10 +1042,10 @@ fn vp8l_run(b: []byte) -> [Image, err] {
     m := new(new_nrgba(rect(0, 0, w, h)))
     i := 0
     for i < w * h {
-        m.pix[i * 4] = (pix[i] / 65536) & 255
-        m.pix[i * 4 + 1] = (pix[i] / 256) & 255
+        m.pix[i * 4] = pix[i] / 65536 & 255
+        m.pix[i * 4 + 1] = pix[i] / 256 & 255
         m.pix[i * 4 + 2] = pix[i] & 255
-        m.pix[i * 4 + 3] = (pix[i] / 16777216) & 255
+        m.pix[i * 4 + 3] = pix[i] / 16777216 & 255
         i = i + 1
     }
     let mi: Image = m

@@ -6573,7 +6573,7 @@ fn ucat_Co(r: mut Ranges) {
 // ucat_ranges merges category `name`'s intervals into r;
 // unknown names are a compile error — the accepted set is
 // the RFC 9485 grammar above (no scripts, no \pL form).
-fn ucat_ranges(name: str, r: mut Ranges) -> err {
+fn ucat_ranges(esc: str, name: str, r: mut Ranges) -> err {
     if name == "L" {
         ucat_L(r)
         return nil
@@ -6718,7 +6718,7 @@ fn ucat_ranges(name: str, r: mut Ranges) -> err {
         ucat_Co(r)
         return nil
     }
-    return perr("invalid character class: `\\p{" + name + "}`")
+    return perr("invalid character class: `\\" + esc + "{" + name + "}`")
 }
 
 // ucat_neg merges the complement of `name` — the gaps
@@ -6726,13 +6726,13 @@ fn ucat_ranges(name: str, r: mut Ranges) -> err {
 // so \P{...} unions into a class like \D-style negations.
 fn ucat_neg(name: str, r: mut Ranges) -> err {
     t := new(Ranges{lo: mkslice(int, 0), hi: mkslice(int, 0)})
-    e := ucat_ranges(name, t)
+    e := ucat_ranges("P", name, t)
     if e != nil {
         return e
     }
     // gap-walking assumes sorted disjoint intervals —
-    // normalize defensively so a table regression breaks
-    // loudly instead of corrupting every \P silently
+    // normalize defensively so an unsorted or overlapping
+    // table is canonicalized instead of corrupting every \P
     tn := norm_ranges(t.lo, t.hi)
     next := 0
     i := 0

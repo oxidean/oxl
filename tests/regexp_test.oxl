@@ -623,7 +623,7 @@ fn test_unicode_categories() {
     testing.expect(and2.matchstr(utf8.encode(120782)), "\\p{Nd} U+1D7CE math digit")
     testing.expect(!and2.matchstr("中"), "\\p{Nd} rejects astral Lo")
     aco := must("\\p{Co}")
-    testing.expect(aco.matchstr(utf8.encode(1048576)), "\\p{Co} U+100000 plane15")
+    testing.expect(aco.matchstr(utf8.encode(1048576)), "\\p{Co} U+100000 plane16")
     acn := must("\\p{Cn}")
     testing.expect(acn.matchstr(utf8.encode(1114110)), "\\p{Cn} U+10FFFE")
     aso := must("\\p{So}")

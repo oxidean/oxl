@@ -106,8 +106,8 @@ fn pcls(p: mut Par, neg: int, lo: []int, hi: []int) -> int {
     nr := norm_ranges(lo, hi)
     // intern identical classes — a repeated `\p{...}` atom would
     // otherwise store a fresh copy of the ~700-interval table per
-    // occurrence; clsh keeps a parallel hash so the scan is an int
-    // compare and stays O(1) when dedupe hits
+    // occurrence; clsh keeps a parallel hash so non-matching entries
+    // cost one int compare (scan is linear in distinct classes)
     h := clshash(neg, nr)
     i := 0
     for i < len(p.cls) {
@@ -578,7 +578,7 @@ fn pcat(p: mut Par, rg: mut Ranges, neg: int) -> err {
     if neg == 1 {
         return ucat_neg(name, rg)
     }
-    return ucat_ranges(name, rg)
+    return ucat_ranges("p", name, rg)
 }
 
 // pesc parses one escape after `\`, used in atom position and inside
@@ -650,7 +650,7 @@ fn pesc(p: mut Par, rg: mut Ranges, inclass: int) -> [Esc, err] {
         }
     }
     // any remaining ASCII punctuation escapes to itself; word chars
-    // (letters/digits incl \b in-class, \8, \C, \p) are errors.
+    // (letters/digits incl \b in-class, \8, \C) are errors.
     if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 {
         return Esc{kind: 0, out: 0, nod: 0}, perr("invalid escape sequence")
     }

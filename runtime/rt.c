@@ -3498,7 +3498,10 @@ int64_t rt_term_suspend(int64_t fd) {
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = SIG_DFL;
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGTSTP, &sa, NULL);
+    /* unchecked, a failed sigaction leaves an armed flag handler that
+     * swallows the raise — suspend() would return success with the
+     * tty handed off and the process still running */
+    if (sigaction(SIGTSTP, &sa, NULL) != 0) return -(int64_t)errno;
     oxl_sig_flags[SIGTSTP] = 0;
     /* a masked SIGTSTP turns the raise into a pending signal — the
      * process keeps running (tty already handed off) and stops later
@@ -3506,7 +3509,7 @@ int64_t rt_term_suspend(int64_t fd) {
     sigset_t un;
     sigemptyset(&un);
     sigaddset(&un, SIGTSTP);
-    sigprocmask(SIG_UNBLOCK, &un, NULL);
+    if (sigprocmask(SIG_UNBLOCK, &un, NULL) != 0) return -(int64_t)errno;
     kill(getpid(), SIGTSTP);
     return 0;
 #endif

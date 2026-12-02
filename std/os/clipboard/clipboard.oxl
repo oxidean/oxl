@@ -33,8 +33,10 @@ fn try_set(tail: str, text: str) -> bool {
     return e == nil && st == 0
 }
 
-// strip exactly one trailing newline (CRLF or LF) — paste tools emit
-// exactly one; real clipboard whitespace elsewhere must survive.
+// strip exactly one trailing newline (CRLF or LF) — PowerShell's
+// Get-Clipboard adds its own line ending; real clipboard whitespace
+// elsewhere must survive. POSIX tools are verbatim (wl-paste -n), so
+// this runs on the Windows path only.
 fn chomp(s: str) -> str {
     n := len(s)
     if n > 0 && byteat(s, n - 1) == 10 {
@@ -112,7 +114,10 @@ fn get() -> [str, err] {
     }
     cmds := mkslice(str, 0)
     cmds = push(cmds, "pbpaste")
-    cmds = push(cmds, "wl-paste")
+    // wl-paste appends a newline unless -n; pbpaste/xclip/xsel emit
+    // the clipboard verbatim — chomp() here would eat a real trailing
+    // newline, so the POSIX path returns tool output untouched
+    cmds = push(cmds, "wl-paste -n")
     cmds = push(cmds, "xclip -selection clipboard -o")
     cmds = push(cmds, "xsel --clipboard --output")
     i := 0
@@ -125,7 +130,7 @@ fn get() -> [str, err] {
         }
         [out, ge] = try_get(argv)
         if ge == nil {
-            return chomp(out), nil
+            return out, nil
         }
         i = i + 1
     }

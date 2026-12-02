@@ -64,6 +64,8 @@ import "std/errors"
 
 import "std/strings"
 
+import "std/path/filepath"
+
 extern fn rt_open_read(path: str) -> int
 
 extern fn rt_open_write(path: str) -> int
@@ -91,6 +93,10 @@ extern fn rt_islnk(path: str) -> int
 extern fn rt_lsdir(path: str) -> []str
 
 extern fn rt_getenv(name: str) -> str
+
+extern fn rt_environ() -> []EnvVar
+
+extern fn rt_stat(path: str, out: mut []int) -> int
 
 extern fn rt_fullpath(path: str) -> str
 
@@ -203,9 +209,63 @@ fn getenv(name: str) -> str {
     return rt_getenv(name)
 }
 
-/// fullpath returns the canonical absolute form of path.
+/// EnvVar is one process environment entry — a name/value pair from
+/// environ().
+struct EnvVar { name: str, value: str }
+
+/// environ returns a snapshot of the process environment as
+/// name/value pairs (read-only — there is no setenv surface).
+/// Entries carrying no '=' (a POSIX bare name) are skipped.
+fn environ() -> own []EnvVar {
+    return new(rt_environ())
+}
+
+/// Stat is a file's metadata snapshot: size in bytes, last-modified
+/// time as nanoseconds since the unix epoch (Windows timestamps carry
+/// whole-second precision), mode bits (POSIX full mode; Windows the
+/// CRT's subset), and a directory flag.
+struct Stat { size: int, mtime_ns: int, mode: int, is_dir: bool }
+
+/// stat returns path's metadata, following symlinks (like Go's
+/// os.Stat); [Stat, err] — a PathError-shaped message on failure.
+fn stat(path: str) -> [Stat, err] {
+    out := new(mkslice(int, 4))
+    r := rt_stat(path, out)
+    if r < 0 {
+        return Stat{size: 0, mtime_ns: 0, mode: 0, is_dir: false}, errors.new("stat " + path + ": " + rt_errstr(-r))
+    }
+    return Stat{size: out[0], mtime_ns: out[1], mode: out[2], is_dir: out[3] != 0}, nil
+}
+
+/// fullpath returns the canonical absolute form of path — realpath-
+/// backed, so path MUST EXIST: it returns "" for missing (or
+/// otherwise unresolvable) paths, with no error channel. Use abspath
+/// for a lexical resolve that works on paths not yet created.
 fn fullpath(path: str) -> str {
     return rt_fullpath(path)
+}
+
+/// abspath returns path's absolute form LEXICALLY — Go's
+/// filepath.Abs semantics — resolving relative paths against the
+/// working directory without requiring path to exist (that's the
+/// difference from fullpath). [str, err]: err when the working
+/// directory can't be resolved. Output is `/`-separated canonical
+/// form; on Windows a drive-relative path (`C:foo`) resolves against
+/// that drive's root — the runtime has no per-drive cwd.
+fn abspath(path: str) -> [str, err] {
+    if filepath.isabs(path) {
+        return filepath.clean(path), nil
+    }
+    v := filepath.volume_name(path)
+    if len(v) > 0 {
+        // drive-relative ("C:foo") — resolve against the drive root
+        return filepath.clean(v + "/" + substr(path, len(v), len(path))), nil
+    }
+    cwd := rt_fullpath(".")
+    if len(cwd) == 0 {
+        return "", errors.new("abspath: cannot resolve working directory")
+    }
+    return filepath.clean(cwd + "/" + path), nil
 }
 
 /// mkdir creates one directory level; err when it can't (EEXIST is an

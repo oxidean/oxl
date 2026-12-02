@@ -2881,6 +2881,53 @@ int64_t rt_islnk(OxlStr path) {
 #endif
 }
 
+/* stat: one metadata read for the os.Stat surface — out[0..3] carry
+ * {size, mtime_ns, mode, is_dir} through the extern's `mut []int`.
+ * stat(2) follows symlinks like Go's os.Stat; mtime is nanoseconds
+ * since the unix epoch — FILETIME's 100ns ticks lose two digits under
+ * the 1601->1970 epoch shift. Windows mode is synthesized (no DACL
+ * mapping): type bits + a read-only-derived 0444 vs 0666. */
+int64_t rt_stat(OxlStr path, RtSlice *out) {
+    if (path.n > 0 && memchr(path.p, 0, (size_t)path.n)) return -EINVAL;
+    if (!out || out->len < 4) return -EINVAL;
+    const char *cp = rt_cstr(path);
+    int64_t *o = (int64_t *)out->ptr;
+#ifdef _WIN32
+    /* stat(2) follows links, so a metadata read does too: open the
+     * target with access-0 (metadata only — BACKUP_SEMANTICS admits
+     * directories, rt_isfilex's pattern) and read its info. */
+    HANDLE h = CreateFileA(cp, 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return RT_GLE();
+    BY_HANDLE_FILE_INFORMATION i;
+    if (!GetFileInformationByHandle(h, &i)) {
+        DWORD e = GetLastError();
+        CloseHandle(h);
+        return -((int64_t)e | RT_GLE_TAG);
+    }
+    CloseHandle(h);
+    int64_t dir = (i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    ULARGE_INTEGER ft;
+    ft.LowPart = i.ftLastWriteTime.dwLowDateTime;
+    ft.HighPart = i.ftLastWriteTime.dwHighDateTime;
+    o[0] = ((int64_t)i.nFileSizeHigh << 32) | i.nFileSizeLow;
+    o[1] = ((int64_t)ft.QuadPart - 116444736000000000LL) * 100;
+    o[2] = (dir ? 0040000 : 0100000)
+         | ((i.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666);
+    o[3] = dir;
+#else
+    struct stat st;
+    if (stat(cp, &st) != 0) return -(int64_t)errno;
+    o[0] = (int64_t)st.st_size;
+    o[1] = (int64_t)st.st_mtim.tv_sec * 1000000000
+         + (int64_t)st.st_mtim.tv_nsec;
+    o[2] = (int64_t)st.st_mode;
+    o[3] = S_ISDIR(st.st_mode) ? 1 : 0;
+#endif
+    return 0;
+}
+
 /* --- fd-level I/O: the io.Reader/Writer substrate ---
  * Thin veneers over OS fds; oxl sees int handles. -1 on open failure,
  * read/write return byte counts or -1. RtSlice is the natural buffer —
@@ -3372,6 +3419,89 @@ int64_t rt_signal_take(OxlStr name) {
     return 0;
 #endif
 }
+
+/* raise: deliver `name` to this process — armed signals land as a
+ * flag take() observes, so a TUI can self-deliver (drive a SIGTSTP
+ * suspend cycle) and tests can prove delivery without the process
+ * actually stopping; unarmed signals take their default disposition.
+ * Windows has no self-delivery path into the console-ctrl handler —
+ * a CRT raise() would not reach it, so the whole verb is ENOTSUP. */
+int64_t rt_signal_raise(OxlStr name) {
+    int signo;
+    int64_t r = oxl_sig_lookup(name, &signo);
+    if (r != 0) return r;
+#ifdef _WIN32
+    (void)signo;
+    return -(int64_t)ENOTSUP;
+#else
+    return raise(signo) != 0 ? -(int64_t)errno : 0;
+#endif
+}
+
+/* --- job-control suspend/resume ---
+ * The ctrl+z cycle for a fullscreen TUI: suspend hands the tty back
+ * to the launching shell's process group and stops this process with
+ * SIGTSTP (the shell reports the job stopped; `fg` re-foregrounds our
+ * group and delivers SIGCONT). resume re-claims the tty for our own
+ * group — a job-control shell did it in `fg` already; a bare
+ * kill -CONT continuation (no shell assist) needs the assert. Neither
+ * concept exists on Windows: -ENOTSUP there. fd needn't be a tty —
+ * a pipe-fed process can still stop and continue. */
+#ifndef _WIN32
+static int64_t tcsetpgrp_guarded(int fd, pid_t pg) {
+    /* SIGTTOU's default stops a background caller mid-swap — block it
+     * for the call or resume() under kill -CONT (no `fg`) can never
+     * land its tcsetpgrp */
+    sigset_t mask, prev;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGTTOU);
+    sigprocmask(SIG_BLOCK, &mask, &prev);
+    int r = tcsetpgrp(fd, pg);
+    int e = errno;
+    sigprocmask(SIG_SETMASK, &prev, NULL);
+    return r != 0 ? -(int64_t)e : 0;
+}
+#endif
+
+int64_t rt_term_suspend(int64_t fd) {
+#ifdef _WIN32
+    (void)fd;
+    return -(int64_t)ENOTSUP;
+#else
+    if (isatty((int)fd)) {
+        /* the hand-back target is the launching shell's group — the
+         * parent's group covers `sh -c` wrappers; a same-group parent
+         * (non-job-control launch) skips the hand-off entirely */
+        pid_t shell = getpgid(getppid());
+        if (shell > 0 && shell != getpgrp()) {
+            int64_t r = tcsetpgrp_guarded((int)fd, shell);
+            if (r != 0) return r;
+        }
+    }
+    /* SIG_DFL so the stop actually lands even when the caller armed
+     * SIGTSTP for observation — the flag handler would swallow the
+     * raise. A caller that armed must re-arm after resume. */
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = SIG_DFL;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGTSTP, &sa, NULL);
+    oxl_sig_flags[SIGTSTP] = 0;
+    kill(getpid(), SIGTSTP);
+    return 0;
+#endif
+}
+
+int64_t rt_term_resume(int64_t fd) {
+#ifdef _WIN32
+    (void)fd;
+    return -(int64_t)ENOTSUP;
+#else
+    if (!isatty((int)fd)) return 0;
+    return tcsetpgrp_guarded((int)fd, getpgrp());
+#endif
+}
+
 int64_t rt_remove(OxlStr path) {
     if (path.n > 0 && memchr(path.p, 0, (size_t)path.n)) return -EINVAL;
     const char *cp = rt_cstr(path);
@@ -4581,6 +4711,35 @@ static void env_merge_free(char **ev, int64_t nov) {
 #endif
     for (size_t i = first; i < n; i++) free(ev[i]);
     free(ev);
+}
+
+/* process environment as name/value pairs — rt_lsdir's contract on a
+ * bigger axis: each element is an OxlStr[2] (name, value), heap-
+ * retained, a read-only snapshot. env_base() already does the
+ * platform dance (_wenviron / GetEnvironmentStringsW on Windows —
+ * UTF-8, never ANSI — environ on POSIX); an entry with no '=' is a
+ * bare name with no value to pair and is skipped. The strings are
+ * borrowed into the slice: on Windows they are the w2u allocations
+ * (only the array frees), on POSIX they point into environ — both
+ * live for the process's lifetime either way. */
+RtSlice rt_environ(void) {
+    char **base = env_base();
+    if (!base) return (RtSlice){ NULL, 0, 0, 1 };
+    size_t nb = 0;
+    while (base[nb]) nb++;
+    OxlStr *elems = xmalloc((nb > 0 ? nb : 1) * 2 * sizeof *elems);
+    size_t n = 0;
+    for (size_t i = 0; i < nb; i++) {
+        const char *eq = strchr(base[i], '=');
+        if (!eq) continue;
+        elems[2 * n]     = (OxlStr){ base[i], (int64_t)(eq - base[i]) };
+        elems[2 * n + 1] = (OxlStr){ eq + 1, (int64_t)strlen(eq + 1) };
+        n++;
+    }
+#ifdef _WIN32
+    free(base);   /* the w2u'd strings stay borrowed into elems */
+#endif
+    return (RtSlice){ elems, (int64_t)n, (int64_t)n, 1 };
 }
 
 /* release an argv_c result — every string is an os_cstr copy */

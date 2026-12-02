@@ -4401,4 +4401,79 @@ echo "install-editor.sh ok"
 ;;
 esac
 
+echo "== os surfaces (s7) =="
+# environ/stat/abspath/clipboard/raise surface contract — the two env
+# markers prove environ() delivers name/value pairs intact ('a=b'
+# carries an '=' inside the value)
+out=$(OXL_SURF_ENVTEST="marker-7x" OXL_SURF_ENVEQ='a=b' "$OXL" test tests/os_surfaces_test.oxl)
+printf '%s
+' "$out" >&2
+for t in test_environ test_stat test_abspath test_clipboard test_signal_raise test_suspend_gate; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL os surfaces: $out"; exit 1; }
+done
+# POSIX-only: a real SIGTSTP stop + SIGCONT resume through
+# term.suspend/resume. The probe needs a non-orphaned process group or
+# the kernel discards the stop — a script(1) pty with a job-control
+# bash (-m) manufactures exactly that, so this works even under
+# non-interactive CI shells (same trick as the term pty probe above).
+case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*) ;;
+*)
+    if command -v script >/dev/null 2>&1; then
+        "$OXL" build tests/sigtstp_probe.oxl -o "$scratch/tstp$EXE" \
+            || { echo "FAIL tstp build"; exit 1; }
+        cat > "$scratch/tstp-inner.sh" <<'EOF'
+# runs under `bash -m` inside the script pty: the probe is its own
+# foreground group — SIGTSTP stops it for real; we CONT and wait
+probe="$1"; out="$2"
+"$probe" > "$out" 2>&1 &
+p=$!
+st=""
+tries=0
+while [ "$tries" -lt 200 ]; do
+    st=$(ps -o stat= -p "$p" 2>/dev/null | cut -c1)
+    if [ "$st" = "T" ]; then break; fi
+    kill -0 "$p" 2>/dev/null || break
+    sleep 0.05
+    tries=$((tries + 1))
+done
+if [ "$st" != "T" ]; then
+    echo "probe never stopped (stat=$st)"
+    kill -KILL "$p" 2>/dev/null
+    exit 3
+fi
+kill -CONT "$p"
+rc=0
+for k in 1 2 3 4 5 6 7 8; do
+    wait "$p" 2>/dev/null; rc=$?
+    if [ "$rc" -le 128 ]; then break; fi
+    kill -CONT "$p" 2>/dev/null
+done
+exit "$rc"
+EOF
+        src=0
+        case "$(uname -s)" in
+        Darwin)
+            # BSD script takes the command as trailing argv
+            script -q /dev/null bash -m "$scratch/tstp-inner.sh" "$scratch/tstp$EXE" "$scratch/tstp.out" </dev/null > "$scratch/tstp-script.out" 2>&1 || src=$? ;;
+        *)
+            script -qefc "bash -m \"$scratch/tstp-inner.sh\" \"$scratch/tstp$EXE\" \"$scratch/tstp.out\"" /dev/null </dev/null > "$scratch/tstp-script.out" 2>&1 || src=$? ;;
+        esac
+        cat "$scratch/tstp-script.out" >&2
+        cat "$scratch/tstp.out" >&2
+        if [ -s "$scratch/tstp.out" ]; then
+            grep -q "suspend/resume ok" "$scratch/tstp.out" \
+                || { echo "FAIL tstp: $(cat "$scratch/tstp-script.out") $(cat "$scratch/tstp.out")"; exit 1; }
+        elif [ "$src" -ne 0 ]; then
+            echo "  tstp: skipped — script(1) could not open a pty"
+        else
+            echo "FAIL tstp: probe produced no output"
+            exit 1
+        fi
+    else
+        echo "  tstp: skipped — no script(1) pty for job control"
+    fi
+    ;;
+esac
+
 echo "ALL TESTS PASSED"

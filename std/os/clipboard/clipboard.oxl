@@ -1,0 +1,131 @@
+package clipboard
+
+// std/os/clipboard — system clipboard access, spawn-based over the
+// platform's own tools via std/os/exec. The payload never enters a
+// command line: set() ships it to the tool in the OXL_CLIP env var
+// (a `sh -c` printf pipe on POSIX, Set-Clipboard reading the env on
+// Windows), so quoting and injection are structurally absent.
+//
+// Tool order: pbcopy/pbpaste (macOS), wl-copy/wl-paste (Wayland),
+// xclip, xsel (X11), powershell Set-Clipboard/Get-Clipboard (Windows).
+// A missing tool or a nonzero exit falls through to the next; when
+// every candidate fails the err names the last failure so callers can
+// degrade ("clipboard unsupported") instead of crashing.
+import "std/errors"
+
+import "std/os/exec"
+
+import "std/strings"
+
+extern fn rt_is_windows() -> int
+
+// one set attempt: `sh -c 'printf %s "$OXL_CLIP" | <tail>'` with the
+// text in the env — a spawn failure or nonzero status means "try the
+// next tool", so the caller's fallback chain sees only a bool. `tail`
+// is a fixed string from our own table, never user data.
+fn try_set(tail: str, text: str) -> bool {
+    env := push(mkslice(str, 0), "OXL_CLIP=" + text)
+    // stderr is dropped: a missing tool's "command not found" or an
+    // X-less xclip's connect failure is fallback noise, not diagnostics
+    args := push(push(mkslice(str, 0), "-c"), "printf %s \"$OXL_CLIP\" | " + tail + " 2>/dev/null")
+    c := exec.cmd_env("sh", args, env)
+    [st, e] = c.run()
+    return e == nil && st == 0
+}
+
+// strip exactly one trailing newline (CRLF or LF) — paste tools emit
+// exactly one; real clipboard whitespace elsewhere must survive.
+fn chomp(s: str) -> str {
+    n := len(s)
+    if n > 0 && byteat(s, n - 1) == 10 {
+        n = n - 1
+        if n > 0 && byteat(s, n - 1) == 13 {
+            n = n - 1
+        }
+    }
+    return substr(s, 0, n)
+}
+
+// one get attempt: run the tool capturing stdout; a non-nil err —
+// spawn failure or nonzero status — falls through to the next
+// candidate.
+fn try_get(argv: []str) -> [str, err] {
+    c := exec.cmd(argv[0], argv[1:])
+    [o, e] = c.output()
+    if e != nil {
+        return "", e
+    }
+    if o.status != 0 {
+        return "", errors.new("exit status " + itoa(o.status))
+    }
+    return o.stdout as str, nil
+}
+
+/// set copies text onto the system clipboard; err when no clipboard
+/// tool works — the message names the last candidate tried.
+fn set(text: str) -> err {
+    env := push(mkslice(str, 0), "OXL_CLIP=" + text)
+    if rt_is_windows() != 0 {
+        args := mkslice(str, 0)
+        args = push(args, "-NoProfile")
+        args = push(args, "-Command")
+        args = push(args, "Set-Clipboard -Value $env:OXL_CLIP")
+        c := exec.cmd_env("powershell", args, env)
+        [st, e] = c.run()
+        if e == nil && st == 0 {
+            return nil
+        }
+        return errors.new("clipboard set: powershell Set-Clipboard failed")
+    }
+    tails := mkslice(str, 0)
+    tails = push(tails, "pbcopy")
+    tails = push(tails, "wl-copy")
+    tails = push(tails, "xclip -selection clipboard")
+    tails = push(tails, "xsel --clipboard --input")
+    i := 0
+    for i < len(tails) {
+        if try_set(tails[i], text) {
+            return nil
+        }
+        i = i + 1
+    }
+    return errors.new("clipboard set: no clipboard tool available (tried pbcopy, wl-copy, xclip, xsel)")
+}
+
+/// get returns the system clipboard's text; err when no clipboard
+/// tool works — the message names the last candidate tried. One
+/// trailing newline is trimmed — paste tools conventionally emit one.
+fn get() -> [str, err] {
+    if rt_is_windows() != 0 {
+        args := mkslice(str, 0)
+        args = push(args, "-NoProfile")
+        args = push(args, "-Command")
+        args = push(args, "Get-Clipboard")
+        c := exec.cmd("powershell", args)
+        [o, e] = c.output()
+        if e != nil || o.status != 0 {
+            return "", errors.new("clipboard get: powershell Get-Clipboard failed")
+        }
+        return chomp(o.stdout as str), nil
+    }
+    cmds := mkslice(str, 0)
+    cmds = push(cmds, "pbpaste")
+    cmds = push(cmds, "wl-paste")
+    cmds = push(cmds, "xclip -selection clipboard -o")
+    cmds = push(cmds, "xsel --clipboard --output")
+    i := 0
+    for i < len(cmds) {
+        parts := strings.split(cmds[i], " ")
+        argv := mkslice(str, 0)
+        for parts != nil {
+            argv = push(argv, parts.v)
+            parts = parts.next
+        }
+        [out, ge] = try_get(argv)
+        if ge == nil {
+            return chomp(out), nil
+        }
+        i = i + 1
+    }
+    return "", errors.new("clipboard get: no clipboard tool available (tried pbpaste, wl-paste, xclip, xsel)")
+}

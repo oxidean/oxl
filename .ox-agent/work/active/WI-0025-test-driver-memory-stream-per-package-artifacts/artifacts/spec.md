@@ -43,8 +43,10 @@ each leaf ships `test_*` fns. VmRSS sampled from `/proc/<pid>/status`:
 | `oxl test ./pk1 … ./pk11` | 413.0 MB | 84.7 MB |
 | codegen emit `cmd/oxl` (~40k-line closure) | 8.52 GB | 1.82 GB |
 
-Fan-out peak is now bounded by the largest single package (~79 MB
-before → ~46 MB after), not the sum of all eleven.
+Fan-out peak dropped from the sum of all eleven packages to ~the
+largest single package's footprint (~79 MB before → ~46 MB after,
+measured 84.7 MB fan-out) — scope-lived allocations no longer
+accumulate; own-heap residue still sums (see Correctness invariants).
 
 ## Fix
 
@@ -54,7 +56,10 @@ before → ~46 MB after), not the sum of all eleven.
   for per-conn trap containment). The join bulk-frees the cycle's
   scope-lived allocations before the next package starts. `res`'s `own`
   header survives the join; nothing reads its scope-lived payloads past
-  it. A contained trap marks the run failed like any package failure.
+  it. A nonzero join (a trap recorded on the scope) fails the run
+  with a package-named diagnostic; synchronous traps longjmp past
+  the join to the task boundary as before — the scope is for memory
+  bounding, not trap containment.
 - `bootstrap/codegen/codegen.oxl` + `js.oxl`: new `band_push` helper;
   the final module text is one `parts` slice + one `wjoin` (pairwise
   fold — same concatenation order ⇒ byte-identical output). The
@@ -74,9 +79,14 @@ before → ~46 MB after), not the sum of all eleven.
   restores `tls_scope` to the parent and frees the arena + tracked
   heap. `exec` calls are synchronous (posix_spawn/wait) — no
   scope-pending tasks; the join can't hang.
-- `own` allocations (`new(...)` headers: Ck/CkRes/G/Map) are not
-  scope-tracked — a bounded ~KB-per-package leak remains; payloads
-  (slices/strings) are scope-lived and freed.
+- `own` allocations (`new(...)` — every boxed AST node, Ck/CkRes/G/Map
+  headers) are not scope-tracked and live until process exit, so they
+  still SUM across the fan-out; the per-package residue is one AST +
+  checker graph per package, not ~KB. Measured fan-out (11 packages)
+  puts that residue at tens of MB — small vs the scope-lived share
+  this fix removes, but it is the residual term if a workspace's own
+  heap ever dominates. Payloads (slices/strings) are scope-lived and
+  freed.
 
 ## Regression check
 

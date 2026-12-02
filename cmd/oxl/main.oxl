@@ -1378,11 +1378,14 @@ fn cmd_test() {
     for i < len(pl.ps) {
         src := pl.ps[i]
         // a heap scope per package: the join bulk-frees the cycle's
-        // scope-lived allocations (check tables, ASTs, unit text, the
+        // scope-lived allocations (check tables, unit text, the
         // emitted C) before the next package starts. res's own header
         // outlives the join, but nothing reads its scope-lived
-        // payloads past it — and a contained trap fails the run like
-        // any other package failure.
+        // payloads past it. own-heap allocations (AST nodes, boxed
+        // values) are NOT reclaimed — they still sum across the
+        // fan-out; this scope bounds only the scope-lived share.
+        // A nonzero join means a trap was recorded on the scope —
+        // synchronous traps longjmp past this call entirely.
         rsc := rt_scope_new()
         res := compile_mode(src, 1)
         if res.ok == 1 {
@@ -1393,6 +1396,7 @@ fn cmd_test() {
             fails = 1
         }
         if rt_scope_join_free(rsc) != 0 {
+            eprintln("oxl test: scope trap in " + src)
             fails = 1
         }
         i = i + 1

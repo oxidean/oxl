@@ -4742,11 +4742,21 @@ static void env_merge_free(char **ev, int64_t nov) {
  * platform dance (_wenviron / GetEnvironmentStringsW on Windows —
  * UTF-8, never ANSI — environ on POSIX); an entry with no '=' is a
  * bare name with no value to pair and is skipped. The strings are
- * borrowed into the slice: on Windows they are the w2u allocations
- * (only the array frees), on POSIX they point into environ — both
- * live for the process's lifetime either way. */
+ * borrowed into the slice: on Windows they are the w2u allocations,
+ * on POSIX they point into environ — both live for the process's
+ * lifetime either way. */
 RtSlice rt_environ(void) {
+#ifdef _WIN32
+    /* env_base()'s w2u strings are xmalloc'd while the slice only
+     * borrows them — snapshot once and retain the whole block for the
+     * process (the runtime's standing policy for interned data)
+     * rather than leaking an environment copy per call */
+    static char **environ_snap;
+    if (!environ_snap) environ_snap = env_base();
+    char **base = environ_snap;
+#else
     char **base = env_base();
+#endif
     if (!base) return (RtSlice){ NULL, 0, 0, 1 };
     size_t nb = 0;
     while (base[nb]) nb++;
@@ -4769,9 +4779,8 @@ RtSlice rt_environ(void) {
         elems[2 * n + 1] = (OxlStr){ eq + 1, (int64_t)strlen(eq + 1) };
         n++;
     }
-#ifdef _WIN32
-    free(base);   /* the w2u'd strings stay borrowed into elems */
-#endif
+    /* no free(base): POSIX borrows environ outright; Windows keeps the
+     * cached snapshot — only the elems array is the caller's to free */
     return (RtSlice){ elems, (int64_t)n, (int64_t)n, 1 };
 }
 

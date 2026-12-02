@@ -4405,7 +4405,10 @@ echo "== os surfaces (s7) =="
 # environ/stat/abspath/clipboard/raise surface contract — the two env
 # markers prove environ() delivers name/value pairs intact ('a=b'
 # carries an '=' inside the value)
-out=$(OXL_SURF_ENVTEST="marker-7x" OXL_SURF_ENVEQ='a=b' "$OXL" test tests/os_surfaces_test.oxl)
+out=$(OXL_SURF_ENVTEST="marker-7x" OXL_SURF_ENVEQ='a=b' "$OXL" test tests/os_surfaces_test.oxl) || {
+    printf '%s\n' "$out" >&2
+    exit 1
+}
 printf '%s
 ' "$out" >&2
 for t in test_environ test_stat test_abspath test_clipboard test_signal_raise test_suspend_gate; do

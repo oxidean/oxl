@@ -2920,8 +2920,13 @@ int64_t rt_stat(OxlStr path, RtSlice *out) {
     struct stat st;
     if (stat(cp, &st) != 0) return -(int64_t)errno;
     o[0] = (int64_t)st.st_size;
+#if defined(__APPLE__)
+    o[1] = (int64_t)st.st_mtimespec.tv_sec * 1000000000
+         + (int64_t)st.st_mtimespec.tv_nsec;
+#else
     o[1] = (int64_t)st.st_mtim.tv_sec * 1000000000
          + (int64_t)st.st_mtim.tv_nsec;
+#endif
     o[2] = (int64_t)st.st_mode;
     o[3] = S_ISDIR(st.st_mode) ? 1 : 0;
 #endif
@@ -4732,6 +4737,16 @@ RtSlice rt_environ(void) {
     for (size_t i = 0; i < nb; i++) {
         const char *eq = strchr(base[i], '=');
         if (!eq) continue;
+#ifdef _WIN32
+        /* hidden per-drive entries ("=C:=path") carry '=' inside the
+         * name — split at the SECOND '=' so the pair stays
+         * name/value shaped instead of yielding an empty name */
+        if (eq == base[i]) {
+            const char *eq2 = strchr(eq + 1, '=');
+            if (!eq2) continue;
+            eq = eq2;
+        }
+#endif
         elems[2 * n]     = (OxlStr){ base[i], (int64_t)(eq - base[i]) };
         elems[2 * n + 1] = (OxlStr){ eq + 1, (int64_t)strlen(eq + 1) };
         n++;

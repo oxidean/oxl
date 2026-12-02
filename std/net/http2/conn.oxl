@@ -468,6 +468,10 @@ fn (c mut Conn) send_data(id: int, payload: []byte, end_stream: bool) -> err {
 // "pending event limit exceeded" rather than growing unboundedly).
 // An RST_STREAM on this stream, or a GOAWAY that excludes it, fails
 // the write; a GOAWAY that still covers it lets the write finish.
+fn (c mut Conn) pump_unwait() {
+    c.pump_wait = 0
+}
+
 fn (c mut Conn) pump_data(id: int, payload: []byte, end_stream: bool) -> err {
     pos := 0
     for pos < len(payload) {
@@ -487,6 +491,10 @@ fn (c mut Conn) pump_data(id: int, payload: []byte, end_stream: bool) -> err {
             // the window credit IS the wake-up the pump is waiting
             // for; normal consumers never see the synthetic event.
             c.pump_wait = 1
+            // defer so a cancel-unwind through read_event can't leave
+            // the flag set — stale kind-8 synthesis would corrupt
+            // every later consumer read on this conn
+            defer c.pump_unwait()
             [event, re] = c.read_event()
             c.pump_wait = 0
             if re != nil {
@@ -534,6 +542,12 @@ fn (c mut Conn) send_body(id: int, payload: []byte) -> err {
 /// or send_body once finished.
 fn (c mut Conn) send_stream_data(id: int, payload: []byte) -> err {
     if len(payload) == 0 {
+        // still validate — an empty chunk on a dead stream is a bug,
+        // not a no-op (send_data/pump_data agree)
+        i := stream_index(c, id)
+        if i < 0 || c.streams[i].local_closed != 0 {
+            return errors.new("http2: stream closed")
+        }
         return nil
     }
     return c.pump_data(id, payload, false)
@@ -723,6 +737,14 @@ fn (c mut Conn) read_event() -> [Event, err] {
                 }
             }
             if c.pump_wait != 0 {
+                // the flood bound must still apply while pumping —
+                // WINDOW_UPDATEs that don't unblock the bottleneck
+                // window would otherwise loop forever, one frame per
+                // read_event with a fresh skips counter
+                c.ctrl_skips = c.ctrl_skips + 1
+                if c.ctrl_skips > 65536 {
+                    return bad_event(errors.new("http2: control frame flood"))
+                }
                 return Event{last_stream_id: 0, flow_bytes: increment, stream_id: h.stream_id, kind: 8, flags: h.flags, trailers: false, headers: mkslice(Header, 0), payload: mkslice(byte, 0)}, nil
             }
         } else if h.kind == 7 {
@@ -785,10 +807,18 @@ fn (c mut Conn) read_event() -> [Event, err] {
             }
             block := hpack_append(mkslice(byte, 0), fragment)
             end_headers := (h.flags & 4) != 0
+            // frame-count bound alongside the byte cap: empty
+            // CONTINUATIONs add nothing to block, so a peer dripping
+            // zero-length fragments would otherwise loop forever
+            cont_frames := 0
             for !end_headers {
                 [cont, ce] = read_frame_deadline(c.rw, c.local_max_frame_size, c.timeout_fd, c.deadline_ms)
                 if ce != nil || cont.header.kind != 9 || cont.header.stream_id != h.stream_id {
                     return bad_event(errors.new("http2: invalid CONTINUATION sequence"))
+                }
+                cont_frames = cont_frames + 1
+                if cont_frames > 1024 {
+                    return bad_event(errors.new("http2: CONTINUATION frame flood"))
                 }
                 block = hpack_append(block, cont.payload)
                 if len(block) > c.local_max_header_list {

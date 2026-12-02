@@ -4090,9 +4090,15 @@ int64_t rt_sock_close(int64_t fd) {
  * the subsequent read surfaces it), 0 on timeout, -errno on failure */
 int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
 #ifdef _WIN32
+    /* select()'s FD_SET is UB for handles >= FD_SETSIZE — refuse
+     * honestly instead of corrupting the fd_set */
+    if ((SOCKET)fd >= FD_SETSIZE) return -(int64_t)WSAEINVAL;
     fd_set r;
     FD_ZERO(&r);
     FD_SET((SOCKET)fd, &r);
+    /* negative would wrap to a huge DWORD — clamp to "no wait" */
+    if (tmo_ms < 0) tmo_ms = 0;
+    if (tmo_ms > 2147483647) tmo_ms = 2147483647;
     struct timeval tv;
     tv.tv_sec = (long)(tmo_ms / 1000);
     tv.tv_usec = (long)((tmo_ms % 1000) * 1000);
@@ -4103,7 +4109,10 @@ int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
     p.fd = (int)fd;
     p.events = POLLIN;
     p.revents = 0;
-    if (poll(&p, 1, (int)tmo_ms) < 0) return -(int64_t)errno;
+    /* poll(2) takes an int ms — an i64 beyond INT_MAX would wrap
+     * negative and wait forever; clamp instead */
+    int tmo = tmo_ms > 2147483647 ? 2147483647 : (int)tmo_ms;
+    if (poll(&p, 1, tmo) < 0) return -(int64_t)errno;
     if (p.revents & POLLNVAL) return -(int64_t)EBADF;
     return p.revents ? 1 : 0;
 #endif

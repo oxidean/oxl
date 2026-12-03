@@ -1523,6 +1523,7 @@ OxlStr o_f_pick_cc(void);
 OxlStr o_f_file_ext(OxlStr name);
 OxlStr o_f_exe_out_name(OxlStr out);
 int64_t o_f_is_macos(void);
+OxlStr o_f_cc_opt_flag(void);
 int64_t o_f_emit_and_cc(OxlStr csrc, OxlStr out, OxlStr entry);
 OxlStr o_f_pick_clang(void);
 int64_t o_f_clang_major(OxlStr line);
@@ -43265,7 +43266,7 @@ int64_t o_f_flag_toks(OxlStr a) {
     rt_defer_drain_to(_dmark);
     return 2LL;
     }
-    if (((((rt_streq(a, rt_str_lit("--html"))) || (rt_streq(a, rt_str_lit("--emit-llvm")))) || ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_startswith }; ((int (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, a, rt_str_lit("--target=")); })) || ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_startswith }; ((int (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, a, rt_str_lit("--triple=")); }))) {
+    if ((((((rt_streq(a, rt_str_lit("--html"))) || (rt_streq(a, rt_str_lit("--emit-llvm")))) || (rt_streq(a, rt_str_lit("--test")))) || ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_startswith }; ((int (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, a, rt_str_lit("--target=")); })) || ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_startswith }; ((int (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, a, rt_str_lit("--triple=")); }))) {
     rt_defer_drain_to(_dmark);
     return 1LL;
     }
@@ -43747,6 +43748,27 @@ int64_t o_f_is_macos(void) {
     rt_defer_drain_to(_dmark);
 }
 
+OxlStr o_f_cc_opt_flag(void) {
+    RtDefer *_dmark = rt_defer_mark();
+    OxlStr o = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_getenv }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_lit("OXL_CC_OPT")); });
+    if ((rt_len(o) == 0LL)) {
+    rt_defer_drain_to(_dmark);
+    return rt_str_lit("-O2");
+    }
+    if ((((((((((rt_streq(o, rt_str_lit("-O"))) || (rt_streq(o, rt_str_lit("-O0")))) || (rt_streq(o, rt_str_lit("-O1")))) || (rt_streq(o, rt_str_lit("-O2")))) || (rt_streq(o, rt_str_lit("-O3")))) || (rt_streq(o, rt_str_lit("-Os")))) || (rt_streq(o, rt_str_lit("-Oz")))) || (rt_streq(o, rt_str_lit("-Og")))) || (rt_streq(o, rt_str_lit("-Ofast"))))) {
+    rt_defer_drain_to(_dmark);
+    return o;
+    }
+    if (((((((((rt_streq(o, rt_str_lit("0"))) || (rt_streq(o, rt_str_lit("1")))) || (rt_streq(o, rt_str_lit("2")))) || (rt_streq(o, rt_str_lit("3")))) || (rt_streq(o, rt_str_lit("s")))) || (rt_streq(o, rt_str_lit("z")))) || (rt_streq(o, rt_str_lit("g")))) || (rt_streq(o, rt_str_lit("fast"))))) {
+    rt_defer_drain_to(_dmark);
+    return rt_strcat(rt_str_lit("-O"), o);
+    }
+    o_f_eprintln(rt_strcat(rt_strcat(rt_str_lit("warning: unknown OXL_CC_OPT `"), o), rt_str_lit("` — using -O2")));
+    rt_defer_drain_to(_dmark);
+    return rt_str_lit("-O2");
+    rt_defer_drain_to(_dmark);
+}
+
 int64_t o_f_emit_and_cc(OxlStr csrc, OxlStr out, OxlStr entry) {
     RtDefer *_dmark = rt_defer_mark();
     OxlStr dir = o_f_mk_scratch_dir(rt_str_lit("oxl-build"));
@@ -43806,7 +43828,7 @@ int64_t o_f_emit_and_cc(OxlStr csrc, OxlStr out, OxlStr entry) {
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     RtSlice args = rt_mkslice(0LL, sizeof(OxlStr));
-    args = ({ OxlStr _pv = rt_str_lit("-O2"); rt_slice_push(args, sizeof(OxlStr), &_pv); });
+    args = ({ OxlStr _pv = o_f_cc_opt_flag(); rt_slice_push(args, sizeof(OxlStr), &_pv); });
     if ((rt_is_windows() == 0LL)) {
     args = ({ OxlStr _pv = rt_str_lit("-pthread"); rt_slice_push(args, sizeof(OxlStr), &_pv); });
     }
@@ -44113,7 +44135,7 @@ int64_t o_f_emit_and_llvm(OxlStr llsrc, OxlStr out, OxlStr entry) {
     pos = ((int64_t)((uint64_t)(e) + (uint64_t)(1LL)));
     }
     RtSlice args = rt_mkslice(0LL, sizeof(OxlStr));
-    args = ({ OxlStr _pv = rt_str_lit("-O2"); rt_slice_push(args, sizeof(OxlStr), &_pv); });
+    args = ({ OxlStr _pv = o_f_cc_opt_flag(); rt_slice_push(args, sizeof(OxlStr), &_pv); });
     args = ({ OxlStr _pv = rt_str_lit("-Wno-override-module"); rt_slice_push(args, sizeof(OxlStr), &_pv); });
     OxlStr triple = o_g_llvm_trip;
     int twin = 0;
@@ -44363,8 +44385,9 @@ void o_f_cmd_build(void) {
     rt_exit(2LL);
     }
     struct o_s_PkgSrc src = o_f_one_pkg(rt_str_lit("build"), pa);
+    int64_t testm = o_f_has_flag(rt_str_lit("--test"));
     if ((o_f_target_is_js() == 1LL)) {
-    struct o_s_CRes* res = o_f_compile(src);
+    struct o_s_CRes* res = o_f_compile_mode(src, testm);
     if ((res->f_ok == 0LL)) {
     rt_exit(1LL);
     }
@@ -44375,7 +44398,7 @@ void o_f_cmd_build(void) {
     return;
     }
     OxlStr out = o_f_exe_out_name(o_f_out_arg());
-    struct o_s_CRes* res = o_f_compile(src);
+    struct o_s_CRes* res = o_f_compile_mode(src, testm);
     if ((res->f_ok == 0LL)) {
     rt_exit(1LL);
     }
@@ -44593,7 +44616,7 @@ void o_f_cmd_list(void) {
 void o_f_main(void) {
     RtDefer *_dmark = rt_defer_mark();
     if ((rt_argc() < 2LL)) {
-    o_f_eprintln(rt_str_lit("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp"));
+    o_f_eprintln(rt_str_lit("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp"));
     rt_exit(2LL);
     }
     OxlStr c = rt_argv(1LL);
@@ -44615,6 +44638,10 @@ void o_f_main(void) {
     }
     if (((o_f_has_flag(rt_str_lit("--emit-llvm")) == 1LL) && (!rt_streq(c, rt_str_lit("build"))))) {
     o_f_eprintln(rt_str_lit("--emit-llvm only applies to `build`"));
+    rt_exit(2LL);
+    }
+    if ((((o_f_has_flag(rt_str_lit("--test")) == 1LL) && (!rt_streq(c, rt_str_lit("build")))) && (!rt_streq(c, rt_str_lit("test"))))) {
+    o_f_eprintln(rt_str_lit("--test only applies to `build` and `test`"));
     rt_exit(2LL);
     }
     if ((rt_streq(c, rt_str_lit("build")))) {

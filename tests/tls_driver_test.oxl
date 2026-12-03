@@ -1,0 +1,388 @@
+package main
+
+// X7: std/net/tls transport-independent handshake driver — the QUIC
+// seam (ADR-0016, WI-0024). Replays the same tests/tls/flight.hex
+// openssl fixture the TCP replay test uses, but through the byte-
+// stream driver: the handshake state machine runs on a spawned task
+// over typed channels, the test feeds CRYPTO bytes tagged by
+// encryption level (fragmented, mid-message splits included), and
+// flights/traffic secrets/alerts come back as events. No record
+// framing crosses the seam — the test performs the record side
+// itself (aead_open/nonce_of/strip_inner) to emulate a QUIC packet
+// protection layer, and the Finished MACs prove the transcript ran
+// byte-identical to the TCP path.
+import "std/crypto/x509"
+
+import "std/encoding/hex"
+
+import "std/errors"
+
+import "std/net/tls"
+
+import "std/os"
+
+import "std/testing"
+
+fn hx(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "hx")
+    return b[0:len(b)]
+}
+
+// isz packs small chunk sizes for feed_frag (no slice literals here)
+fn isz(a: int, b: int, c: int, d: int) -> []int {
+    s := mkslice(int, 0)
+    s = push(s, a)
+    s = push(s, b)
+    if c >= 0 {
+        s = push(s, c)
+    }
+    if d >= 0 {
+        s = push(s, d)
+    }
+    return s
+}
+
+// rec_split splits a TLS record stream into full records (5-byte
+// header + payload each).
+fn rec_split(b: []byte) -> [][]byte {
+    out := mkslice([]byte, 0)
+    p := 0
+    for p + 5 <= len(b) {
+        n := b[p + 3] * 256 + b[p + 4]
+        out = push(out, b[p:p + 5 + n])
+        p = p + 5 + n
+    }
+    return out
+}
+
+// feed_frag feeds b chopped into `sizes`-cycled fragments — the
+// driver's per-level reassembly must be fragmentation-agnostic.
+fn feed_frag(d: mut tls.HDrive, lev: int, b: []byte, sizes: []int) {
+    p := 0
+    k := 0
+    for p < len(b) {
+        n := sizes[k % len(sizes)]
+        if n > len(b) - p {
+            n = len(b) - p
+        }
+        e := d.feed(lev, b[p:p + n])
+        testing.expect(e == nil, "feed: " + errors.msg(e))
+        p = p + n
+        k = k + 1
+    }
+}
+
+// wait_kind drains driver events until one of `kind` arrives (or
+// the budget expires). Unexpected EV_ERR events are reported so a
+// mid-test handshake failure points at the cause.
+fn wait_kind(d: mut tls.HDrive, kind: int, ms: int) -> own tls.DEvent {
+    dl := now_ms() + ms
+    for now_ms() < dl {
+        ev := d.next_wait(50)
+        if ev != nil {
+            if ev.kind == tls.EV_ERR {
+                println("driver error: " + ev.msg + " alert=" + itoa(ev.alert))
+            }
+            if ev.kind == kind {
+                return ev
+            }
+        }
+    }
+    return nil
+}
+
+// open_rec decrypts one TLSCiphertext under the epoch's key+iv —
+// what QUIC packet protection does with an announced secret.
+fn open_rec(aead: int, key: []byte, iv: []byte, seq: int, rec: []byte) -> [tls.Inner, err] {
+    z := tls.Inner{ty: -1, pl: nil}
+    if len(rec) < 5 || rec[0] != 23 {
+        return z, errors.new("not an appdata record")
+    }
+    [pt, e] = tls.aead_open(aead, key, tls.nonce_of(iv, seq), rec[0:5], rec[5:len(rec)])
+    if e != nil {
+        return z, e
+    }
+    return tls.strip_inner(pt[0:len(pt)]), nil
+}
+
+fn test_driver_replay() {
+    flight := hx(os.readfile_("tests/tls/flight.hex"))
+    testing.expect(len(flight) > 1000, "flight fixture nonempty")
+    recs := rec_split(flight)
+    testing.expect(len(recs) > 3, "record stream splits")
+
+    roots := x509.Roots{cas: nil}
+    [n, le] = roots.load_pem(os.readfile_("tests/tls/ca.pem"))
+    testing.expect(le == nil && n == 1, "ca load")
+
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.roots = roots
+    cfg.server_name = "127.0.0.1"
+    [d, e] = tls.hs13_new(cfg)
+    testing.expect(e == nil, "hs13_new")
+    testing.expect(d.running(), "driver running")
+
+    // the driver's first act: ClientHello as an Initial-level flight
+    ev := d.next_wait(4000)
+    testing.expect(ev != nil, "clienthello flight event")
+    testing.expect_eq(ev.kind, tls.EV_FLIGHT, "first event is a flight")
+    testing.expect_eq(ev.lev, tls.EL_INITIAL, "clienthello at initial")
+    testing.expect_eq(ev.data[0], 1, "clienthello msg type")
+
+    // ServerHello is the fixture's first record — feed its handshake
+    // payload at Initial, chopped into irregular fragments
+    testing.expect_eq(recs[0][0], 22, "fixture first record is hs")
+    feed_frag(d, tls.EL_INITIAL, recs[0][5:len(recs[0])], isz(3, 17, 1, -1))
+
+    // handshake traffic secrets arrive as keyset events — inbound
+    // (server_hs) then outbound (client_hs), both tagged Handshake
+    kr := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(kr != nil, "s_hs keyset event")
+    testing.expect_eq(kr.lev, tls.EL_HANDSHAKE, "s_hs at handshake level")
+    testing.expect_eq(kr.dir, tls.DIR_READ, "s_hs is inbound")
+    kw := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(kw != nil, "c_hs keyset event")
+    testing.expect_eq(kw.dir, tls.DIR_WRITE, "c_hs is outbound")
+    testing.expect_eq(len(d.traffic_secret(tls.EL_HANDSHAKE, tls.DIR_READ)), 32, "s_hs cached")
+
+    // open the rest of the server flight under the announced secret —
+    // the test plays packet protection: AEAD per record, seq-numbered
+    [ki, e2] = d.key_iv(tls.EL_HANDSHAKE, tls.DIR_READ)
+    testing.expect(e2 == nil, "hs key_iv")
+    aead := tls.suite_aead(kr.suite)
+    seq := 0
+    ri := 1
+    hsbytes := mkslice(byte, 0)
+    for ri < len(recs) {
+        r := recs[ri]
+        if r[0] != 23 {
+            ri = ri + 1 // compat CCS — QUIC carries none
+            continue
+        }
+        [inn, oe] = open_rec(aead, ki.key, ki.iv, seq, r)
+        if oe != nil {
+            break // first 1-RTT record — the epoch boundary
+        }
+        seq = seq + 1
+        testing.expect_eq(inn.ty, 22, "server flight is handshake")
+        hb := tls.bcat(hsbytes, inn.pl)
+        hsbytes = hb[0:len(hb)]
+        ri = ri + 1
+    }
+    testing.expect(len(hsbytes) > 100, "server flight reassembled")
+    testing.expect(ri < len(recs), "epoch boundary found")
+
+    // feed the whole server flight at Handshake, split mid-message
+    feed_frag(d, tls.EL_HANDSHAKE, hsbytes, isz(1, 29, 5, 211))
+
+    // client flight → Finished at Handshake level
+    fl := wait_kind(d, tls.EV_FLIGHT, 4000)
+    testing.expect(fl != nil, "client flight event")
+    testing.expect_eq(fl.lev, tls.EL_HANDSHAKE, "client flight at hs level")
+    testing.expect_eq(fl.data[0], 20, "client finished msg")
+
+    // app-epoch keysets: write (c_ap) armed before read (s_ap)
+    k1 := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(k1 != nil, "c_ap keyset event")
+    testing.expect_eq(k1.lev, tls.EL_APP, "c_ap at app level")
+    testing.expect_eq(k1.dir, tls.DIR_WRITE, "c_ap is outbound")
+    k2 := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(k2 != nil && k2.dir == tls.DIR_READ, "s_ap keyset event")
+    dn := wait_kind(d, tls.EV_DONE, 4000)
+    testing.expect(dn != nil, "done event")
+    testing.expect(dn.alpn == "", "no alpn negotiated")
+    testing.expect(len(d.peer_transport_params()) == 0, "no tp echoed")
+    testing.expect(d.done(), "done latch")
+
+    // 1-RTT dispatch: decrypt the session tickets + the forged
+    // KeyUpdate under s_ap and feed them at Application
+    [kai, e3] = d.key_iv(tls.EL_APP, tls.DIR_READ)
+    testing.expect(e3 == nil, "app key_iv")
+    aseq := 0
+    fedku := false
+    for ri < len(recs) {
+        r := recs[ri]
+        ri = ri + 1
+        if r[0] != 23 {
+            continue
+        }
+        [inn, oe] = open_rec(aead, kai.key, kai.iv, aseq, r)
+        if oe != nil {
+            break // post-rotation records need the rotated secret
+        }
+        aseq = aseq + 1
+        if inn.ty != 22 {
+            continue // appdata/alert — not CRYPTO
+        }
+        e = d.feed(tls.EL_APP, inn.pl)
+        testing.expect(e == nil, "app feed")
+        if inn.pl[0] == 24 {
+            fedku = true
+            break
+        }
+    }
+    testing.expect(fedku, "fed a key_update")
+
+    // the fixture's KeyUpdate is update_not_requested: the read
+    // secret rotates, no reply, write keys untouched
+    k3 := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(k3 != nil, "rotated read keyset")
+    testing.expect_eq(k3.lev, tls.EL_APP, "rotation at app level")
+    testing.expect_eq(k3.dir, tls.DIR_READ, "read secret rotated")
+    testing.expect_eq(len(d.traffic_secret(tls.EL_APP, tls.DIR_READ)), 32, "rotated secret cached")
+
+    // a forged update_requested next: read rotates again, the
+    // update_not_requested answer goes out as an app-level flight,
+    // then the write secret rotates
+    e = d.feed(tls.EL_APP, hx("1800000101"))
+    testing.expect(e == nil, "forged keyupdate feed")
+    k4 := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(k4 != nil && k4.dir == tls.DIR_READ, "second read rotation")
+    k5 := wait_kind(d, tls.EV_FLIGHT, 4000)
+    testing.expect(k5 != nil, "keyupdate reply flight")
+    testing.expect_eq(k5.lev, tls.EL_APP, "reply at app level")
+    testing.expect_eq(k5.data[0], 24, "key_update reply msg")
+    testing.expect_eq(k5.data[4], 0, "update_not_requested body")
+    k6 := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(k6 != nil && k6.dir == tls.DIR_WRITE, "rotated write keyset")
+
+    d.close()
+    testing.expect(!d.running(), "driver stopped")
+}
+
+fn test_driver_alert() {
+    // a bogus first server message → the core's alert surfaces as an
+    // event (QUIC maps it to CONNECTION_CLOSE; no alert record exists)
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.server_name = "x"
+    [d, e] = tls.hs13_new(cfg)
+    testing.expect(e == nil, "hs13_new")
+    ev := d.next_wait(4000)
+    testing.expect(ev != nil && ev.kind == tls.EV_FLIGHT, "ch flight")
+
+    e = d.feed(tls.EL_INITIAL, hx("ff00000400000000"))
+    testing.expect(e == nil, "bogus feed accepted")
+    ae := wait_kind(d, tls.EV_ALERT, 4000)
+    testing.expect(ae != nil, "alert event")
+    testing.expect_eq(ae.alert, 10, "unexpected_message alert")
+    ee := wait_kind(d, tls.EV_ERR, 4000)
+    testing.expect(ee != nil, "err event")
+    testing.expect_eq(ee.ecode, tls.EC_PROTO, "proto error class")
+    testing.expect_eq(d.alert(), 10, "alert() accessor")
+    testing.expect(d.err() != nil, "err() accessor")
+    testing.expect(d.failed(), "failed latch")
+    d.close()
+}
+
+fn test_driver_close_midhs() {
+    // close() during the flight wait cancels the parked pull — the
+    // cancelled read surfaces inside the task, which must exit
+    // without a spurious EV_ERR: state stays closed, err() nil
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.server_name = "x"
+    [d, e] = tls.hs13_new(cfg)
+    testing.expect(e == nil, "hs13_new")
+    ev := d.next_wait(4000)
+    testing.expect(ev != nil && ev.kind == tls.EV_FLIGHT, "ch flight")
+    d.close()
+    testing.expect(d.failed(), "closed latch")
+    testing.expect(d.err() == nil, "no spurious err on close")
+    e = d.feed(tls.EL_INITIAL, hx("1603010000"))
+    testing.expect(e != nil, "feed after close fails")
+}
+
+fn test_driver_quic_tp() {
+    // quic_transport_parameters offered → the extension rides the CH;
+    // an EE without the echo is a missing_extension failure
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.server_name = "x"
+    cfg.quic_tp = hx("0104deadbeef")
+    [d, e] = tls.hs13_new(cfg)
+    testing.expect(e == nil, "hs13_new")
+    ev := d.next_wait(4000)
+    testing.expect(ev != nil && ev.kind == tls.EV_FLIGHT, "ch flight")
+    ch := ev.data
+    // the 0x0039 extension + our payload must appear verbatim
+    needle := hx("003900060104deadbeef")
+    found := false
+    i := 0
+    for i + len(needle) <= len(ch) {
+        if tls.bequal(ch[i:i + len(needle)], needle) {
+            found = true
+        }
+        i = i + 1
+    }
+    testing.expect(found, "quic tp ext in clienthello")
+
+    // feed a real ServerHello (fixture hooks pin our randoms), then a
+    // synthetic EE that omits the tp echo → missing_extension (109)
+    flight := hx(os.readfile_("tests/tls/flight.hex"))
+    recs := rec_split(flight)
+    testing.expect_eq(recs[0][0], 22, "fixture sh record")
+    feed_frag(d, tls.EL_INITIAL, recs[0][5:len(recs[0])], isz(13, 2, -1, -1))
+    kr := wait_kind(d, tls.EV_KEYSET, 4000)
+    testing.expect(kr != nil, "hs keyset")
+    e = d.feed(tls.EL_HANDSHAKE, hx("08000002" + "0000"))
+    testing.expect(e == nil, "ee feed")
+    ae := wait_kind(d, tls.EV_ALERT, 4000)
+    testing.expect(ae != nil, "alert event")
+    testing.expect_eq(ae.alert, 109, "missing_extension alert")
+    ee := wait_kind(d, tls.EV_ERR, 4000)
+    testing.expect(ee != nil, "err event")
+    d.close()
+
+    // a ≤1.2 pin is rejected up front — QUIC forbids older versions
+    cfg2 := tls.default_cfg()
+    cfg2.server_name = "x"
+    cfg2.max_ver = tls.V12
+    [d2, e2] = tls.hs13_new(cfg2)
+    testing.expect(e2 != nil && d2 == nil, "v12-only config rejected")
+}
+
+fn test_qtp_codec() {
+    // round-trip: ids at every varint-width boundary + empty value
+    let tp: []tls.Qtp = nil
+    tp = push(tp, tls.Qtp{id: 0, val: mkslice(byte, 0)})
+    tp = push(tp, tls.Qtp{id: 1, val: hx("de")})
+    tp = push(tp, tls.Qtp{id: 63, val: hx("adbe")})
+    tp = push(tp, tls.Qtp{id: 64, val: hx("010203")})
+    tp = push(tp, tls.Qtp{id: 16383, val: hx("aa")})
+    tp = push(tp, tls.Qtp{id: 16384, val: hx("bbcc")})
+    tp = push(tp, tls.Qtp{id: 1073741823, val: hx("11")})
+    tp = push(tp, tls.Qtp{id: 1073741824, val: hx("223344")})
+    enc := tls.qtp_encode(tp)
+    [dec, e] = tls.qtp_decode(enc[0:len(enc)])
+    testing.expect(e == nil, "qtp decode round trip")
+    testing.expect_eq(len(dec), len(tp), "entry count")
+    i := 0
+    for i < len(tp) {
+        testing.expect_eq(dec[i].id, tp[i].id, "id " + itoa(i))
+        testing.expect(tls.bequal(dec[i].val, tp[i].val), "val " + itoa(i))
+        i = i + 1
+    }
+    testing.expect_eq(len(dec[0].val), 0, "empty value preserved")
+
+    // malformed: truncated varint, length overrun, duplicate id
+    [m1, e1] = tls.qtp_decode(hx("40"))
+    testing.expect(e1 != nil && len(m1) == 0, "truncated varint rejects")
+    [m2, e2] = tls.qtp_decode(hx("0107aabb"))
+    testing.expect(e2 != nil && len(m2) == 0, "length overrun rejects")
+    [m3, e3] = tls.qtp_decode(hx("0100" + "0100"))
+    testing.expect(e3 != nil && len(m3) == 0, "duplicate id rejects")
+    [m4, e4] = tls.qtp_decode(mkslice(byte, 0))
+    testing.expect(e4 == nil && len(m4) == 0, "empty payload decodes")
+}
+
+fn test_quic_initial_secrets() {
+    // RFC 9001 §A.1: initial secrets for the sample DCID
+    dcid := hx("8394c8f03e515708")
+    [ik, e] = tls.quic_initial_secrets(dcid)
+    testing.expect(e == nil, "initial secrets")
+    testing.expect(tls.bequal(ik.client, hx("c00cf151ca5be075ed0ebfb5c80323c42d6b7db67881289af4008f1f6c357aea")), "client initial secret")
+    testing.expect(tls.bequal(ik.server, hx("3c199828fd139efd216c155ad844cc81fb82fa8d7446fa7d78be803acdda951b")), "server initial secret")
+}

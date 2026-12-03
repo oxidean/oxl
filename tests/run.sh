@@ -5,6 +5,8 @@ set -euo pipefail
 # repo root with core.* dumps (they're gitignored but still junk)
 ulimit -c 0 2>/dev/null || true
 OXL="${1:-oxl}"
+# resolve before the cd — the slug greps below re-read this file
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.."
 # absolutize — subshell gates (gui pilot) invoke $OXL from other dirs
 case "$OXL" in /*) ;; *) OXL="$PWD/$OXL";; esac
@@ -96,11 +98,15 @@ case "$par_n" in ''|*[!0-9]*) par_n=4 ;; esac
 [ "$par_n" -gt 8 ] && par_n=8
 [ "$par_n" -lt 1 ] && par_n=1
 par() {
+    # jobs should fail via `return 1` — a bare `exit` inside a par'd
+    # function still propagates through || but hides the real code
     local n="$1"; shift
     [ -n "$pardir" ] || pardir=$(mktemp -d "$scratch/par.XXXXXX")
     par_jobs="$par_jobs $n"
     local rcf="$pardir/$n.rc" logf="$pardir/$n.log"
-    ( "$@"; printf '%s' "$?" >"$rcf" ) >"$logf" 2>&1 &
+    # the || capture keeps set -e from eating the subshell before the
+    # rc lands — without it a failing job reports 99 with no code at all
+    ( rc=0; "$@" || rc=$?; printf '%s' "$rc" >"$rcf" ) >"$logf" 2>&1 &
     par_pids="$par_pids $!"
     # throttle on par's own children only — a stray suite-spawned job
     # (http pilot server, watchdog) must not eat a parallel slot
@@ -214,7 +220,12 @@ INTEROPEXE="$scratch/interop$EXE"
 # =2 to restore the old level everywhere.
 export OXL_CC_OPT="${OXL_CC_OPT:-1}"
 # run.sh's own cc calls (the cgen corpus) follow the same knob
-CCOPT="$OXL_CC_OPT"; case "$CCOPT" in -O*) ;; *) CCOPT="-O$CCOPT";; esac
+CCOPT="$OXL_CC_OPT"
+case "$CCOPT" in
+    -O?*) ;;
+    0|1|2|3|s|z|g|fast) CCOPT="-O$CCOPT" ;;
+    *) echo "warning: unknown OXL_CC_OPT \`$CCOPT\` — using -O2" >&2; CCOPT="-O2" ;;
+esac
 
 # prebuild every program/test binary the sections exec in place — each
 # `oxl test`/`oxl run` call otherwise pays a full driver compile per
@@ -235,8 +246,8 @@ rb_extra="tests/container_heap.oxl tests/container_list.oxl tests/container_ring
     tests/iface_susp.oxl tests/iface_susp_shim.oxl tests/iface_susp_pair.oxl tests/iface_susp_nested.oxl \
     tests/iface_susp_rewrap.oxl tests/iface_susp_prop.oxl tests/iface_susp_convdest.oxl \
     tests/iface_susp_cancel.oxl tests/iface_susp_ownarg.oxl tests/vtab_fn.oxl"
-tb_list=$(grep -oE '\$TB/[A-Za-z0-9_.-]+\$EXE' "$0" | sed 's|\$TB/||; s|\$EXE||' | sort -u)
-rb_list=$(grep -oE '\$RB/[A-Za-z0-9_.-]+\$EXE' "$0" | sed 's|\$RB/||; s|\$EXE||' | sort -u)
+tb_list=$(grep -oE '\$TB/[A-Za-z0-9_.-]+\$EXE' "$SELF" | sed 's|\$TB/||; s|\$EXE||' | sort -u)
+rb_list=$(grep -oE '\$RB/[A-Za-z0-9_.-]+\$EXE' "$SELF" | sed 's|\$RB/||; s|\$EXE||' | sort -u)
 for s in $tb_extra; do tb_list="$tb_list $(tbsrc "$s" | sed 's|\.oxl$||; s|/|__|g')"; done
 for s in $rb_extra; do rb_list="$rb_list $(tbsrc "$s" | sed 's|\.oxl$||; s|/|__|g')"; done
 # extras may already appear as static refs — two jobs writing the
@@ -4046,7 +4057,7 @@ if command -v node >/dev/null 2>&1; then
     # regression that prints + exits 0 (gui_dom's `run err:` shape)
     # can't pass silently
     js_one() {
-        local f="$1" marker out
+        local f="$1" marker='' out
         case "$f" in
             conc_ping)      marker='bounces=' ;;
             conc_scale)     marker='done' ;;
@@ -4090,6 +4101,7 @@ if command -v node >/dev/null 2>&1; then
             iface_susp_ownarg)  marker='iface susp ownarg ok' ;;
             vtab_fn)            marker='vtab fn ok' ;;
         esac
+        [ -n "$marker" ] || { echo "FAIL js lane $f: no marker in the table"; return 1; }
         out=$(with_timeout 60 "$SELFOXL" run --target js "tests/$f.oxl" 2>&1) || { echo "FAIL js lane $f: $out"; return 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL js lane $f marker '$marker': $out"; return 1; }
     }

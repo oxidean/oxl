@@ -4417,82 +4417,83 @@ for t in test_environ test_stat test_abspath test_clipboard test_signal_raise te
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL os surfaces: $out"; exit 1; }
 done
 # POSIX-only: a real SIGTSTP stop + SIGCONT resume through
-# term.suspend/resume. The probe needs a non-orphaned process group or
-# the kernel discards the stop — a script(1) pty with a job-control
-# bash (-m) manufactures exactly that, so this works even under
-# non-interactive CI shells (same trick as the term pty probe above).
+# term.suspend/resume. Job-control signals are discarded for orphaned
+# process groups (no member's parent in a different group of the same
+# session), so the probe must run in its own pgrp while a same-session
+# parent anchors it — a compiled launcher does exactly that, no pty or
+# job-control shell needed (the script(1) pty approach left the group
+# orphaned on macOS CI and SIGTSTP never stopped the probe).
 case "$(uname -s)" in
 MINGW*|MSYS*|CYGWIN*) ;;
 *)
-    if command -v script >/dev/null 2>&1; then
-        "$OXL" build tests/sigtstp_probe.oxl -o "$scratch/tstp$EXE" \
-            || { echo "FAIL tstp build"; exit 1; }
-        cat > "$scratch/tstp-inner.sh" <<'EOF'
-# runs under `bash -m` inside the script pty: the probe is its own
-# process group — SIGTSTP stops it for real; we CONT and wait
-probe="$1"; out="$2"
-"$probe" > "$out" 2>&1 &
-p=$!
-# the pgrp was assigned at fork; monitor-mode job notifications now
-# only derail the poll loop — bash aborts the compound `while` on the
-# stop report (throw_to_top_level) and resumes after `done` with st
-# still empty, killing a legitimately-stopped probe. `set +m` silences
-# them; the job keeps its group and `wait` still reaps it.
-set +m
-st=""
-tries=0
-raw=""
-while [ "$tries" -lt 200 ]; do
-    raw=$(ps -o stat= -p "$p" 2>/dev/null)
-    # BSD ps pads/labels differently — match T anywhere in the stat
-    # field rather than trusting column 1
-    case "$raw" in *T*) st=T; break ;; esac
-    st=$(printf '%s' "$raw" | cut -c1)
-    kill -0 "$p" 2>/dev/null || break
-    sleep 0.05
-    tries=$((tries + 1))
-done
-if [ "$st" != "T" ]; then
-    echo "probe never stopped (stat=$st raw=[$raw])"
-    ps -o pid=,ppid=,pgid=,sess=,stat=,tty=,comm= -p "$p" 2>/dev/null | sed 's/^/DBG /'
-    kill -KILL "$p" 2>/dev/null
-    exit 3
-fi
-kill -CONT "$p"
-rc=0
-for k in 1 2 3 4 5 6 7 8; do
-    wait "$p" 2>/dev/null; rc=$?
-    if [ "$rc" -le 128 ]; then break; fi
-    kill -CONT "$p" 2>/dev/null
-done
-exit "$rc"
+    "$OXL" build tests/sigtstp_probe.oxl -o "$scratch/tstp$EXE" \
+        || { echo "FAIL tstp build"; exit 1; }
+    cat > "$scratch/tstp-launcher.c" <<'EOF'
+/* fork the probe into its own process group (setpgid before exec),
+ * poll waitpid WUNTRACED for the SIGTSTP stop, SIGCONT it, reap. The
+ * launcher stays in its original group as the non-orphan anchor — a
+ * member's parent in a different group of the same session is what
+ * keeps the new group out of the orphaned-discard rule. */
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <errno.h>
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: launcher PROBE OUT\n"); return 2; }
+    pid_t p = fork();
+    if (p < 0) { perror("fork"); return 2; }
+    if (p == 0) {
+        int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+        setpgid(0, 0);
+        execl(argv[1], argv[1], (char *)0);
+        _exit(127);
+    }
+    int st = 0, stopped = 0;
+    for (int i = 0; i < 400; i++) {
+        pid_t r = waitpid(p, &st, WUNTRACED | WNOHANG);
+        if (r == p) {
+            if (WIFSTOPPED(st)) { stopped = 1; break; }
+            if (WIFEXITED(st) || WIFSIGNALED(st)) break;
+        } else if (r < 0 && errno == ECHILD) break;
+        struct timespec ts = {0, 25000000};
+        nanosleep(&ts, NULL);
+    }
+    if (!stopped) {
+        fprintf(stderr, "probe never stopped\n");
+        kill(p, SIGKILL);
+        waitpid(p, &st, 0);
+        return 3;
+    }
+    kill(p, SIGCONT);
+    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    return 4;
+}
 EOF
-        src=0
-        case "$(uname -s)" in
-        Darwin)
-            # BSD script takes the command as trailing argv
-            script -q /dev/null bash -m "$scratch/tstp-inner.sh" "$scratch/tstp$EXE" "$scratch/tstp.out" </dev/null > "$scratch/tstp-script.out" 2>&1 || src=$? ;;
-        *)
-            script -qefc "bash -m \"$scratch/tstp-inner.sh\" \"$scratch/tstp$EXE\" \"$scratch/tstp.out\"" /dev/null </dev/null > "$scratch/tstp-script.out" 2>&1 || src=$? ;;
-        esac
-        cat "$scratch/tstp-script.out" >&2
-        cat "$scratch/tstp.out" >&2
-        if [ -s "$scratch/tstp.out" ]; then
-            grep -q "suspend/resume ok" "$scratch/tstp.out" \
-                || { echo "FAIL tstp: $(cat "$scratch/tstp-script.out") $(cat "$scratch/tstp.out")"; exit 1; }
-        elif grep -qE "never stopped|FAIL" "$scratch/tstp-script.out" 2>/dev/null; then
-            # the probe ran and failed before writing output — a real
-            # regression, not a missing pty
-            echo "FAIL tstp: $(cat "$scratch/tstp-script.out")"
-            exit 1
-        elif [ "$src" -ne 0 ]; then
-            echo "  tstp: skipped — script(1) could not open a pty"
-        else
-            echo "FAIL tstp: probe produced no output"
-            exit 1
-        fi
+    ${CC:-cc} -O1 -o "$scratch/tstp-launcher$EXE" "$scratch/tstp-launcher.c" \
+        || { echo "FAIL tstp launcher build"; exit 1; }
+    src=0
+    "$scratch/tstp-launcher$EXE" "$scratch/tstp$EXE" "$scratch/tstp.out" \
+        > "$scratch/tstp-launcher.out" 2>&1 || src=$?
+    cat "$scratch/tstp-launcher.out" >&2
+    cat "$scratch/tstp.out" >&2 2>/dev/null
+    if [ -s "$scratch/tstp.out" ]; then
+        grep -q "suspend/resume ok" "$scratch/tstp.out" \
+            || { echo "FAIL tstp: $(cat "$scratch/tstp-launcher.out") $(cat "$scratch/tstp.out")"; exit 1; }
+    elif grep -qE "never stopped|FAIL" "$scratch/tstp-launcher.out" 2>/dev/null; then
+        echo "FAIL tstp: $(cat "$scratch/tstp-launcher.out")"
+        exit 1
     else
-        echo "  tstp: skipped — no script(1) pty for job control"
+        echo "FAIL tstp: probe produced no output (rc=$src)"
+        exit 1
     fi
     ;;
 esac

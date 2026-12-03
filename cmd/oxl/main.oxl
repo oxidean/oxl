@@ -1435,7 +1435,7 @@ fn cmd_test() {
     // the staged dir also gets rt.h/rt.c (or the rt-*.mjs pair on the js
     // lane) — a -o basename colliding with one would silently clobber
     onm := check.base_name(flag_value("-o"))
-    if emit_only == 1 && (onm == "rt.h" || onm == "rt.c" || onm == "rt-node.mjs" || onm == "rt-browser.mjs") {
+    if emit_only == 1 && (onm == "rt.h" || onm == "rt.c" || onm == "rt.mjs" || onm == "rt-node.mjs" || onm == "rt-browser.mjs" || onm == "rt-dom.mjs") {
         eprintln("--emit-only -o basename collides with a staged runtime file: " + onm)
         exit(2)
     }

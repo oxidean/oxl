@@ -4636,5 +4636,10 @@ rc=0
 [ "$rc" != 0 ] || { echo "FAIL s13 emit-only: -o rt.c passed"; exit 1; }
 grep -q "collides with a staged runtime file" "$scratch/s13-rtcol.out" \
     || { echo "FAIL s13 emit-only: rt.c diag: $(cat "$scratch/s13-rtcol.out")"; exit 1; }
+rc=0
+"$OXL" test "$tfws/ta" --emit-only -o "$scratch/rt.mjs" >"$scratch/s13-rtcol2.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 emit-only: -o rt.mjs passed"; exit 1; }
+grep -q "collides with a staged runtime file" "$scratch/s13-rtcol2.out" \
+    || { echo "FAIL s13 emit-only: rt.mjs diag: $(cat "$scratch/s13-rtcol2.out")"; exit 1; }
 
 echo "ALL TESTS PASSED"

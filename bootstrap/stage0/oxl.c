@@ -44569,7 +44569,7 @@ void o_f_cmd_test(void) {
     rt_exit(2LL);
     }
     OxlStr onm = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_base_name }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, o_f_flag_value(rt_str_lit("-o"))); });
-    if (((emit_only == 1LL) && ((((rt_streq(onm, rt_str_lit("rt.h"))) || (rt_streq(onm, rt_str_lit("rt.c")))) || (rt_streq(onm, rt_str_lit("rt-node.mjs")))) || (rt_streq(onm, rt_str_lit("rt-browser.mjs")))))) {
+    if (((emit_only == 1LL) && ((((((rt_streq(onm, rt_str_lit("rt.h"))) || (rt_streq(onm, rt_str_lit("rt.c")))) || (rt_streq(onm, rt_str_lit("rt.mjs")))) || (rt_streq(onm, rt_str_lit("rt-node.mjs")))) || (rt_streq(onm, rt_str_lit("rt-browser.mjs")))) || (rt_streq(onm, rt_str_lit("rt-dom.mjs")))))) {
     o_f_eprintln(rt_strcat(rt_str_lit("--emit-only -o basename collides with a staged runtime file: "), onm));
     rt_exit(2LL);
     }

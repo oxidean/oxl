@@ -3717,77 +3717,81 @@ fn jgenall(g: mut G) -> str {
             j = j + 1
         }
     }
-    ginits := ""
+    ginp := mkslice(str, 0)
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            ginits = ginits + wjoin(g.units[i].gi)
+            ginp = band_push(ginp, g.units[i].gi)
         }
         i = i + 1
     }
+    ginits := wjoin(ginp)
     i = 0
     for i < len(g.units[ru].ob) {
         g.units[ru].ob[i] = gsplice(g.units[ru].ob[i], "@@GLOBALS@@", ginits)
         i = i + 1
     }
-    out := "import * as rt from './rt.mjs'\n\n"
+    // one parts list, one wjoin — a per-unit `out + chunk` chain pins
+    // every prefix in the scope: O(units × emit bytes) retained (#232)
+    parts := mkslice(str, 0)
+    parts = push(parts, "import * as rt from './rt.mjs'\n\n")
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].hd)
+            parts = band_push(parts, g.units[i].hd)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].tp)
+            parts = band_push(parts, g.units[i].tp)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].fd)
+            parts = band_push(parts, g.units[i].fd)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].cp)
+            parts = band_push(parts, g.units[i].cp)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].vt)
+            parts = band_push(parts, g.units[i].vt)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].fb)
+            parts = band_push(parts, g.units[i].fb)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].ob)
+            parts = band_push(parts, g.units[i].ob)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].cb)
+            parts = band_push(parts, g.units[i].cb)
         }
         i = i + 1
     }
-    return out + "rt.__oxl_boot(oxl_main)\n"
+    return wjoin(parts) + "rt.__oxl_boot(oxl_main)\n"
 }
 
 // emit_js is the library entry mirroring emit() — same CkRes in,

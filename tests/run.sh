@@ -397,7 +397,7 @@ for t in test_http2_hpack_rfc_request_vector test_http2_hpack_rejects_bounds_and
 done
 out=$("$OXL" test tests/http2_conn_test.oxl)
 printf '%s\n' "$out" >&2
-for t in test_http2_connection_streams_and_trailers test_http2_connection_multiplexes_stream_ids test_http2_peer_max_concurrent_streams test_http2_cancel_reclaims_receive_credit_and_slot test_http2_reset_reclaims_receive_credit_and_slot test_http2_send_body_handles_goaway_for_accepted_stream test_http2_send_body_rejects_goaway_excluded_stream test_http2_goaway_last_stream_is_monotonic test_http2_pending_event_limit test_http2_enable_push_setting test_http2_connection_control_frames test_http2_rst_after_close_is_ignored test_http2_dial_rejects_nonpositive_timeout test_http2_control_frame_flood test_http2_continuation_sequence_enforced test_http2_data_exceeding_recv_window_rejected; do
+for t in test_http2_connection_streams_and_trailers test_http2_connection_multiplexes_stream_ids test_http2_peer_max_concurrent_streams test_http2_cancel_reclaims_receive_credit_and_slot test_http2_reset_reclaims_receive_credit_and_slot test_http2_send_body_handles_goaway_for_accepted_stream test_http2_send_body_rejects_goaway_excluded_stream test_http2_goaway_last_stream_is_monotonic test_http2_pending_event_limit test_http2_enable_push_setting test_http2_connection_control_frames test_http2_rst_after_close_is_ignored test_http2_dial_rejects_nonpositive_timeout test_http2_control_frame_flood test_http2_continuation_sequence_enforced test_http2_send_stream_data_resumes_on_window_update test_http2_send_stream_data_stops_on_reset test_http2_send_body_waits_for_conn_window test_http2_continuation_reassembles_header_block test_http2_continuation_block_is_bounded test_http2_readable_and_poll_read test_http2_data_exceeding_recv_window_rejected; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL http2 connection: $out"; exit 1; }
 done
 out=$("$OXL" test tests/grpc_wire_test.oxl) || { echo "FAIL gRPC wire unit: $out"; exit 1; }
@@ -411,15 +411,16 @@ if command -v node >/dev/null 2>&1; then
     h1_tls_port=$((h2_port + 2))
     h1_port=$((h2_port + 3))
     h2_proxy_port=$((h2_port + 6))
+    h2_flow_port=$((h2_port + 7))
     h2_proxy_capture=$(mktemp)
-    node tests/http2_server.mjs "$h2_port" "$h2_tls_port" "$h1_tls_port" "$h1_port" >/dev/null 2>&1 &
+    node tests/http2_server.mjs "$h2_port" "$h2_tls_port" "$h1_tls_port" "$h1_port" "$h2_flow_port" >/dev/null 2>&1 &
     h2_srv=$!
     "$PY" tests/tls/connect_proxy.py "$h2_proxy_port" "$h2_tls_port" "$h2_proxy_capture" >/dev/null 2>&1 &
     h2_proxy_srv=$!
 h2_ready=0
 for _ in {1..50}; do
     kill -0 "$h2_srv" 2>/dev/null || break
-    (exec 3<>"/dev/tcp/127.0.0.1/$h2_port" && exec 4<>"/dev/tcp/127.0.0.1/$h2_tls_port" && exec 5<>"/dev/tcp/127.0.0.1/$h1_tls_port" && exec 6<>"/dev/tcp/127.0.0.1/$h1_port" && exec 7<>"/dev/tcp/127.0.0.1/$h2_proxy_port") 2>/dev/null && { exec 3>&- 3<&- 4>&- 4<&- 5<&- 6>&- 6<&- 7>&- 7<&-; h2_ready=1; break; }
+    (exec 3<>"/dev/tcp/127.0.0.1/$h2_port" && exec 4<>"/dev/tcp/127.0.0.1/$h2_tls_port" && exec 5<>"/dev/tcp/127.0.0.1/$h1_tls_port" && exec 6<>"/dev/tcp/127.0.0.1/$h1_port" && exec 7<>"/dev/tcp/127.0.0.1/$h2_proxy_port" && exec 8<>"/dev/tcp/127.0.0.1/$h2_flow_port") 2>/dev/null && { exec 3>&- 3<&- 4>&- 4<&- 5<&- 6>&- 6<&- 7>&- 7<&- 8>&- 8<&-; h2_ready=1; break; }
     sleep 0.1
 done
 if [ "$h2_ready" != 1 ]; then
@@ -470,6 +471,21 @@ timeout_out=$(with_timeout 60 env OXL_HTTP2_PORT="$h2_port" "$OXL" test tests/ht
 }
 printf "%s\n" "$timeout_out" >&2
 grep -q "test_http2_client_deadline ... ok" <<<"$timeout_out" || { echo "FAIL HTTP/2 deadline test: $timeout_out"; exit 1; }
+flow_out=$(with_timeout 60 env OXL_HTTP2_FLOW_PORT="$h2_flow_port" "$OXL" test tests/http2_flow_test.oxl) || {
+    kill "$h2_srv" 2>/dev/null || true
+    wait "$h2_srv" 2>/dev/null || true
+    echo "FAIL http2 flow control: $flow_out"
+    exit 1
+}
+printf '%s\n' "$flow_out" >&2
+for t in test_http2_flow_body_past_window test_http2_flow_continuation_headers test_http2_flow_poll_readiness; do
+    grep -q "$t ... ok" <<<"$flow_out" || {
+        kill "$h2_srv" 2>/dev/null || true
+        wait "$h2_srv" 2>/dev/null || true
+        echo "FAIL http2 flow control: $flow_out"
+        exit 1
+    }
+done
 # Independent gRPC interoperability peer: Node's built-in HTTP/2 stack,
 # separate from the oxl transport and its existing HTTP/2 fixture.
 grpc_port=$((h2_port + 4))

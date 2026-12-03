@@ -1247,6 +1247,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_set_sndtimo" {
         d = "i64 @rt_set_sndtimo(i64, i64)"
     }
+    if name == "rt_sock_poll" {
+        d = "i64 @rt_sock_poll(i64, i64)"
+    }
     // — sqlite shims --
     if name == "rt_sqlite_open" {
         d = "ptr @rt_sqlite_open(ptr)"

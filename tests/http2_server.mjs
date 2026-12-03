@@ -36,3 +36,47 @@ h1tls.listen(h1tlsPort, "127.0.0.1");
 
 const h1 = http.createServer((_req, res) => res.end("http/1.1"));
 h1.listen(h1Port, "127.0.0.1");
+
+// Flow-control fixture: a tiny advertised stream window forces the
+// client through WINDOW_UPDATE-gated sends, and oversized response
+// headers exceed the peer's max frame size so nghttp2 must split the
+// block across HEADERS + CONTINUATION frames.
+const flowPort = Number(process.argv[6] || 0);
+if (flowPort) {
+  const BIG_HEADER = "b".repeat(20000);
+  const flowRespond = (stream, headers) => {
+    stream.on("error", () => {});
+    stream.session.on("error", () => {});
+    const path = headers[":path"];
+    if (path === "/stall") return;
+    if (path === "/delay") {
+      setTimeout(() => {
+        if (!stream.destroyed) {
+          stream.respond({ ":status": 200, "content-type": "text/plain" });
+          stream.end("late");
+        }
+      }, 700);
+      return;
+    }
+    if (path === "/big-headers") {
+      stream.respond({ ":status": 200, "content-type": "text/plain", "x-big": BIG_HEADER });
+      stream.end("ok");
+      return;
+    }
+    // default: consume the request body, then ack it — exercises the
+    // outbound pump against a peer that drains slowly under a tiny
+    // stream window.
+    let received = 0;
+    stream.on("data", (chunk) => {
+      received += chunk.length;
+    });
+    stream.on("end", () => {
+      if (stream.destroyed) return;
+      stream.respond({ ":status": 200, "content-type": "text/plain", "x-received": String(received) });
+      stream.end("ok");
+    });
+  };
+  const flow = http2.createServer({ settings: { initialWindowSize: 1024 } });
+  flow.on("stream", flowRespond);
+  flow.listen(flowPort, "127.0.0.1");
+}

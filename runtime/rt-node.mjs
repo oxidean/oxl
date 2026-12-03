@@ -125,6 +125,12 @@ export function install(api) {
       const v = process.env[js_of_s(name)]
       return s_of_js(v === undefined ? '' : v)
     },
+    // EnvVar pairs — elements match the js struct rep {f_name,f_value}
+    rt_environ: () => {
+      const pairs = Object.entries(process.env)
+        .map(([k, v]) => ({ f_name: s_of_js(k), f_value: s_of_js(v) }))
+      return { a: pairs, off: 0, len: pairs.length, cap: pairs.length }
+    },
     rt_exepath: () => s_of_js(process.execPath),
     rt_exit: (c) => process.exit(Number(c)),
     rt_is_windows: () => (process.platform === 'win32' ? 1n : 0n),
@@ -157,8 +163,22 @@ export function install(api) {
     rt_islnk: (p) => {
       try { return fs.lstatSync(path_of(p)).isSymbolicLink() ? 1n : 0n } catch { return 0n }
     },
+    // stat(2) contract: out is the boxed mut []int — fill
+    // a[0..3] = {size, mtime_ns, mode, is_dir}; mtimeNs is a BigInt on
+    // node ≥12.10, mtimeMs*1e6 the fallback
+    rt_stat: (p, out) => {
+      try {
+        const st = fs.statSync(path_of(p))
+        const a = out.v.a
+        a[0] = BigInt(st.size)
+        a[1] = st.mtimeNs !== undefined ? BigInt(st.mtimeNs) : BigInt(Math.round(st.mtimeMs)) * 1000000n
+        a[2] = BigInt(st.mode)
+        a[3] = st.isDirectory() ? 1n : 0n
+        return 0n
+      } catch (e) { return neg_errno(e) }
+    },
     rt_fullpath: (p) => {
-      try { return s_of_js(fs.realpathSync(path_of(p))) } catch { return s_of_js(path.resolve(path_of(p))) }
+      try { return s_of_js(fs.realpathSync(path_of(p))) } catch { return s_of_js("") }
     },
     rt_readfile: (p) => {
       try {
@@ -212,9 +232,22 @@ export function install(api) {
     // than a stdin-only shim that would silently mis-handle fd != 0
     rt_term_raw: () => -38n,
     rt_term_restore: () => -38n,
+    // job control (tcsetpgrp + real stops) has no node API — same
+    // honest ENOSYS as raw mode
+    rt_term_suspend: () => -38n,
+    rt_term_resume: () => -38n,
     rt_signal_arm: (name) => sig_arm(js_of_s(name)),
     rt_signal_disarm: (name) => sig_disarm(js_of_s(name)),
     rt_signal_take: (name) => sig_take(js_of_s(name)),
+    // self-delivery: process.kill lands an armed signal on its
+    // process.on listener (no default action), unarmed takes the
+    // default — mirrors the native raise() flag contract
+    rt_signal_raise: (name) => {
+      const nm = js_of_s(name)
+      const no = sig_lookup(nm)
+      if (no < 0n) return no
+      try { process.kill(process.pid, nm); return 0n } catch { return -38n }
+    },
     rt_remove: (p) => {
       try {
         const st = fs.lstatSync(path_of(p))

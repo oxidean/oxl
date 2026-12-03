@@ -39,6 +39,8 @@ export function install(api) {
 
   const I = {
     rt_getenv: () => s_of_js(''),
+    rt_environ: () => empty_slice(),
+    rt_stat: () => -38n, // ENOSYS — no fs in the browser lane
     rt_exepath: () => s_of_js(''),
     rt_exit: () => {},
     rt_is_windows: () => 0n,
@@ -62,9 +64,12 @@ export function install(api) {
     rt_term_size: () => -25n, // ENOTTY
     rt_term_raw: () => -38n, // ENOSYS
     rt_term_restore: () => -38n,
+    rt_term_suspend: () => -38n,
+    rt_term_resume: () => -38n,
     rt_signal_arm: () => -38n,
     rt_signal_disarm: () => -38n,
     rt_signal_take: () => -38n,
+    rt_signal_raise: () => -38n,
     rt_remove: () => -22n,
     rt_mkdir: () => -22n,
     rt_rmdir: () => -22n,

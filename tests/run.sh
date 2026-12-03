@@ -4127,8 +4127,9 @@ if command -v node >/dev/null 2>&1; then
         grep -q 'FAIL' <<<"$out" && { echo "FAIL js lane test $f: $out"; return 1; }
         return 0
     }
-    for f in enc_test hash_test regexp_test float_test util_test stdlib_test collections_test enum_test defer_test os_test exec_test net_test flaglog_test extra_testutil term_signal_test; do
+    for f in enc_test hash_test regexp_test float_test util_test stdlib_test collections_test enum_test defer_test os_test exec_test net_test flaglog_test extra_testutil term_signal_test os_surfaces_js_test; do
         par "jst-$f" js_test "$f"
+
     done
     par_join "js lane test" || exit 1
     js_trap() {
@@ -4657,6 +4658,103 @@ OXL_RELEASE_BASE="file://$iedir" sh scripts/install-editor.sh list "bad tag" 2>/
 [ "$rc" != 0 ] || { echo "FAIL ie-tag-validation"; exit 1; }
 echo "install-editor.sh ok"
 ;;
+esac
+
+echo "== os surfaces (s7) =="
+# environ/stat/abspath/clipboard/raise surface contract — the two env
+# markers prove environ() delivers name/value pairs intact ('a=b'
+# carries an '=' inside the value)
+# clipboard probes spawn up to 4 external tools with no internal
+# deadline — bound the whole test like archive_hostile above
+out=$(with_timeout 60 env OXL_SURF_ENVTEST="marker-7x" OXL_SURF_ENVEQ='a=b' "$OXL" test tests/os_surfaces_test.oxl) || {
+    printf '%s\n' "$out" >&2
+    exit 1
+}
+printf '%s
+' "$out" >&2
+for t in test_environ test_stat test_abspath test_clipboard test_signal_raise test_suspend_gate; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL os surfaces: $out"; exit 1; }
+done
+# POSIX-only: a real SIGTSTP stop + SIGCONT resume through
+# term.suspend/resume. Job-control signals are discarded for orphaned
+# process groups (no member's parent in a different group of the same
+# session), so the probe must run in its own pgrp while a same-session
+# parent anchors it — a compiled launcher does exactly that, no pty or
+# job-control shell needed (the script(1) pty approach left the group
+# orphaned on macOS CI and SIGTSTP never stopped the probe).
+case "$(uname -s)" in
+MINGW*|MSYS*|CYGWIN*) ;;
+*)
+    "$OXL" build tests/sigtstp_probe.oxl -o "$scratch/tstp$EXE" \
+        || { echo "FAIL tstp build"; exit 1; }
+    cat > "$scratch/tstp-launcher.c" <<'EOF'
+/* fork the probe into its own process group (setpgid before exec),
+ * poll waitpid WUNTRACED for the SIGTSTP stop, SIGCONT it, reap. The
+ * launcher stays in its original group as the non-orphan anchor — a
+ * member's parent in a different group of the same session is what
+ * keeps the new group out of the orphaned-discard rule. */
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <errno.h>
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "usage: launcher PROBE OUT\n"); return 2; }
+    pid_t p = fork();
+    if (p < 0) { perror("fork"); return 2; }
+    if (p == 0) {
+        int fd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); if (fd > 2) close(fd); }
+        setpgid(0, 0);
+        execl(argv[1], argv[1], (char *)0);
+        _exit(127);
+    }
+    int st = 0, stopped = 0;
+    for (int i = 0; i < 400; i++) {
+        pid_t r = waitpid(p, &st, WUNTRACED | WNOHANG);
+        if (r == p) {
+            if (WIFSTOPPED(st)) { stopped = 1; break; }
+            if (WIFEXITED(st) || WIFSIGNALED(st)) break;
+        } else if (r < 0 && errno == ECHILD) break;
+        struct timespec ts = {0, 25000000};
+        nanosleep(&ts, NULL);
+    }
+    if (!stopped) {
+        fprintf(stderr, "probe never stopped\n");
+        kill(p, SIGKILL);
+        waitpid(p, &st, 0);
+        return 3;
+    }
+    kill(p, SIGCONT);
+    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    if (WIFEXITED(st)) return WEXITSTATUS(st);
+    return 4;
+}
+EOF
+    ${CC:-cc} -O1 -o "$scratch/tstp-launcher$EXE" "$scratch/tstp-launcher.c" \
+        || { echo "FAIL tstp launcher build"; exit 1; }
+    src=0
+    "$scratch/tstp-launcher$EXE" "$scratch/tstp$EXE" "$scratch/tstp.out" \
+        > "$scratch/tstp-launcher.out" 2>&1 || src=$?
+    cat "$scratch/tstp-launcher.out" >&2
+    cat "$scratch/tstp.out" >&2 2>/dev/null
+    if [ -s "$scratch/tstp.out" ]; then
+        grep -q "suspend/resume ok" "$scratch/tstp.out" \
+            || { echo "FAIL tstp: $(cat "$scratch/tstp-launcher.out") $(cat "$scratch/tstp.out")"; exit 1; }
+    elif grep -qE "never stopped|FAIL" "$scratch/tstp-launcher.out" 2>/dev/null; then
+        echo "FAIL tstp: $(cat "$scratch/tstp-launcher.out")"
+        exit 1
+    else
+        echo "FAIL tstp: probe produced no output (rc=$src)"
+        exit 1
+    fi
+    ;;
 esac
 
 echo "== net transport (s8) =="

@@ -4590,6 +4590,10 @@ for t in test_ta_one test_ta_two; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL s13 only-tests single: missing $t: $out"; exit 1; }
 done
 grep -q "test_dep_helper" <<<"$out" && { echo "FAIL s13 only-tests single: dep test ran: $out"; exit 1; }
+# the = spelling parses the same way
+out=$("$OXL" test "$tfws/ta" "$tfws/tb" --only-tests=tb) || { printf '%s\n' "$out" >&2; echo "FAIL s13 only-tests="; exit 1; }
+grep -q "test_tb_one ... ok" <<<"$out" || { echo "FAIL s13 only-tests=: missing test_tb_one: $out"; exit 1; }
+grep -q "test_ta_one" <<<"$out" && { echo "FAIL s13 only-tests=: ta ran: $out"; exit 1; }
 # a flag matching no test package is a usage error, not a silent pass
 rc=0
 "$OXL" test "$tfws/ta" --only-tests nope >"$scratch/s13-nomatch.out" 2>&1 || rc=$?

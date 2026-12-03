@@ -1501,7 +1501,7 @@ fn cmd_test() {
             report_diags(r.ck.diags)
             fails = 1
         } else if sel == 0 {
-            eprintln("oxl test: " + src.dir + " skipped (--only-tests " + only + ")")
+            eprintln("oxl test: " + r.ck.root_pkg + " skipped (--only-tests " + only + ")")
         } else {
             res := compile_res(r, 1)
             if res.ok == 1 {

@@ -44612,7 +44612,7 @@ void o_f_cmd_test(void) {
     o_f_report_diags(r->f_ck->f_diags);
     fails = 1LL;
     } else     if ((sel == 0LL)) {
-    o_f_eprintln(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("oxl test: "), src.f_dir), rt_str_lit(" skipped (--only-tests ")), only), rt_str_lit(")")));
+    o_f_eprintln(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("oxl test: "), r->f_ck->f_root_pkg), rt_str_lit(" skipped (--only-tests ")), only), rt_str_lit(")")));
     } else {
     struct o_s_CRes* res = o_f_compile_res(r, 1LL);
     if ((res->f_ok == 1LL)) {

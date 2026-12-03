@@ -43753,7 +43753,7 @@ OxlStr o_f_cc_opt_flag(void) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("-O2");
     }
-    if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_startswith }; ((int (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, o, rt_str_lit("-O")); }) && (rt_len(o) > 2LL))) {
+    if ((((((((((rt_streq(o, rt_str_lit("-O"))) || (rt_streq(o, rt_str_lit("-O0")))) || (rt_streq(o, rt_str_lit("-O1")))) || (rt_streq(o, rt_str_lit("-O2")))) || (rt_streq(o, rt_str_lit("-O3")))) || (rt_streq(o, rt_str_lit("-Os")))) || (rt_streq(o, rt_str_lit("-Oz")))) || (rt_streq(o, rt_str_lit("-Og")))) || (rt_streq(o, rt_str_lit("-Ofast"))))) {
     rt_defer_drain_to(_dmark);
     return o;
     }

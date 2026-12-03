@@ -563,15 +563,18 @@ fn is_macos() -> int {
 
 // the cc/clang optimization level: -O2 by default; OXL_CC_OPT
 // overrides it with a bare level ("0".."3", "s", "z", "g", "fast") or
-// a full -O flag spelling. Test and debug builds rarely need the
-// emitted C optimized — skipping most of cc's -O2 runtime is the
-// cheap half of a fast `oxl test`/`oxl run`.
+// a full -O flag spelling. The whitelist covers every single-token -O
+// spelling cc/clang accept — anything else warns and falls back
+// rather than passing an unintended -O-prefixed flag through.
+// Test and debug builds rarely need the emitted C optimized —
+// skipping most of cc's -O2 runtime is the cheap half of a fast
+// `oxl test`/`oxl run`.
 fn cc_opt_flag() -> str {
     o := os.getenv("OXL_CC_OPT")
     if len(o) == 0 {
         return "-O2"
     }
-    if strings.startswith(o, "-O") && len(o) > 2 {
+    if o == "-O" || o == "-O0" || o == "-O1" || o == "-O2" || o == "-O3" || o == "-Os" || o == "-Oz" || o == "-Og" || o == "-Ofast" {
         return o
     }
     if o == "0" || o == "1" || o == "2" || o == "3" || o == "s" || o == "z" || o == "g" || o == "fast" {

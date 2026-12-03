@@ -8,6 +8,10 @@ import "std/net"
 
 import "std/net/tls"
 
+extern fn rt_sock_poll(fd: int, tmo_ms: int) -> int
+
+extern fn rt_errstr(code: int) -> str
+
 let CLIENT_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
 struct StreamState {
@@ -53,6 +57,7 @@ struct Conn {
     peer_max_concurrent: int,
     goaway: int,
     ctrl_skips: int,
+    pump_wait: int,
 }
 
 struct TLSDialResult {
@@ -107,7 +112,7 @@ fn new_conn_timeout(rw: io.ReadWriter, timeout_fd: int, timeout_ms: int) -> [own
     if timeout_fd >= 0 && timeout_ms > 0 {
         deadline = now_ms() + timeout_ms
     }
-    c := new(Conn{rw: rw, closer: nil, timeout_fd: timeout_fd, deadline_ms: deadline, decoder: decoder, streams: mkslice(StreamState, 0), cancelled_streams: mkslice(int, 0), pending_events: mkslice(Event, 0), pending_bytes: 0, goaway_last_stream: 2147483647, next_stream_id: 1, conn_send_window: 65535, conn_recv_window: 65535, peer_initial_window: 65535, peer_max_frame_size: 16384, local_max_frame_size: 16384, local_max_header_list: 65536, peer_max_header_list: 65536, peer_max_concurrent: 100, goaway: 0, ctrl_skips: 0})
+    c := new(Conn{rw: rw, closer: nil, timeout_fd: timeout_fd, deadline_ms: deadline, decoder: decoder, streams: mkslice(StreamState, 0), cancelled_streams: mkslice(int, 0), pending_events: mkslice(Event, 0), pending_bytes: 0, goaway_last_stream: 2147483647, next_stream_id: 1, conn_send_window: 65535, conn_recv_window: 65535, peer_initial_window: 65535, peer_max_frame_size: 16384, local_max_frame_size: 16384, local_max_header_list: 65536, peer_max_header_list: 65536, peer_max_concurrent: 100, goaway: 0, ctrl_skips: 0, pump_wait: 0})
     e := write_all_deadline(rw, CLIENT_PREFACE as []byte, timeout_fd, deadline)
     if e != nil {
         return nil, errors.wrap("http2: write connection preface", e)
@@ -453,11 +458,28 @@ fn (c mut Conn) send_data(id: int, payload: []byte, end_stream: bool) -> err {
     return nil
 }
 
-fn (c mut Conn) send_body(id: int, payload: []byte) -> err {
-    if len(payload) == 0 {
-        return c.send_data(id, mkslice(byte, 0), true)
-    }
+// — outbound flow-control pump —
+// send-side DATA carries no internal buffer: the caller's payload is
+// the backlog. While the connection- or stream-level send window is
+// exhausted the pump reads inbound frames — WINDOW_UPDATEs land in
+// the window accounting inline; every other frame is queued for the
+// consumer via queue_event (bounded at 100 events / 65536 bytes, so a
+// peer flooding non-window traffic while we wait for credit trips
+// "pending event limit exceeded" rather than growing unboundedly).
+// An RST_STREAM on this stream, or a GOAWAY that excludes it, fails
+// the write; a GOAWAY that still covers it lets the write finish.
+fn (c mut Conn) pump_unwait() {
+    c.pump_wait = 0
+}
+
+fn (c mut Conn) pump_data(id: int, payload: []byte, end_stream: bool) -> err {
     pos := 0
+    // one defer for the whole pump: pump_wait toggles per wait
+    // iteration, and a cancel-unwind through read_event must not
+    // leave it set — a stale kind-8 synthesis would corrupt every
+    // later consumer read on this conn. Function-scoped defer
+    // inside the loop would accumulate one entry per WINDOW_UPDATE.
+    defer c.pump_unwait()
     for pos < len(payload) {
         i := stream_index(c, id)
         if i < 0 || c.streams[i].local_closed != 0 {
@@ -471,9 +493,17 @@ fn (c mut Conn) send_body(id: int, payload: []byte) -> err {
             available = c.peer_max_frame_size
         }
         if available <= 0 {
+            // pump_wait asks read_event to surface WINDOW_UPDATEs —
+            // the window credit IS the wake-up the pump is waiting
+            // for; normal consumers never see the synthetic event.
+            c.pump_wait = 1
             [event, re] = c.read_event()
+            c.pump_wait = 0
             if re != nil {
                 return re
+            }
+            if event.kind == 8 {
+                continue
             }
             qe := c.queue_event(event)
             if qe != nil {
@@ -491,14 +521,47 @@ fn (c mut Conn) send_body(id: int, payload: []byte) -> err {
         if n > available {
             n = available
         }
-        end_stream := pos + n == len(payload)
-        e := c.send_data(id, payload[pos:pos + n], end_stream)
+        last := pos + n == len(payload)
+        e := c.send_data(id, payload[pos:pos + n], last && end_stream)
         if e != nil {
             return e
         }
         pos = pos + n
+        // productive sends prove the peer is healthy — reset the
+        // cumulative control-frame bound so a long body fed by many
+        // small legal WINDOW_UPDATEs can't trip the flood cap
+        c.ctrl_skips = 0
     }
     return nil
+}
+
+/// send_body pumps payload with END_STREAM. While the peer's windows
+/// are exhausted the pump queues inbound non-window frames — bounded
+/// at 100 events / 65536 bytes — so a peer flooding traffic ahead of
+/// its WINDOW_UPDATEs fails the write with "pending event limit
+/// exceeded" rather than stalling forever.
+fn (c mut Conn) send_body(id: int, payload: []byte) -> err {
+    if len(payload) == 0 {
+        return c.send_data(id, mkslice(byte, 0), true)
+    }
+    return c.pump_data(id, payload, true)
+}
+
+/// send_stream_data pumps payload without END_STREAM — callers that
+/// write a stream incrementally (streaming RPCs, owned transports)
+/// use it for every chunk and close with send_data(_, empty, true)
+/// or send_body once finished.
+fn (c mut Conn) send_stream_data(id: int, payload: []byte) -> err {
+    if len(payload) == 0 {
+        // still validate — an empty chunk on a dead stream is a bug,
+        // not a no-op (send_data/pump_data agree)
+        i := stream_index(c, id)
+        if i < 0 || c.streams[i].local_closed != 0 {
+            return errors.new("http2: stream closed")
+        }
+        return nil
+    }
+    return c.pump_data(id, payload, false)
 }
 
 fn (c mut Conn) update_window(id: int, n: int) -> err {
@@ -571,6 +634,63 @@ fn (c mut Conn) next_event() -> [Event, err] {
     return c.read_event()
 }
 
+/// readable reports whether a next_event call has work without
+/// blocking on the transport: true when events are already queued or
+/// the socket has bytes pending. On TLS conns the check is at the
+/// ciphertext level — bytes pending, not a whole decodable frame. A
+/// conn without a pollable fd (timeout_fd < 0, e.g. an in-memory
+/// transport) can only report queued events. Readiness is
+/// TRANSPORT-level, not event-level: a partial frame makes this true
+/// while next_event() still blocks. On TLS conns the probe is at the
+/// ciphertext layer — decrypted bytes buffered inside the TLS session
+/// are invisible here, so this can report false while a buffered
+/// plaintext event waits; drain via next_event() when that matters.
+fn (c ref Conn) readable() -> bool {
+    if len(c.pending_events) > 0 {
+        return true
+    }
+    if c.timeout_fd < 0 {
+        return false
+    }
+    return rt_sock_poll(c.timeout_fd, 0) > 0
+}
+
+/// poll_read waits up to timeout_ms for the transport to become
+/// readable: 1 when an event is queued or bytes are pending, 0 when
+/// the wait timed out, err on failure. The wait is clamped to the
+/// conn's read deadline when one is armed. Readiness is
+/// TRANSPORT-level (a partial frame counts) and, on TLS conns,
+/// ciphertext-level — plaintext buffered inside the TLS session is
+/// invisible, so 0 does not prove next_event() would block. The call
+/// blocks the calling worker for the full timeout; it is a polling
+/// primitive, not a suspending wait.
+fn (c ref Conn) poll_read(timeout_ms: int) -> [int, err] {
+    if len(c.pending_events) > 0 {
+        return 1, nil
+    }
+    if timeout_ms < 0 {
+        return 0, errors.new("http2: negative poll timeout")
+    }
+    if c.timeout_fd < 0 {
+        return 0, errors.new("http2: connection transport is not pollable")
+    }
+    tmo := timeout_ms
+    if c.deadline_ms > 0 {
+        rem := c.deadline_ms - now_ms()
+        if rem <= 0 {
+            return 0, errors.new("http2: read deadline exceeded")
+        }
+        if rem < tmo {
+            tmo = rem
+        }
+    }
+    n := rt_sock_poll(c.timeout_fd, tmo)
+    if n < 0 {
+        return 0, errors.new("http2: transport poll: " + rt_errstr(0 - n))
+    }
+    return n, nil
+}
+
 fn (c mut Conn) read_event() -> [Event, err] {
     skips := 0
     for true {
@@ -595,6 +715,17 @@ fn (c mut Conn) read_event() -> [Event, err] {
                 e = c.write_frame(FrameHeader{length: 0, kind: 4, flags: 1, stream_id: 0}, mkslice(byte, 0))
                 if e != nil {
                     return bad_event(e)
+                }
+                // SETTINGS_INITIAL_WINDOW_SIZE grants stream send
+                // credit exactly like WINDOW_UPDATE — a pump waiting
+                // on window must wake on it too, or a peer that
+                // adjusts windows mid-upload leaves the write asleep
+                if c.pump_wait != 0 {
+                    c.ctrl_skips = c.ctrl_skips + 1
+                    if c.ctrl_skips > 65536 {
+                        return bad_event(errors.new("http2: control frame flood"))
+                    }
+                    return Event{last_stream_id: 0, flow_bytes: 0, stream_id: 0, kind: 8, flags: h.flags, trailers: false, headers: mkslice(Header, 0), payload: mkslice(byte, 0)}, nil
                 }
             } else if h.length != 0 {
                 return bad_event(errors.new("http2: SETTINGS ack with payload"))
@@ -635,6 +766,17 @@ fn (c mut Conn) read_event() -> [Event, err] {
                 } else if h.stream_id >= c.next_stream_id {
                     return bad_event(errors.new("http2: WINDOW_UPDATE on idle stream"))
                 }
+            }
+            if c.pump_wait != 0 {
+                // the flood bound must still apply while pumping —
+                // WINDOW_UPDATEs that don't unblock the bottleneck
+                // window would otherwise loop forever, one frame per
+                // read_event with a fresh skips counter
+                c.ctrl_skips = c.ctrl_skips + 1
+                if c.ctrl_skips > 65536 {
+                    return bad_event(errors.new("http2: control frame flood"))
+                }
+                return Event{last_stream_id: 0, flow_bytes: increment, stream_id: h.stream_id, kind: 8, flags: h.flags, trailers: false, headers: mkslice(Header, 0), payload: mkslice(byte, 0)}, nil
             }
         } else if h.kind == 7 {
             if h.stream_id != 0 || h.length < 8 {
@@ -696,10 +838,18 @@ fn (c mut Conn) read_event() -> [Event, err] {
             }
             block := hpack_append(mkslice(byte, 0), fragment)
             end_headers := (h.flags & 4) != 0
+            // frame-count bound alongside the byte cap: empty
+            // CONTINUATIONs add nothing to block, so a peer dripping
+            // zero-length fragments would otherwise loop forever
+            cont_frames := 0
             for !end_headers {
                 [cont, ce] = read_frame_deadline(c.rw, c.local_max_frame_size, c.timeout_fd, c.deadline_ms)
                 if ce != nil || cont.header.kind != 9 || cont.header.stream_id != h.stream_id {
                     return bad_event(errors.new("http2: invalid CONTINUATION sequence"))
+                }
+                cont_frames = cont_frames + 1
+                if cont_frames > 1024 {
+                    return bad_event(errors.new("http2: CONTINUATION frame flood"))
                 }
                 block = hpack_append(block, cont.payload)
                 if len(block) > c.local_max_header_list {

@@ -81,7 +81,7 @@ ok(rf && rf.u8 instanceof Uint8Array && rf.len === 0, 'rt_readfile empty u8')
 const trappers = [
   'rt_proc_run', 'rt_proc_output', 'rt_sock_open', 'rt_sock_listen',
   'rt_sock_accept', 'rt_sock_close', 'rt_sock_read', 'rt_sock_write',
-  'rt_sock_port', 'rt_sock_connect_ipv4', 'rt_bind_any',
+  'rt_sock_port', 'rt_sock_poll', 'rt_sock_connect_ipv4', 'rt_bind_any',
   'rt_set_reuseaddr', 'rt_set_rcvtimo', 'rt_set_rcvtimo_ms',
   'rt_set_sndtimo', 'rt_lookup_start',
   'rt_sqlite_open', 'rt_sqlite_exec', 'rt_sqlite_query',

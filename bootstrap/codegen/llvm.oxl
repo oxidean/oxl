@@ -1247,6 +1247,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_set_sndtimo" {
         d = "i64 @rt_set_sndtimo(i64, i64)"
     }
+    if name == "rt_sock_poll" {
+        d = "i64 @rt_sock_poll(i64, i64)"
+    }
     // — sqlite shims --
     if name == "rt_sqlite_open" {
         d = "ptr @rt_sqlite_open(ptr)"
@@ -7416,17 +7419,19 @@ fn lunit(g: mut G, band: int, text: str, sym: str) -> int {
 }
 
 // emit one band's live artifacts in unit order — dead bodies/types/
-// declares vanish here (the lane's G1 payoff)
-fn lout_band(g: mut G, band: int) -> str {
-    out := ""
+// declares vanish here (the lane's G1 payoff). Returns the pieces as
+// a parts list, not joined text: a per-artifact `out + chunk` chain
+// pins every prefix in the scope — O(units × emit) retained (#232).
+fn lout_band(g: mut G, band: int) -> []str {
+    parts := mkslice(str, 0)
     i := 0
     for i < len(g.units) {
         if g.live[i] != 0 && g.lub[i].band == band {
-            out = out + lband_at(g, band, g.lub[i].idx)
+            parts = push(parts, lband_at(g, band, g.lub[i].idx))
         }
         i = i + 1
     }
-    return out
+    return parts
 }
 
 // One pass: named types first (enums before structs — a struct member
@@ -7861,43 +7866,46 @@ fn emit_llvm(r: own check.CkRes, testm: int, abiov: int) -> str {
     }
 
     // ---------- module text ----------
-    out := "; oxl — llvm lane\n"
-    out = out + "%OxlStr = type { ptr, i64 }\n"
-    out = out + "%RtSlice = type { ptr, i64, i64, i64 }\n"
-    out = out + "%RtFnv = type { ptr, ptr }\n"
-    out = out + "%RtIface = type { ptr, ptr }\n"
+    // one parts list, one wjoin — a per-piece `out + chunk` chain pins
+    // every prefix in the scope: O(pieces × emit bytes) retained (#232)
+    parts := mkslice(str, 0)
+    parts = push(parts, "; oxl — llvm lane\n")
+    parts = push(parts, "%OxlStr = type { ptr, i64 }\n")
+    parts = push(parts, "%RtSlice = type { ptr, i64, i64, i64 }\n")
+    parts = push(parts, "%RtFnv = type { ptr, ptr }\n")
+    parts = push(parts, "%RtIface = type { ptr, ptr }\n")
     // rt.c's rt_desc_* externs reference the descriptor table — the
     // lane emits the unpopulated stub (tdesc intrinsics trap below)
-    out = out + "%RtTypeDesc = type { ptr, i8, i64, i64, i64, ptr, i64, i64, i64, ptr, i64 }\n"
-    out = out + "@o_desc_tab = constant [0 x %RtTypeDesc] zeroinitializer\n"
-    out = out + "@o_desc_tab_n = constant i64 0\n"
+    parts = push(parts, "%RtTypeDesc = type { ptr, i8, i64, i64, i64, ptr, i64, i64, i64, ptr, i64 }\n")
+    parts = push(parts, "@o_desc_tab = constant [0 x %RtTypeDesc] zeroinitializer\n")
+    parts = push(parts, "@o_desc_tab_n = constant i64 0\n")
     if g.ltsd == 1 {
-        out = out + "@tls_scope = external thread_local global ptr\n"
+        parts = push(parts, "@tls_scope = external thread_local global ptr\n")
     }
-    out = out + lout_band(g, 0)
-    out = out + lout_band(g, 1)
-    out = out + lout_band(g, 2)
+    parts = band_push(parts, lout_band(g, 0))
+    parts = band_push(parts, lout_band(g, 1))
+    parts = band_push(parts, lout_band(g, 2))
     // string literals collected during emission (g.head holds them)
     i = 0
     for i < len(g.head) {
-        out = out + g.head[i]
+        parts = push(parts, g.head[i])
         i = i + 1
     }
     // declares + bodies + helpers — all band-filtered by the mark,
     // so only artifacts a live root chain spells reach the module
-    out = out + lout_band(g, 13)
-    out = out + lout_band(g, 14)
-    out = out + "\n"
-    out = out + lout_band(g, 7)
-    out = out + lout_band(g, 9)
-    out = out + lout_band(g, 11)
-    out = out + lout_band(g, 3)
-    out = out + lout_band(g, 4)
-    out = out + lout_band(g, 8)
-    out = out + lout_band(g, 10)
-    out = out + lout_band(g, 12)
-    out = out + lout_band(g, 5)
-    out = out + lout_band(g, 6)
-    out = out + main_txt
-    return out
+    parts = band_push(parts, lout_band(g, 13))
+    parts = band_push(parts, lout_band(g, 14))
+    parts = push(parts, "\n")
+    parts = band_push(parts, lout_band(g, 7))
+    parts = band_push(parts, lout_band(g, 9))
+    parts = band_push(parts, lout_band(g, 11))
+    parts = band_push(parts, lout_band(g, 3))
+    parts = band_push(parts, lout_band(g, 4))
+    parts = band_push(parts, lout_band(g, 8))
+    parts = band_push(parts, lout_band(g, 10))
+    parts = band_push(parts, lout_band(g, 12))
+    parts = band_push(parts, lout_band(g, 5))
+    parts = band_push(parts, lout_band(g, 6))
+    parts = push(parts, main_txt)
+    return wjoin(parts)
 }

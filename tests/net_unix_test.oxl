@@ -1,0 +1,125 @@
+package main
+
+// Unix-domain socket coverage (#236) — the JS lane's socket natives
+// are trap21 stubs so this stays native-only, and run.sh gates the
+// Git Bash leg if the environment can't exercise AF_UNIX.
+import "std/net"
+
+import "std/testing"
+
+import "std/errors"
+
+import "std/os"
+
+fn ck(e: err, m: str) {
+    testing.expect(e == nil, m + ": " + errors.msg(e))
+}
+
+fn echo_once(path: str, ready: shared) {
+    [l, le] = net.listen_unix(path)
+    if le != nil {
+        sset(ready, -1)
+        return
+    }
+    sset(ready, 1)
+    // SO_RCVTIMEO doubles as the accept deadline — a missing client
+    // turns into an accept error instead of a join that never lands
+    set_rcvtimo(l.rawfd(), 10)
+    [c, ae] = l.accept()
+    if ae != nil {
+        l.close()
+        return
+    }
+    b := mkslice(byte, 64)
+    [n, e] = c.read(b)
+    if n > 0 {
+        [nw, we] = c.write(b[0:n])
+    }
+    c.close()
+    l.close()
+}
+
+fn test_unix_echo() {
+    path := "oxl-unix-echo-" + itoa(now_ms()) + ".sock"
+    ready := mkshared(0)
+    spawnBlocking echo_once(path, ready)
+    i := 0
+    for sget(ready) == 0 && i < 500 {
+        usleep(10000)
+        i = i + 1
+    }
+    testing.expect(sget(ready) == 1, "unix listener bound")
+    if sget(ready) != 1 {
+        os.remove(path)
+        return
+    }
+    // the bound node exists on the filesystem while the listener lives
+    testing.expect(os.exists(path), "socket node exists after bind")
+    [c, e] = net.dial_unix_timeout(path, 5000)
+    ck(e, "dial_unix")
+    if e != nil {
+        os.remove(path)
+        return
+    }
+    [nw, we] = c.write("ping" as []byte)
+    ck(we, "unix write")
+    testing.expect(nw == 4, "unix write count")
+    b := mkslice(byte, 64)
+    [nr, re] = c.read(b)
+    ck(re, "unix read")
+    got := b[0:nr] as str
+    testing.expect(got == "ping", "unix echo round-trip got " + got)
+    c.close()
+    // close on the listener removes the bound node — the echo fn may
+    // still be draining; poll briefly for the unlink
+    i = 0
+    for os.exists(path) && i < 500 {
+        usleep(10000)
+        i = i + 1
+    }
+    testing.expect(!os.exists(path), "socket node removed after close")
+    os.remove(path)
+}
+
+fn test_unix_rebind() {
+    // a regular file at the path must NOT be unlinked or stolen —
+    // bind fails honestly and the file's bytes survive
+    path := "oxl-unix-rebind-" + itoa(now_ms()) + ".sock"
+    writefile(path, "stale")
+    [l, e] = net.listen_unix(path)
+    testing.expect(e != nil, "listen over regular file errs")
+    testing.expect(os.exists(path), "regular file preserved")
+    testing.expect_streq(os.readfile_(path), "stale", "file contents intact")
+    os.remove(path)
+
+    // a LIVE listener's node is not stolen either — second bind errs
+    path2 := "oxl-unix-live-" + itoa(now_ms()) + ".sock"
+    [l1, e1] = net.listen_unix(path2)
+    ck(e1, "first listen")
+    if e1 != nil {
+        os.remove(path2)
+        return
+    }
+    [l2, e2] = net.listen_unix(path2)
+    testing.expect(e2 != nil, "second listen over live socket errs")
+    l1.close()
+    // after close the node is gone — a fresh bind works
+    [l3, e3] = net.listen_unix(path2)
+    ck(e3, "listen after close")
+    if e3 == nil {
+        l3.close()
+    }
+    os.remove(path2)
+}
+
+fn test_unix_refused() {
+    [c, e] = net.dial_unix_timeout("oxl-unix-no-such-" + itoa(now_ms()) + ".sock", 500)
+    testing.expect(e != nil, "dial missing unix socket gives err")
+    // a Conn returned through the type composes with tls.client by
+    // construction — dial_unix returns the same net.Conn tls wraps
+    c.close()
+}
+
+fn main() {
+    exit(0)
+}

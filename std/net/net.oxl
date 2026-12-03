@@ -437,3 +437,371 @@ fn (c mut Conn) aswriter() -> io.Writer {
 fn (c mut Conn) asreadwriter() -> io.ReadWriter {
     return c
 }
+
+// ---- unix-domain stream sockets -------------------------------------------
+// AF_UNIX dial/listen/accept (#236). A unix conn is a plain fd, so it IS
+// a Conn: tls.client, http and every io.Reader/Writer consumer compose
+// unchanged. The listener is its own type only because port() has no
+// meaning on a path-bound socket — accept still hands back Conn.
+extern fn rt_sock_unix_bind(fd: int, path: str) -> int
+
+extern fn rt_sock_unix_connect(fd: int, path: str, tmo_ms: int) -> int
+
+extern fn rt_sock_unix_unlink(path: str) -> int
+
+/// UnixListener is a bound, listening unix-domain socket. `path` rides
+/// in the struct so close() can remove the filesystem node — copies
+/// share the same close latch as Conn/Listener.
+struct UnixListener { fd: int, st: shared, g: int, path: str }
+
+fn mkulisten(fd: int, path: str) -> UnixListener {
+    st := rt_latch_alloc()
+    return UnixListener{fd: fd, st: st, g: sget(st), path: path}
+}
+
+/// dial_unix connects to the unix stream socket bound at path —
+/// dial's 30s connect budget applies.
+fn dial_unix(path: str) -> [Conn, err] {
+    return dial_unix_timeout(path, 30000)
+}
+
+/// dial_unix_timeout is dial_unix with a caller-set connect deadline.
+/// The runtime does the nonblock+poll-for-writable dance — a unix peer
+/// whose listen queue is wedged would otherwise hang the connect.
+fn dial_unix_timeout(path: str, tmo_ms: int) -> [Conn, err] {
+    fd := rt_sock_open(1, 1, 0) // AF_UNIX, SOCK_STREAM
+    if fd < 0 {
+        return Conn{fd: -1, st: dead_st, g: 0}, errors.new("net: dial_unix: socket failed")
+    }
+    rc := rt_sock_unix_connect(fd, path, tmo_ms)
+    if rc != 0 {
+        rt_sock_close(fd)
+        return Conn{fd: -1, st: dead_st, g: 0}, errors.new("net: dial_unix: connect " + path + ": " + rt_errstr(0 - rc))
+    }
+    return mkconn(fd), nil
+}
+
+/// listen_unix binds path and listens — a stale socket file at path is
+/// removed before bind (restart-over-live-traffic recovery, Go's
+/// ListenUnix contract) and close() removes the node it bound.
+fn listen_unix(path: str) -> [UnixListener, err] {
+    fd := rt_sock_open(1, 1, 0)
+    if fd < 0 {
+        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: socket failed")
+    }
+    brc := rt_sock_unix_bind(fd, path)
+    if brc != 0 {
+        rt_sock_close(fd)
+        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: bind failed on " + path + ": " + rt_errstr(0 - brc))
+    }
+    lrc := rt_sock_listen(fd, 64)
+    if lrc != 0 {
+        rt_sock_close(fd)
+        rt_sock_unix_unlink(path)
+        return UnixListener{fd: -1, st: dead_st, g: 0, path: ""}, errors.new("net: listen_unix: listen failed on " + path + ": " + rt_errstr(0 - lrc))
+    }
+    return mkulisten(fd, path), nil
+}
+
+/// accept returns the next inbound connection as a plain Conn.
+fn (l mut UnixListener) accept() -> [Conn, err] {
+    fd := rt_sock_accept(l.fd)
+    if fd < 0 {
+        return Conn{fd: -1, st: dead_st, g: 0}, errors.new("net: accept failed")
+    }
+    return mkconn(fd), nil
+}
+
+/// close releases the listener and removes the bound socket file —
+/// safe to call twice (the shared latch decides once across copies);
+/// a copy closed earlier leaves a stale but harmless unlink.
+fn (l mut UnixListener) close() -> err {
+    if l.fd < 0 {
+        return nil
+    }
+    if scas(l.st, l.g, l.g + 1) != l.g {
+        return nil
+    }
+    rt_sock_close(l.fd)
+    l.fd = -1
+    // removes the node only when it is a socket — a mutated path can
+    // never turn close() into arbitrary file deletion
+    rt_sock_unix_unlink(l.path)
+    rt_latch_free(l.st)
+    return nil
+}
+
+/// rawfd exposes the listener socket — set_rcvtimo* doubles as the
+/// accept deadline, same escape hatch as Listener.rawfd.
+fn (l ref UnixListener) rawfd() -> int {
+    return l.fd
+}
+
+// ---- UDP datagrams ---------------------------------------------------------
+// Bounded datagram transport — the QUIC prerequisite per the #219
+// architecture spike. One UDPConn covers addressed (sendto/recvfrom)
+// and connected (dial_udp + read/write) operation. IPv4-only for this
+// release — deliberate: the resolver and every sockaddr shim are
+// AF_INET today, and UDPAddr hides the wire form so a later ip6
+// extension doesn't break callers. Receive waits are kernel-blocked
+// under SO_RCVTIMEO — deadlines with no poll loop.
+extern fn rt_sock_sendto(fd: int, b: []byte, ip: int, port: int) -> int
+
+extern fn rt_sock_recvfrom(fd: int, b: []byte, addr: []byte) -> int
+
+extern fn rt_sock_udp_connect(fd: int, ip: int, port: int) -> int
+
+extern fn rt_sock_name(fd: int, addr: []byte) -> int
+
+extern fn rt_sock_peer(fd: int, addr: []byte) -> int
+
+extern fn rt_sock_err_class(code: int) -> int
+
+/// max_datagram is the largest legal UDP payload — a receive buffer
+/// this size can never see a truncated datagram.
+let max_datagram = 65535
+
+/// UDPAddr is a resolved IPv4 destination — ip is the packed h32
+/// parse_ipv4 produces ("a.b.c.d" -> a<<24|b<<16|c<<8|d). Resolve once
+/// via udp_addr, then sendto stays a pure syscall per datagram.
+struct UDPAddr { ip: int, port: int }
+
+/// UDPConn is a bound or connected UDP socket — Conn's shared
+/// close-latch idiom; `conn` records connect() state so read/write vs
+/// sendto misuse fails locally instead of surfacing EISCONN.
+struct UDPConn { fd: int, st: shared, g: int, conn: int }
+
+fn mkudp(fd: int, conn: int) -> UDPConn {
+    st := rt_latch_alloc()
+    return UDPConn{fd: fd, st: st, g: sget(st), conn: conn}
+}
+
+fn badudp() -> UDPConn {
+    return UDPConn{fd: -1, st: dead_st, g: 0, conn: 0}
+}
+
+/// ipstr formats a packed h32 as "a.b.c.d".
+fn ipstr(ip: int) -> str {
+    return itoa(ip / 16777216 % 256) + "." + itoa(ip / 65536 % 256) + "." + itoa(ip / 256 % 256) + "." + itoa(ip % 256)
+}
+
+/// str renders the address "a.b.c.d:port".
+fn (a ref UDPAddr) str() -> str {
+    return ipstr(a.ip) + ":" + itoa(a.port)
+}
+
+/// udp_addr resolves host (dotted literal or resolvable name) + port
+/// once — the 30s lookup budget matches dial's.
+fn udp_addr(host: str, port: int) -> [UDPAddr, err] {
+    if port <= 0 || port > 65535 {
+        return UDPAddr{ip: 0, port: 0}, errors.new("net: udp: bad port " + itoa(port))
+    }
+    [ip, e] = lookup_ipv4(host, 30000)
+    if e != nil {
+        return UDPAddr{ip: 0, port: 0}, e
+    }
+    return UDPAddr{ip: ip, port: port}, nil
+}
+
+/// listen_udp binds INADDR_ANY:port for addressed operation — port 0
+/// picks an ephemeral port local_addr() reports.
+fn listen_udp(port: int) -> [UDPConn, err] {
+    if port < 0 || port > 65535 {
+        return badudp(), errors.new("net: udp: bad port " + itoa(port))
+    }
+    fd := rt_sock_open(2, 2, 0) // AF_INET, SOCK_DGRAM
+    if fd < 0 {
+        return badudp(), errors.new("net: udp: socket failed")
+    }
+    brc := rt_bind_any(fd, port)
+    if brc != 0 {
+        rt_sock_close(fd)
+        return badudp(), errors.new("net: udp: bind failed on :" + itoa(port) + ": " + rt_errstr(0 - brc))
+    }
+    return mkudp(fd, 0), nil
+}
+
+/// dial_udp opens a UDP socket connected to host:port — connect() on a
+/// datagram socket fixes the default peer and filters inbound traffic;
+/// no handshake happens. read/write become the I/O path (sendto is
+/// rejected); a peer's ICMP-unreachable answer surfaces later as a
+/// read/write error, never at send time.
+fn dial_udp(host: str, port: int) -> [UDPConn, err] {
+    if port <= 0 || port > 65535 {
+        return badudp(), errors.new("net: udp: bad port " + itoa(port))
+    }
+    [ip, e] = lookup_ipv4(host, 30000)
+    if e != nil {
+        return badudp(), e
+    }
+    fd := rt_sock_open(2, 2, 0)
+    if fd < 0 {
+        return badudp(), errors.new("net: udp: socket failed")
+    }
+    crc := rt_sock_udp_connect(fd, ip, port)
+    if crc != 0 {
+        rt_sock_close(fd)
+        return badudp(), errors.new("net: udp: connect " + host + ":" + itoa(port) + " failed: " + rt_errstr(0 - crc))
+    }
+    return mkudp(fd, 1), nil
+}
+
+// dec_addr decodes the rt-side 6-byte capture [ip be32][port be16] —
+// one wire format serves recvfrom/name/peer.
+fn dec_addr(b: []byte) -> UDPAddr {
+    ip := b[0] as int * 16777216 + b[1] as int * 65536 + b[2] as int * 256 + b[3] as int
+    port := b[4] as int * 256 + b[5] as int
+    return UDPAddr{ip: ip, port: port}
+}
+
+/// sendto transmits b as one datagram to a — fire-and-forget: an
+/// unreachable peer's ICMP answer can't fail the call (on a connected
+/// socket it would surface on the NEXT read/write). Rejected outright
+/// on connected conns; use write.
+fn (c mut UDPConn) sendto(b: []byte, a: UDPAddr) -> [int, err] {
+    if c.conn != 0 {
+        return 0, errors.new("net: udp: sendto on connected conn")
+    }
+    // UDPAddr is a public struct — a hand-built value must not wrap
+    // the port/ip casts inside rt_get_addr4
+    if a.port <= 0 || a.port > 65535 {
+        return 0, errors.new("net: udp: sendto: bad port " + itoa(a.port))
+    }
+    if a.ip < 0 || a.ip > 4294967295 {
+        return 0, errors.new("net: udp: sendto: bad ip")
+    }
+    n := rt_sock_sendto(c.fd, b, a.ip, a.port)
+    if n < 0 {
+        return 0, errors.new("net: udp: sendto: " + rt_errstr(0 - n))
+    }
+    return n, nil
+}
+
+/// Dgram is recvfrom's result — n bytes of the datagram in the
+/// caller's buffer, from naming the sender (the echo reply target).
+struct Dgram { n: int, from: UDPAddr }
+
+/// recvfrom reads one datagram into b — [Dgram, nil] normally.
+/// Documented edges: a datagram larger than b is a LOUD error, not a
+/// silent clip — err reports "datagram larger than buffer", the prefix
+/// still sits in b (d.n = len(b)), and callers must size buffers for
+/// the expected bound (max_datagram covers every legal payload); a
+/// set receive deadline expires into the interned timeout err
+/// is_timeout recognizes; EINTR is retried inside the shim and never
+/// surfaces.
+fn (c mut UDPConn) recvfrom(b: []byte) -> [Dgram, err] {
+    ab := mkslice(byte, 8)
+    n := rt_sock_recvfrom(c.fd, b, ab)
+    if n < 0 {
+        cl := rt_sock_err_class(0 - n)
+        if cl == 1 {
+            return Dgram{n: 0, from: UDPAddr{ip: 0, port: 0}}, errors.new("net: udp: timed out")
+        }
+        if cl == 2 {
+            return Dgram{n: len(b), from: dec_addr(ab)}, errors.new("net: udp: recvfrom: datagram larger than buffer")
+        }
+        return Dgram{n: 0, from: UDPAddr{ip: 0, port: 0}}, errors.new("net: udp: recvfrom: " + rt_errstr(0 - n))
+    }
+    return Dgram{n: n, from: dec_addr(ab)}, nil
+}
+
+/// read is the connected-mode receive — one datagram into b; requires
+/// dial_udp ("not connected" otherwise). Routed through recvfrom
+/// kernel-side so truncation and timeout semantics match recvfrom's
+/// exactly — the peer address is captured and discarded (the kernel
+/// already filtered to the connected peer).
+fn (c mut UDPConn) read(b: []byte) -> [int, err] {
+    if c.conn == 0 {
+        return 0, errors.new("net: udp: not connected")
+    }
+    ab := mkslice(byte, 8)
+    n := rt_sock_recvfrom(c.fd, b, ab)
+    if n < 0 {
+        cl := rt_sock_err_class(0 - n)
+        if cl == 1 {
+            return 0, errors.new("net: udp: timed out")
+        }
+        if cl == 2 {
+            return len(b), errors.new("net: udp: read: datagram larger than buffer")
+        }
+        return 0, errors.new("net: udp: read: " + rt_errstr(0 - n))
+    }
+    return n, nil
+}
+
+/// write transmits b as one datagram to the connected peer — the whole
+/// buffer is one datagram; requires dial_udp.
+fn (c mut UDPConn) write(b: []byte) -> [int, err] {
+    if c.conn == 0 {
+        return 0, errors.new("net: udp: not connected")
+    }
+    n := rt_sock_write(c.fd, b)
+    if n < 0 {
+        return 0, errors.new("net: udp: write: " + rt_errstr(0 - n))
+    }
+    return n, nil
+}
+
+/// local_addr reports the bound address — the port is what callers
+/// want after listen_udp(0); ip is 0.0.0.0 for a wildcard bind.
+fn (c ref UDPConn) local_addr() -> UDPAddr {
+    ab := mkslice(byte, 8)
+    if rt_sock_name(c.fd, ab) != 0 {
+        return UDPAddr{ip: 0, port: 0}
+    }
+    return dec_addr(ab)
+}
+
+/// remote_addr reports the connected peer — 0.0.0.0:0 on an
+/// unconnected conn (there is no peer to ask).
+fn (c ref UDPConn) remote_addr() -> UDPAddr {
+    if c.conn == 0 {
+        return UDPAddr{ip: 0, port: 0}
+    }
+    ab := mkslice(byte, 8)
+    if rt_sock_peer(c.fd, ab) != 0 {
+        return UDPAddr{ip: 0, port: 0}
+    }
+    return dec_addr(ab)
+}
+
+/// set_recv_deadline_ms bounds every subsequent receive — kernel-side
+/// SO_RCVTIMEO: the wait parks in the kernel for blocking-pool
+/// callers, it never spins; 0 clears. Expired receives report the
+/// interned "net: udp: timed out" err.
+fn (c mut UDPConn) set_recv_deadline_ms(ms: int) -> err {
+    if ms < 0 {
+        return errors.new("net: udp: negative deadline")
+    }
+    if set_rcvtimo_ms(c.fd, ms) != 0 {
+        return errors.new("net: udp: set_recv_deadline_ms failed")
+    }
+    return nil
+}
+
+/// close releases the socket — safe to call twice (the shared latch
+/// decides once across every copy).
+fn (c mut UDPConn) close() -> err {
+    if c.fd < 0 {
+        return nil
+    }
+    if scas(c.st, c.g, c.g + 1) != c.g {
+        return nil
+    }
+    rt_sock_close(c.fd)
+    c.fd = -1
+    rt_latch_free(c.st)
+    return nil
+}
+
+/// rawfd exposes the socket — escape hatch for fd-level builtins.
+fn (c ref UDPConn) rawfd() -> int {
+    return c.fd
+}
+
+/// is_timeout reports whether e is a UDP receive-deadline expiry —
+/// recvfrom and read both produce the interned "net: udp: timed out"
+/// text, so this is a plain code compare.
+fn is_timeout(e: err) -> bool {
+    return e == errors.new("net: udp: timed out")
+}

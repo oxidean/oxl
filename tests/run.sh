@@ -133,6 +133,22 @@ diff "$scratch/drv1.c" "$scratch/drv2.c" >/dev/null || { echo "FAIL driver C fix
 diff "$scratch/drv0.c" bootstrap/stage0/oxl.c >/dev/null || { echo "FAIL stage-0 snapshot stale: regenerate with scripts/stage0.sh emit"; diff "$scratch/drv0.c" bootstrap/stage0/oxl.c | head -20; exit 1; }
 OXL="$SELFOXL"
 
+# the bootstrap tools below are invoked dozens of times each — `oxl
+# run` would re-emit and recompile the tool on every call (~50s each
+# on the windows leg). Build each once up front; the sections exec
+# the binaries directly.
+for bt in codegen check lex parse; do
+    "$OXL" build "bootstrap/cmd/$bt" -o "$scratch/bt-$bt$EXE" || { echo "FAIL bootstrap tool build: $bt"; exit 1; }
+done
+CGENEXE="$scratch/bt-codegen$EXE"
+CHKEXE="$scratch/bt-check$EXE"
+LEXEXE="$scratch/bt-lex$EXE"
+PARSEEXE="$scratch/bt-parse$EXE"
+# tests/tls/interop.oxl is the client side of ~20 probe scenarios —
+# same recompile-per-call waste, one build up front
+"$OXL" build tests/tls/interop.oxl -o "$scratch/interop$EXE" || { echo "FAIL tls interop build"; exit 1; }
+INTEROPEXE="$scratch/interop$EXE"
+
 echo "== hello =="
 out=$("$OXL" run examples/hello.oxl)
 [ "$out" = "hello, world" ] || { echo "FAIL hello: $out"; exit 1; }
@@ -760,7 +776,7 @@ tls12_peer_probe() { # <client scenario> <peer mode> <port> <marker>
         kill "$peer_pid" 2>/dev/null || true
         return 1
     fi
-    out=$("$OXL" run tests/tls/interop.oxl -- "$scenario" "$port" tests/tls/ca.pem) || {
+    out=$("$INTEROPEXE" "$scenario" "$port" tests/tls/ca.pem) || {
         printf '%s\n' "$out" >&2
         wait "$peer_pid" 2>/dev/null || true
         return 1
@@ -795,7 +811,7 @@ if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -q '
     tls_interop() { # <scenario> <port> <ca.pem> <marker> [extra args...]
         local scen=$1 port=$2 ca=$3 marker=$4 out
         shift 4
-        out=$("$OXL" run tests/tls/interop.oxl -- "$scen" "$port" "$ca" "$@") || {
+        out=$("$INTEROPEXE" "$scen" "$port" "$ca" "$@") || {
             printf '%s\n' "$out" >&2
             return 1
         }
@@ -1034,6 +1050,14 @@ if command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import ssl' 2>/dev/null; then
         rm -f "$connect_capture"
         exit 1
     fi
+    # `oxl test` would recompile the harness for every scenario below;
+    # emit it once through codegen --test and exec the binary under
+    # each env mix — same testm=1 wrappers, one compile total
+    "$CGENEXE" --test tests/https_proxy_test.oxl > "$scratch/pxy.c" || { echo "FAIL https proxy emit"; exit 1; }
+    pdef="-DOXL_NET"; plib="$NET_LIBS"
+    grep -q 'rt_csrand(' "$scratch/pxy.c" && { pdef="$pdef -DOXL_CRYPTO"; plib="$plib $CRYPTO_LIBS"; }
+    grep -q 'rt_m_' "$scratch/pxy.c" && { pdef="$pdef -DOXL_MATH"; plib="$plib $MATH_LIBS"; }
+    "$CC" -O2 $THREAD_FLAG -Iruntime $pdef "$scratch/pxy.c" runtime/rt.c $plib -o "$scratch/pxy$EXE" || { echo "FAIL https proxy cc"; exit 1; }
     proxy_test() {
         local mode="$1" hp="$2" ap="$3" np="$4" hproxy="$5" request_method="$6" lhp="${7:-}" lap="${8:-}" lnp="${9:-}" lhttp="${10:-}" pout
         : > "$connect_capture"
@@ -1041,7 +1065,7 @@ if command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import ssl' 2>/dev/null; then
             OXL_HTTPS_TEST_CA=tests/tls/ca.pem OXL_PROXY_CAPTURE="$connect_capture" \
             OXL_PROXY_MODE="$mode" HTTP_PROXY="$hproxy" http_proxy="$lhttp" REQUEST_METHOD="$request_method" \
             HTTPS_PROXY="$hp" https_proxy="$lhp" ALL_PROXY="$ap" all_proxy="$lap" NO_PROXY="$np" no_proxy="$lnp" \
-            "$OXL" test tests/https_proxy_test.oxl) || {
+            "$scratch/pxy$EXE") || {
             printf '%s\n' "$pout" >&2
             kill "$proxy_srv" "$origin_srv" 2>/dev/null || true
             rm -f "$connect_capture"
@@ -1501,15 +1525,15 @@ fi
 grep -q "undefined \`trim\`" <<<"$diag" || { echo "FAIL unqual diag: $diag"; exit 1; }
 
 echo "== bootstrap lexer =="
-out=$("$OXL" run bootstrap/cmd/lex -- examples/hello.oxl)
+out=$("$LEXEXE" examples/hello.oxl)
 grep -q "13 tokens" <<<"$out" || { echo "FAIL lexer"; exit 1; }
 
 echo "== bootstrap parser =="
-out=$("$OXL" run bootstrap/cmd/parse -- examples/features.oxl)
+out=$("$PARSEEXE" examples/features.oxl)
 printf '%s' "$out" | $PY -c 'import json,sys
 d=json.load(sys.stdin)
 assert len(d["items"])==7 and not any("skip" in i for i in d["items"]), d' || { echo "FAIL parser"; exit 1; }
-out=$("$OXL" run bootstrap/cmd/parse -- bootstrap/parser/parser.oxl)
+out=$("$PARSEEXE" bootstrap/parser/parser.oxl)
 # stdin not argv for the payload — a self-parse AST is far past the
 # ~32KB command-line cap Windows puts on every child process
 printf '%s' "$out" | $PY -c 'import json,sys
@@ -1525,7 +1549,7 @@ echo "== bootstrap checker =="
 for f in bootstrap/check bootstrap/codegen examples/features.oxl tests/match.oxl tests/container_heap.oxl std/collections \
     std/container/heap std/container/list std/container/ring \
     std/image std/image/color std/image/draw std/image/png std/image/bmp std/image/gif std/image/jpeg std/image/webp; do
-    out=$("$OXL" run bootstrap/cmd/check -- "$f")
+    out=$("$CHKEXE" "$f")
     [ "$out" = "ok" ] || { echo "FAIL checker $f: $out"; exit 1; }
 done
 
@@ -2058,7 +2082,7 @@ echo "== bootstrap codegen =="
 # example plus representative tests, run-and-compared end to end
 cgen_dir=$(mktemp -d "$scratch/cgen.XXXXXX")
 cgen() {  # cgen <src> <name> — emit C via codegen.oxl, compile it
-    "$OXL" run bootstrap/cmd/codegen -- "$1" > "$cgen_dir/$2.c"
+    "$CGENEXE" "$1" > "$cgen_dir/$2.c"
     # sqlite only when the emitted C calls it — mirrors emit_and_cc;
     # -l must follow the sources: with --as-needed a library listed
     # before them is dropped and rt.o's sqlite refs go undefined
@@ -2090,7 +2114,7 @@ got=$("$cgen_dir/cli$EXE" Jesse)
 want=$("$OXL" run examples/cli/main.oxl -- Jesse)
 [ "$got" = "$want" ] || { echo "FAIL codegen cli: $got"; exit 1; }
 # --test mode: scope-wrapped runner like `oxl test`
-"$OXL" run bootstrap/cmd/codegen -- --test examples/smoke_test.oxl > "$cgen_dir/t.c"
+"$CGENEXE" --test examples/smoke_test.oxl > "$cgen_dir/t.c"
 tnet=""; tmath=""; tmathlib=""; tcrypto=""; tcryptolib=""
 grep -qE 'rt_sock_|rt_bind_any|rt_set_(reuseaddr|rcvtimo|sndtimo)|rt_htons|rt_htonl' "$cgen_dir/t.c" && tnet="-DOXL_NET"
 grep -q 'rt_m_' "$cgen_dir/t.c" && { tmath="-DOXL_MATH"; tmathlib="$MATH_LIBS"; }
@@ -2101,7 +2125,7 @@ grep -q "test_chan ... ok" <<<"$out" || { echo "FAIL codegen --test: $out"; exit
 # s3 generics through the self-hosted emitter + cc — the same util
 # coverage as `oxl test` above, exercising generic inst emission and
 # the rt_m_ math-link scan
-"$OXL" run bootstrap/cmd/codegen -- --test tests/util_test.oxl > "$cgen_dir/util.c"
+"$CGENEXE" --test tests/util_test.oxl > "$cgen_dir/util.c"
 um=""; umlib=""; ucrypto=""; ucryptolib=""
 grep -q 'rt_m_' "$cgen_dir/util.c" && { um="-DOXL_MATH"; umlib="$MATH_LIBS"; }
 grep -q 'rt_csrand(' "$cgen_dir/util.c" && { ucrypto="-DOXL_CRYPTO"; ucryptolib="$CRYPTO_LIBS"; }
@@ -2116,7 +2140,7 @@ done
 # cc — exercises [][]str return emission (csv.read_all), hash/crypto,
 # and the big-limb arithmetic under -test
 for tf in enc hash crypto aesgcm chacha sha1 sha512 hkdf crypto_rand bignum rsa x25519 nistec ed25519 x509 tls_keys tls_handshake https; do
-    "$OXL" run bootstrap/cmd/codegen -- --test "tests/${tf}_test.oxl" > "$cgen_dir/$tf.c"
+    "$CGENEXE" --test "tests/${tf}_test.oxl" > "$cgen_dir/$tf.c"
     tfcrypto=""; tfcryptolib=""; tfnet=""
     grep -q 'rt_csrand(' "$cgen_dir/$tf.c" && { tfcrypto="-DOXL_CRYPTO"; tfcryptolib="$CRYPTO_LIBS"; }
     grep -qE 'rt_sock_|rt_bind_any|rt_set_(reuseaddr|rcvtimo|sndtimo)|rt_htons|rt_htonl' "$cgen_dir/$tf.c" && tfnet="-DOXL_NET"
@@ -2179,7 +2203,7 @@ for t in test_url_https test_https_get test_https_bad_cert test_https_wrong_name
 done
 # x5 env-root discovery through codegen — the same three
 # configurations as the native lane
-"$OXL" run bootstrap/cmd/codegen -- --test "tests/x509_env_test.oxl" > "$cgen_dir/x509env.c"
+"$CGENEXE" --test "tests/x509_env_test.oxl" > "$cgen_dir/x509env.c"
 x5crypto=""; x5cryptolib=""
 grep -q 'rt_csrand(' "$cgen_dir/x509env.c" && { x5crypto="-DOXL_CRYPTO"; x5cryptolib="$CRYPTO_LIBS"; }
 "$CC" -O2 $THREAD_FLAG -Iruntime $x5crypto "$cgen_dir/x509env.c" runtime/rt.c $x5cryptolib $NET_LIBS -o "$cgen_dir/x509env$EXE" || { echo "FAIL codegen cc x509env"; exit 1; }
@@ -2193,7 +2217,7 @@ OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dirbad "$cgen_dir/x509en
 grep -q "test_env_dir_bad_entry ... ok" "$cgen_dir/x509env_dirbad.out" || { echo "FAIL codegen x509env dirbad"; cat "$cgen_dir/x509env_dirbad.out"; exit 1; }
 # s5 regexp through the self-hosted emitter + cc — the NFA engine is
 # the heaviest pure-.oxl package (struct slices, closures, utf8)
-"$OXL" run bootstrap/cmd/codegen -- --test "tests/regexp_test.oxl" > "$cgen_dir/rx.c"
+"$CGENEXE" --test "tests/regexp_test.oxl" > "$cgen_dir/rx.c"
 rxcrypto=""; rxcryptolib=""
 grep -q 'rt_csrand(' "$cgen_dir/rx.c" && { rxcrypto="-DOXL_CRYPTO"; rxcryptolib="$CRYPTO_LIBS"; }
 "$CC" -O2 $THREAD_FLAG -Iruntime $rxcrypto "$cgen_dir/rx.c" runtime/rt.c $rxcryptolib $NET_LIBS -o "$cgen_dir/rx$EXE" || { echo "FAIL codegen cc regexp"; exit 1; }
@@ -2226,7 +2250,7 @@ kill $srv_pid 2>/dev/null || true
 # DISPLAY additionally selftests)
 if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists gtk4 2>/dev/null; then
     "$CC" -O2 $(pkg-config --cflags gtk4) -c extra/gui/gtk/gtk_shim.c -o "$cgen_dir/gui_shim.o"
-    "$OXL" run bootstrap/cmd/codegen -- examples/gui-todo/todo.oxl > "$cgen_dir/todo.c"
+    "$CGENEXE" examples/gui-todo/todo.oxl > "$cgen_dir/todo.c"
     todonet=""
     grep -qE 'rt_sock_|rt_bind_any|rt_set_(reuseaddr|rcvtimo|sndtimo)|rt_htons|rt_htonl' "$cgen_dir/todo.c" && todonet="-DOXL_NET"
     todocrypto=""; todocryptolib=""
@@ -2244,11 +2268,11 @@ cgen "bootstrap/cmd/parse" "self_parser"
 cgen "bootstrap/cmd/check" "self_check"
 cgen "bootstrap/cmd/codegen" "self_codegen"
 out=$("$cgen_dir/self_lexer$EXE" examples/hello.oxl)
-want=$("$OXL" run bootstrap/cmd/lex -- examples/hello.oxl)
+want=$("$LEXEXE" examples/hello.oxl)
 [ "$out" = "$want" ] || { echo "FAIL self lexer: $out"; exit 1; }
 grep -q "13 tokens" <<<"$out" || { echo "FAIL self lexer tokens: $out"; exit 1; }
 out=$("$cgen_dir/self_parser$EXE" examples/features.oxl)
-want=$("$OXL" run bootstrap/cmd/parse -- examples/features.oxl)
+want=$("$PARSEEXE" examples/features.oxl)
 [ "$out" = "$want" ] || { echo "FAIL self parser"; exit 1; }
 printf '%s' "$out" | $PY -c 'import json,sys
 d=json.load(sys.stdin)
@@ -2258,11 +2282,11 @@ out=$("$cgen_dir/self_check$EXE" examples/features.oxl)
 # deeper chain: the self-compiled checker's diagnostics must equal the
 # `oxl run` interpretation's on a corpus file — transitively the seed's
 out=$("$cgen_dir/self_check$EXE" tests/diag/own_use_moved.oxl || true)
-want=$("$OXL" run bootstrap/cmd/check -- tests/diag/own_use_moved.oxl || true)
+want=$("$CHKEXE" tests/diag/own_use_moved.oxl || true)
 [ "$out" = "$want" ] || { echo "FAIL self check diag: $out vs $want"; exit 1; }
 # codegen self-compile emits byte-identical C to the direct emission
 "$cgen_dir/self_codegen$EXE" examples/hello.oxl > "$cgen_dir/chain.c"
-"$OXL" run bootstrap/cmd/codegen -- examples/hello.oxl > "$cgen_dir/direct.c"
+"$CGENEXE" examples/hello.oxl > "$cgen_dir/direct.c"
 cmp "$cgen_dir/chain.c" "$cgen_dir/direct.c" || { echo "FAIL bootstrap chain"; exit 1; }
 
 echo "== llvm lane (l1) =="
@@ -2281,7 +2305,7 @@ if command -v clang >/dev/null 2>&1; then
     # pin the emit-side ABI guess: a stale OXL_LLVM_ABI in the env
     # would spell the wrong boundary while the shim below is always
     # the host build
-    OXL_LLVM_ABI= "$OXL" run bootstrap/cmd/codegen -- --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi.ll" || { echo "FAIL llvm emit"; exit 1; }
+    OXL_LLVM_ABI= "$CGENEXE" --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi.ll" || { echo "FAIL llvm emit"; exit 1; }
     echo "  llvm abi: emitted"
     clang -O0 $THREAD_FLAG -Iruntime "$scratch/abi.ll" tests/llvm_abi_shim.c runtime/rt.c $abilibs -o "$scratch/abi_check$EXE" || { echo "FAIL llvm abi cc"; exit 1; }
     echo "  llvm abi: built"
@@ -2365,14 +2389,14 @@ if command -v clang >/dev/null 2>&1; then
     for f in $LLVM_FIXTURES; do
         llvm_fixture_marker "$f"
         [ -n "$marker" ] || { echo "FAIL llvm lane $f: no marker in the shared table"; exit 1; }
-        "$OXL" run bootstrap/cmd/codegen -- --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; exit 1; }
+        "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; exit 1; }
         clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; exit 1; }
         out=$(with_timeout 60 "$scratch/$f$EXE" 2>&1) || { echo "FAIL llvm lane $f: $out"; exit 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL llvm lane $f marker '$marker': $out"; exit 1; }
         echo "  llvm l2: $f ok"
     done
     for f in select_cancel cancel_join; do
-        "$OXL" run bootstrap/cmd/codegen -- --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; exit 1; }
+        "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; exit 1; }
         clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; exit 1; }
         rc=0
         out=$(with_timeout 30 "$scratch/$f$EXE" 2>&1) || rc=$?
@@ -2580,7 +2604,7 @@ if command -v clang >/dev/null 2>&1; then
     case "$(uname -s)" in
         MINGW*|MSYS*|CYGWIN*) l4libs="-ladvapi32 -lshell32" ;;
     esac
-    "$OXL" run bootstrap/cmd/codegen -- --emit llvm cmd/oxl > "$scratch/drv1.ll" || { echo "FAIL llvm l4: drv1 emit"; exit 1; }
+    "$CGENEXE" --emit llvm cmd/oxl > "$scratch/drv1.ll" || { echo "FAIL llvm l4: drv1 emit"; exit 1; }
     echo "  llvm l4: drv1.ll emitted ($(wc -l < "$scratch/drv1.ll") lines)"
     "$OXL" build cmd/oxl --target llvm -o "target/oxl-llvm$EXE" || { echo "FAIL llvm l4: driver build --target llvm"; exit 1; }
     LLVMOXL="$PWD/target/oxl-llvm$EXE"
@@ -2618,9 +2642,9 @@ if command -v clang >/dev/null 2>&1; then
     # llvm_abi_check both ways: the shim compiles against rt.h for
     # both emits, so the same probe binary contract holds on either
     # lane — outputs must match byte-for-byte.
-    "$OXL" run bootstrap/cmd/codegen -- tests/llvm_abi_check.oxl > "$scratch/abi.c" || { echo "FAIL llvm l4 abi: native emit"; exit 1; }
+    "$CGENEXE" tests/llvm_abi_check.oxl > "$scratch/abi.c" || { echo "FAIL llvm l4 abi: native emit"; exit 1; }
     "$CC" -O0 -Iruntime "$scratch/abi.c" tests/llvm_abi_shim.c runtime/rt.c $l4libs -o "$scratch/abi-c$EXE" || { echo "FAIL llvm l4 abi: native cc"; exit 1; }
-    "$OXL" run bootstrap/cmd/codegen -- --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi-l4.ll" || { echo "FAIL llvm l4 abi: llvm emit"; exit 1; }
+    "$CGENEXE" --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi-l4.ll" || { echo "FAIL llvm l4 abi: llvm emit"; exit 1; }
     clang -O0 -Iruntime "$scratch/abi-l4.ll" tests/llvm_abi_shim.c runtime/rt.c $l4libs -o "$scratch/abi-l$EXE" || { echo "FAIL llvm l4 abi: clang"; exit 1; }
     # slice.heap prints a live alloc address — mask it before the diff
     cout=$(with_timeout 30 "$scratch/abi-c$EXE" 2>&1 | sed 's/slice.heap=.*/slice.heap=X/') || { echo "FAIL llvm l4 abi: native run"; exit 1; }
@@ -4512,6 +4536,28 @@ EOF
         exit 1
     fi
     ;;
+esac
+
+echo "== net transport (s8) =="
+# UDP loopback echo + truncation/deadline coverage — ephemeral ports
+# (listen_udp 0) so nothing collides with the fixed-port sections.
+out=$(with_timeout 120 "$OXL" test tests/net_udp_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_udp_echo test_udp_connected test_udp_truncated test_udp_timeout test_udp_notconn test_udp_addrs; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-udp: $out"; exit 1; }
+done
+# AF_UNIX dial/listen/echo — skipped on the Git Bash leg: the native
+# binary would need ws2_32 AF_UNIX + a Win32-style path, which the MSYS
+# filesystem layer doesn't translate
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+        out=$(with_timeout 120 "$OXL" test tests/net_unix_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+        printf '%s\n' "$out" >&2
+        for t in test_unix_echo test_unix_rebind test_unix_refused; do
+            grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-unix: $out"; exit 1; }
+        done
+        ;;
 esac
 
 echo "== test driver mem (s12) =="

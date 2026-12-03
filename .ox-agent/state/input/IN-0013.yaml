@@ -1,0 +1,15 @@
+schema_version: 1
+request_id: IN-0013
+kind: decision
+question: '#219 datagram API shape + stack coverage: the UDP prerequisite needs its public shape ratified.'
+options:
+    - unified PacketConn IPv4-only first (recommended)
+    - unified PacketConn dual-stack IPv4+IPv6 now
+    - split PacketConn+UDPConn IPv4-only first
+    - split PacketConn+UDPConn dual-stack IPv4+IPv6 now
+status: answered
+answer: unified PacketConn IPv4-only first (recommended)
+created_by: cli
+answered_by: devin
+created_at: "2026-12-02T10:06:45Z"
+answered_at: "2026-12-02T10:09:40Z"

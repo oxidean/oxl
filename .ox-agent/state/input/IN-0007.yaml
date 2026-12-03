@@ -1,0 +1,19 @@
+schema_version: 1
+request_id: IN-0007
+kind: decision
+question: '#219 datagram API shape + stack coverage: the UDP prerequisite landing under the net-transport work needs its public shape ratified. Options: single PacketConn covering connected+addressed UDP (simpler, one type) vs split PacketConn/UDPConn; and IPv4-only first release (current resolver/runtime are AF_INET) vs dual-stack IPv4/IPv6 with Happy Eyeballs.'
+options:
+    - unified PacketConn
+    - ' IPv4-only first (recommended — minimal surface'
+    - ' current resolver reality)'
+    - split PacketConn+UDPConn
+    - ' IPv4-only first'
+    - unified PacketConn
+    - ' dual-stack IPv4/IPv6 now'
+    - split types
+    - ' dual-stack IPv4/IPv6 now'
+status: cancelled
+created_by: cli
+answered_by: devin
+created_at: "2026-12-02T03:28:35Z"
+answered_at: "2026-12-02T10:05:54Z"

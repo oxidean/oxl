@@ -1,0 +1,14 @@
+schema_version: 1
+request_id: IN-0012
+kind: decision
+question: '#219 CI interop peer for QUIC/H3 (spike requires an independently implemented peer that hard-fails when absent, matching the Node h2 lane): which pinned fixture?'
+options:
+    - aioquic pinned (recommended)
+    - ngtcp2 pinned binary
+    - quiche pinned binary
+status: answered
+answer: aioquic pinned (recommended)
+created_by: cli
+answered_by: devin
+created_at: "2026-12-02T10:06:13Z"
+answered_at: "2026-12-02T10:09:40Z"

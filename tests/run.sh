@@ -397,7 +397,7 @@ for t in test_http2_hpack_rfc_request_vector test_http2_hpack_rejects_bounds_and
 done
 out=$("$OXL" test tests/http2_conn_test.oxl)
 printf '%s\n' "$out" >&2
-for t in test_http2_connection_streams_and_trailers test_http2_connection_multiplexes_stream_ids test_http2_peer_max_concurrent_streams test_http2_cancel_reclaims_receive_credit_and_slot test_http2_reset_reclaims_receive_credit_and_slot test_http2_send_body_handles_goaway_for_accepted_stream test_http2_send_body_rejects_goaway_excluded_stream test_http2_goaway_last_stream_is_monotonic test_http2_pending_event_limit test_http2_enable_push_setting test_http2_connection_control_frames test_http2_rst_after_close_is_ignored test_http2_dial_rejects_nonpositive_timeout test_http2_control_frame_flood test_http2_continuation_sequence_enforced test_http2_data_exceeding_recv_window_rejected; do
+for t in test_http2_connection_streams_and_trailers test_http2_connection_multiplexes_stream_ids test_http2_peer_max_concurrent_streams test_http2_cancel_reclaims_receive_credit_and_slot test_http2_reset_reclaims_receive_credit_and_slot test_http2_send_body_handles_goaway_for_accepted_stream test_http2_send_body_rejects_goaway_excluded_stream test_http2_goaway_last_stream_is_monotonic test_http2_pending_event_limit test_http2_enable_push_setting test_http2_connection_control_frames test_http2_rst_after_close_is_ignored test_http2_dial_rejects_nonpositive_timeout test_http2_control_frame_flood test_http2_continuation_sequence_enforced test_http2_send_stream_data_resumes_on_window_update test_http2_send_stream_data_stops_on_reset test_http2_send_body_waits_for_conn_window test_http2_continuation_reassembles_header_block test_http2_continuation_block_is_bounded test_http2_readable_and_poll_read test_http2_data_exceeding_recv_window_rejected; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL http2 connection: $out"; exit 1; }
 done
 out=$("$OXL" test tests/grpc_wire_test.oxl) || { echo "FAIL gRPC wire unit: $out"; exit 1; }
@@ -411,15 +411,16 @@ if command -v node >/dev/null 2>&1; then
     h1_tls_port=$((h2_port + 2))
     h1_port=$((h2_port + 3))
     h2_proxy_port=$((h2_port + 6))
+    h2_flow_port=$((h2_port + 7))
     h2_proxy_capture=$(mktemp)
-    node tests/http2_server.mjs "$h2_port" "$h2_tls_port" "$h1_tls_port" "$h1_port" >/dev/null 2>&1 &
+    node tests/http2_server.mjs "$h2_port" "$h2_tls_port" "$h1_tls_port" "$h1_port" "$h2_flow_port" >/dev/null 2>&1 &
     h2_srv=$!
     "$PY" tests/tls/connect_proxy.py "$h2_proxy_port" "$h2_tls_port" "$h2_proxy_capture" >/dev/null 2>&1 &
     h2_proxy_srv=$!
 h2_ready=0
 for _ in {1..50}; do
     kill -0 "$h2_srv" 2>/dev/null || break
-    (exec 3<>"/dev/tcp/127.0.0.1/$h2_port" && exec 4<>"/dev/tcp/127.0.0.1/$h2_tls_port" && exec 5<>"/dev/tcp/127.0.0.1/$h1_tls_port" && exec 6<>"/dev/tcp/127.0.0.1/$h1_port" && exec 7<>"/dev/tcp/127.0.0.1/$h2_proxy_port") 2>/dev/null && { exec 3>&- 3<&- 4>&- 4<&- 5<&- 6>&- 6<&- 7>&- 7<&-; h2_ready=1; break; }
+    (exec 3<>"/dev/tcp/127.0.0.1/$h2_port" && exec 4<>"/dev/tcp/127.0.0.1/$h2_tls_port" && exec 5<>"/dev/tcp/127.0.0.1/$h1_tls_port" && exec 6<>"/dev/tcp/127.0.0.1/$h1_port" && exec 7<>"/dev/tcp/127.0.0.1/$h2_proxy_port" && exec 8<>"/dev/tcp/127.0.0.1/$h2_flow_port") 2>/dev/null && { exec 3>&- 3<&- 4>&- 4<&- 5<&- 6>&- 6<&- 7>&- 7<&- 8>&- 8<&-; h2_ready=1; break; }
     sleep 0.1
 done
 if [ "$h2_ready" != 1 ]; then
@@ -470,6 +471,21 @@ timeout_out=$(with_timeout 60 env OXL_HTTP2_PORT="$h2_port" "$OXL" test tests/ht
 }
 printf "%s\n" "$timeout_out" >&2
 grep -q "test_http2_client_deadline ... ok" <<<"$timeout_out" || { echo "FAIL HTTP/2 deadline test: $timeout_out"; exit 1; }
+flow_out=$(with_timeout 60 env OXL_HTTP2_FLOW_PORT="$h2_flow_port" "$OXL" test tests/http2_flow_test.oxl) || {
+    kill "$h2_srv" 2>/dev/null || true
+    wait "$h2_srv" 2>/dev/null || true
+    echo "FAIL http2 flow control: $flow_out"
+    exit 1
+}
+printf '%s\n' "$flow_out" >&2
+for t in test_http2_flow_body_past_window test_http2_flow_continuation_headers test_http2_flow_poll_readiness; do
+    grep -q "$t ... ok" <<<"$flow_out" || {
+        kill "$h2_srv" 2>/dev/null || true
+        wait "$h2_srv" 2>/dev/null || true
+        echo "FAIL http2 flow control: $flow_out"
+        exit 1
+    }
+done
 # Independent gRPC interoperability peer: Node's built-in HTTP/2 stack,
 # separate from the oxl transport and its existing HTTP/2 fixture.
 grpc_port=$((h2_port + 4))
@@ -4422,5 +4438,103 @@ case "$(uname -s)" in
         done
         ;;
 esac
+
+echo "== test driver mem (s12) =="
+# #232 — `oxl test` over N package dirs ran each package's
+# check+emit+cc+exec cycle inside the driver's root scope, so every
+# package's scope-lived artifacts stayed allocated until exit and
+# peak RSS summed the closures. The per-package heap scope makes the
+# peak the MAX closure instead: assert the fan-out peak stays under
+# 2.5x the heaviest single package's — a relative bound (CI boxen
+# vary); the pre-fix driver sums, ~N×.
+memws="$scratch/memws"
+mkdir -p "$memws/dep"
+printf 'module memw\n\noxl 0.3\n' > "$memws/oxl.mod"
+cat > "$memws/dep/dep.oxl" <<'EOF'
+package dep
+
+import "std/strings"
+
+fn dep_mix(s: str) -> int {
+    return len(strings.split(s, ",").v)
+}
+EOF
+mem_pkgs=""
+for i in 1 2 3 4 5 6; do
+    d="$memws/pk$i"
+    mkdir -p "$d"
+    {
+        echo "package pk$i"
+        echo
+        echo 'import "memw/dep"'
+        echo 'import "std/testing"'
+        case $((i % 3)) in
+            0) echo 'import "std/strings"' ;;
+            1) echo 'import "std/collections"' ;;
+            2) echo 'import "std/sort"' ;;
+        esac
+        echo
+        j=0
+        while [ "$j" -lt 30 ]; do
+            j=$((j + 1))
+            cat <<F
+fn pk${i}_f$j(x: int) -> int {
+    t := x + $j + dep.dep_mix("a,b,c")
+    k := 0
+    for k < 5 {
+        t = (t * 3 + k) % 1000003
+        k = k + 1
+    }
+    return t
+}
+F
+            echo
+        done
+        case $((i % 3)) in
+            0) echo 'fn pk_std(x: int) -> int { return len(strings.split(itoa(x), "x").v) }' ;;
+            1) echo 'fn pk_std(x: int) -> int { m := collections.map_new(); collections.map_set(m, "k", x); [v, e] = collections.map_get(m, "k"); if e != nil { return -1 }; return v }' ;;
+            2) echo 'fn pk_std(x: int) -> int { v := mkslice(int, 2); v[0] = x; v[1] = 1; sort.sort(v); return v[0] }' ;;
+        esac
+        echo
+        j=0
+        while [ "$j" -lt 5 ]; do
+            j=$((j + 1))
+            cat <<T
+fn test_t$j() {
+    testing.expect(pk${i}_f$j($j) > -1000000, "f$j")
+    testing.expect(pk_std($j) != -999999, "std$j")
+}
+T
+            echo
+        done
+    } > "$d/pk$i.oxl"
+    mem_pkgs="$mem_pkgs $d"
+done
+# peak VmRSS of the child on stdout — the driver's own RSS, not the
+# spawned cc/test binary's (those exit before the next package starts)
+mem_peak() {
+    "$@" >"$scratch/memdrv.out" 2>"$scratch/memdrv.err" &
+    local p=$! pk=0 cur
+    while kill -0 "$p" 2>/dev/null; do
+        cur=$(rss_kb "$p")
+        if [ -n "$cur" ] && [ "$cur" -gt "$pk" ] 2>/dev/null; then
+            pk=$cur
+        fi
+        sleep 0.02
+    done
+    wait "$p" || return 1
+    printf '%s\n' "$pk"
+}
+mem_one=$(mem_peak "$OXL" test "$memws/pk6") \
+    || { cat "$scratch/memdrv.err" >&2; echo "FAIL test-mem: single-package run"; exit 1; }
+mem_all=$(mem_peak "$OXL" test $mem_pkgs) \
+    || { cat "$scratch/memdrv.err" >&2; echo "FAIL test-mem: fan-out run"; exit 1; }
+echo "  test-mem: single=${mem_one}kB fanout=${mem_all}kB"
+if [ "$mem_one" -gt 0 ] && [ "$mem_all" -gt 0 ]; then
+    [ $((mem_all * 2)) -lt $((mem_one * 5)) ] \
+        || { echo "FAIL test-mem: fan-out peak ${mem_all}kB >= 2.5x single ${mem_one}kB — per-package artifacts retained"; exit 1; }
+else
+    echo "  test-mem: no RSS sample on this platform — assert skipped"
+fi
 
 echo "ALL TESTS PASSED"

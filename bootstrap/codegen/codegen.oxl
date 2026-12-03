@@ -40,6 +40,20 @@ fn wjoin(parts: []str) -> str {
     return parts[0]
 }
 
+// flatten a band's pieces into the final parts list — the module text
+// is one wjoin over every live unit's bands. `out = out + chunk` per
+// unit is quadratic AND pins every prefix: concat results are
+// scope-lived, so the chain keeps all O(units × emit) intermediates
+// alive until the enclosing scope closes (#232's multi-GB peak).
+fn band_push(parts: []str, band: []str) -> []str {
+    j := 0
+    for j < len(band) {
+        parts = push(parts, band[j])
+        j = j + 1
+    }
+    return parts
+}
+
 // ---------- generator state ----------
 
 // where a suspend point's result lands (seed FDest)
@@ -6651,14 +6665,15 @@ fn genall(g: mut G) -> str {
     }
     // init lines of surviving globals, in unit order — spliced into
     // the oxl_main placeholder the root unit left
-    ginits := ""
+    ginp := mkslice(str, 0)
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            ginits = ginits + wjoin(g.units[i].gi)
+            ginp = band_push(ginp, g.units[i].gi)
         }
         i = i + 1
     }
+    ginits := wjoin(ginp)
     // splice the hole only inside the synthesized oxl_main unit —
     // identical text elsewhere is string data, not a hole
     i = 0
@@ -6668,65 +6683,68 @@ fn genall(g: mut G) -> str {
     }
     // heads (decls, protos, frame decls, trampolines, vtab rows,
     // closure protos) precede every body; closure + defer-thunk
-    // bodies go last since they only reference protos
-    out := "#include \"rt.h\"\n\n"
+    // bodies go last since they only reference protos. One parts
+    // list, one wjoin — a per-unit `out + chunk` chain pins every
+    // prefix in the scope: O(units × emit bytes) retained (#232).
+    parts := mkslice(str, 0)
+    parts = push(parts, "#include \"rt.h\"\n\n")
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].hd)
+            parts = band_push(parts, g.units[i].hd)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].tp)
+            parts = band_push(parts, g.units[i].tp)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].fd)
+            parts = band_push(parts, g.units[i].fd)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].cp)
+            parts = band_push(parts, g.units[i].cp)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].vt)
+            parts = band_push(parts, g.units[i].vt)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].fb)
+            parts = band_push(parts, g.units[i].fb)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].ob)
+            parts = band_push(parts, g.units[i].ob)
         }
         i = i + 1
     }
     i = 0
     for i < len(g.units) {
         if g.live[i] != 0 {
-            out = out + wjoin(g.units[i].cb)
+            parts = band_push(parts, g.units[i].cb)
         }
         i = i + 1
     }
-    return out
+    return wjoin(parts)
 }
 
 // ---------- driver ----------

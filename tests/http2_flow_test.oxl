@@ -1,0 +1,157 @@
+package main
+
+import "std/net/http2"
+
+import "std/testing"
+
+import "std/errors"
+
+import "std/os"
+
+fn flow_port() -> int {
+    return atoi(os.getenv("OXL_HTTP2_FLOW_PORT"))
+}
+
+fn flow_headers(method: str, path: str) -> []http2.Header {
+    req := mkslice(http2.Header, 0)
+    req = push(req, http2.Header{name: ":method", value: method})
+    req = push(req, http2.Header{name: ":scheme", value: "http"})
+    req = push(req, http2.Header{name: ":path", value: path})
+    req = push(req, http2.Header{name: ":authority", value: "127.0.0.1"})
+    return req
+}
+
+fn header_value(headers: []http2.Header, name: str) -> str {
+    i := 0
+    for i < len(headers) {
+        if headers[i].name == name {
+            return headers[i].value
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn test_http2_flow_body_past_window() {
+    port := flow_port()
+    [conn, de] = http2.dial_h2c("127.0.0.1", port, 20000)
+    testing.expect(de == nil, "dial flow fixture")
+    req := flow_headers("POST", "/")
+    [id, oe] = conn.open_stream(req, false)
+    testing.expect(oe == nil && id == 1, "open body stream")
+    // the fixture advertises a 1024-byte stream window; a 200KiB body
+    // must stream through on WINDOW_UPDATEs instead of erroring.
+    body := mkslice(byte, 200000)
+    i := 0
+    for i < len(body) {
+        body[i] = 97 + i % 26
+        i = i + 1
+    }
+    be := conn.send_body(id, body)
+    testing.expect(be == nil, "pump 200KiB body through 1KiB stream window: " + errors.msg(be))
+    got_status := false
+    received := ""
+    done := false
+    for !done {
+        [event, re] = conn.next_event()
+        testing.expect(re == nil, "read response event")
+        if event.kind == 1 && !event.trailers {
+            testing.expect(header_value(event.headers, ":status") == "200", "response status")
+            received = header_value(event.headers, "x-received")
+            got_status = true
+        } else if event.kind == 0 {
+            if event.flow_bytes > 0 {
+                testing.expect(conn.ack_data(id, event.flow_bytes) == nil, "ack response DATA")
+            }
+            if (event.flags & 1) != 0 {
+                done = true
+            }
+        }
+    }
+    testing.expect(got_status && received == "200000", "server received the full pumped body")
+    conn.close()
+}
+
+fn test_http2_flow_continuation_headers() {
+    port := flow_port()
+    [conn, de] = http2.dial_h2c("127.0.0.1", port, 20000)
+    testing.expect(de == nil, "dial continuation fixture")
+    req := flow_headers("GET", "/big-headers")
+    [id, oe] = conn.open_stream(req, true)
+    testing.expect(oe == nil && id == 1, "open big-headers stream")
+    // the fixture answers with a 20KiB header value — larger than the
+    // 16KiB max frame size, so nghttp2 splits the block across HEADERS
+    // plus CONTINUATION frames and the conn reassembles it inline.
+    got_headers := false
+    done := false
+    for !done {
+        [event, re] = conn.next_event()
+        testing.expect(re == nil, "read split-header event")
+        if event.kind == 1 {
+            testing.expect(header_value(event.headers, ":status") == "200", "split response status")
+            big := header_value(event.headers, "x-big")
+            testing.expect(len(big) == 20000, "20KiB header survived CONTINUATION reassembly")
+            i := 0
+            ok := len(big) == 20000
+            for ok && i < len(big) {
+                ok = byteat(big, i) == 98
+                i = i + 1
+            }
+            testing.expect(ok, "reassembled header bytes intact")
+            got_headers = true
+        } else if event.kind == 0 {
+            if event.flow_bytes > 0 {
+                testing.expect(conn.ack_data(id, event.flow_bytes) == nil, "ack big-headers DATA")
+            }
+            if (event.flags & 1) != 0 {
+                done = true
+            }
+        }
+    }
+    testing.expect(got_headers, "received the CONTINUATION-split response")
+    conn.close()
+}
+
+fn test_http2_flow_poll_readiness() {
+    port := flow_port()
+    [conn, de] = http2.dial_h2c("127.0.0.1", port, 20000)
+    testing.expect(de == nil, "dial poll fixture")
+    req := flow_headers("GET", "/delay")
+    [id, oe] = conn.open_stream(req, true)
+    testing.expect(oe == nil, "open delayed stream")
+    // the fixture answers after ~700ms; the wait must return as soon
+    // as bytes land (the server's SETTINGS ack also counts — reads
+    // genuinely would not block while it is pending)
+    [ready, pe] = conn.poll_read(5000)
+    testing.expect(pe == nil && ready == 1, "delayed response becomes readable")
+    testing.expect(conn.readable(), "readable follows poll_read readiness")
+    done := false
+    for !done {
+        [event, ne] = conn.next_event()
+        testing.expect(ne == nil, "read delayed response")
+        if event.kind == 1 {
+            testing.expect(event.stream_id == id && header_value(event.headers, ":status") == "200", "delayed response headers")
+        } else if event.kind == 0 {
+            if event.flow_bytes > 0 {
+                testing.expect(conn.ack_data(id, event.flow_bytes) == nil, "ack delayed DATA")
+            }
+            if (event.flags & 1) != 0 {
+                done = true
+            }
+        }
+    }
+    // every server frame is drained and the peer sends nothing more —
+    // a poll now must report would-block
+    msleep(300)
+    [idle, ie] = conn.poll_read(300)
+    testing.expect(ie == nil && idle == 0, "idle conn reports would-block")
+    testing.expect(!conn.readable(), "idle conn not readable")
+
+    req2 := flow_headers("GET", "/stall")
+    [_, oe2] = conn.open_stream(req2, true)
+    testing.expect(oe2 == nil, "open stalled stream")
+    msleep(300)
+    [idle2, ie2] = conn.poll_read(300)
+    testing.expect(ie2 == nil && idle2 == 0, "stalled stream reports would-block")
+    conn.close()
+}

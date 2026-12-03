@@ -4488,6 +4488,54 @@ int64_t rt_sock_err_class(int64_t code) {
 #endif
     return 0;
 }
+
+/* bounded readability wait — SO_RCVTIMEO can bound a read but not
+ * leave it unconsumed, so poll(2)/select() answers "would a read
+ * block" without touching the stream. 1 readable (or hangup/error —
+ * the subsequent read surfaces it), 0 on timeout, -errno on failure */
+int64_t rt_sock_poll(int64_t fd, int64_t tmo_ms) {
+#ifdef _WIN32
+    /* WSAPoll, not select(): FD_SETSIZE bounds the fd_set ENTRY COUNT,
+     * not the numeric SOCKET value — a high-valued handle is legal.
+     * Same primitive rt_sock_connect_ipv4 already uses. */
+    if (fd < 0) return -(int64_t)WSAEINVAL;
+    /* negative would wrap to a huge INT — clamp to "no wait" */
+    if (tmo_ms < 0) tmo_ms = 0;
+    if (tmo_ms > 2147483647) tmo_ms = 2147483647;
+    WSAPOLLFD pfd;
+    pfd.fd = (SOCKET)fd;
+    pfd.events = POLLRDNORM;
+    pfd.revents = 0;
+    int n = WSAPoll(&pfd, 1, (INT)tmo_ms);
+    if (n < 0) return -((int64_t)WSAGetLastError() | RT_GLE_TAG);
+    /* revents error/hup bits still mean "a read would not block" —
+     * the subsequent read surfaces the real condition */
+    return (pfd.revents & (POLLRDNORM | POLLERR | POLLHUP | POLLNVAL)) ? 1 : 0;
+#else
+    /* negative fd matches the Windows lane's WSAEINVAL refusal —
+     * poll(2) would silently skip the entry and look like a timeout;
+     * beyond INT_MAX truncates p.fd the same way */
+    if (fd < 0 || fd > 2147483647) return -(int64_t)EINVAL;
+    struct pollfd p;
+    p.fd = (int)fd;
+    p.events = POLLIN;
+    p.revents = 0;
+    /* poll(2) takes an int ms — an i64 beyond INT_MAX would wrap
+     * negative and wait forever; a negative input does the same, so
+     * clamp both ends (Windows lane maps negative to "no wait") */
+    int tmo = tmo_ms > 2147483647 ? 2147483647 : (int)tmo_ms;
+    if (tmo < 0) tmo = 0;
+    /* EINTR: a caught signal must not fail the wait — retry; the
+     * re-armed timeout can over-wait by at most the signal latency */
+    int rc;
+    do {
+        rc = poll(&p, 1, tmo);
+    } while (rc < 0 && errno == EINTR);
+    if (rc < 0) return -(int64_t)errno;
+    if (p.revents & POLLNVAL) return -(int64_t)EBADF;
+    return p.revents ? 1 : 0;
+#endif
+}
 #endif /* OXL_NET */
 
 /* process-wide runtime init — WinSock needs WSAStartup before the

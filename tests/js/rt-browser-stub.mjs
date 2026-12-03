@@ -81,7 +81,7 @@ ok(rf && rf.u8 instanceof Uint8Array && rf.len === 0, 'rt_readfile empty u8')
 const trappers = [
   'rt_proc_run', 'rt_proc_output', 'rt_sock_open', 'rt_sock_listen',
   'rt_sock_accept', 'rt_sock_close', 'rt_sock_read', 'rt_sock_write',
-  'rt_sock_port', 'rt_sock_connect_ipv4', 'rt_bind_any',
+  'rt_sock_port', 'rt_sock_poll', 'rt_sock_connect_ipv4', 'rt_bind_any',
   'rt_sock_unix_bind', 'rt_sock_unix_connect', 'rt_sock_unix_unlink', 'rt_sock_sendto',
   'rt_sock_recvfrom', 'rt_sock_udp_connect', 'rt_sock_name',
   'rt_sock_peer', 'rt_sock_err_class',

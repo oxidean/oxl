@@ -277,6 +277,24 @@ fn test_driver_alert() {
     d.close()
 }
 
+fn test_driver_close_midhs() {
+    // close() during the flight wait cancels the parked pull — the
+    // cancelled read surfaces inside the task, which must exit
+    // without a spurious EV_ERR: state stays closed, err() nil
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.server_name = "x"
+    [d, e] = tls.hs13_new(cfg)
+    testing.expect(e == nil, "hs13_new")
+    ev := d.next_wait(4000)
+    testing.expect(ev != nil && ev.kind == tls.EV_FLIGHT, "ch flight")
+    d.close()
+    testing.expect(d.failed(), "closed latch")
+    testing.expect(d.err() == nil, "no spurious err on close")
+    e = d.feed(tls.EL_INITIAL, hx("1603010000"))
+    testing.expect(e != nil, "feed after close fails")
+}
+
 fn test_driver_quic_tp() {
     // quic_transport_parameters offered → the extension rides the CH;
     // an EE without the echo is a missing_extension failure

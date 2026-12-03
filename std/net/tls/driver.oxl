@@ -135,6 +135,8 @@ struct HDrive {
 /// the server's EncryptedExtensions. Versions must resolve to TLS
 /// 1.3 only: QUIC forbids older versions, so an explicit V12 pin is
 /// rejected up front rather than surfacing as a mid-flight error.
+/// Unlike the TCP dial, the driver has no handshake receive budget —
+/// QUIC owns its timers; bound a stalled handshake via close().
 fn hs13_new(cfg: Config) -> [own HDrive, err] {
     if len(cfg.server_name) == 0 && cfg.verify == nil {
         return nil, errors.wrap("tls: server_name empty and no verifier", x509.err_name())
@@ -160,6 +162,12 @@ fn hs13_task(cfg: Config, in: chan own DChunk, out: chan own DEvent, state: shar
     c.s.dbufs = mkslice([]byte, EL_COUNT)
     e := hs_client(c, cfg)
     if e != nil {
+        if sget(state) == 3 {
+            // close() landed mid-handshake — the cancelled dhs_pull
+            // surfaced as an err; don't report it or overwrite the
+            // clean-closed state
+            return
+        }
         i0 := demit(c.s, DEvent{kind: EV_ERR, lev: 0, dir: 0, alert: c.s.dalert, suite: c.s.suite, data: nil, alpn: "", tp: nil, msg: errors.msg(e), ecode: eclass(e)})
         dflush(c)
         sset(state, 2)
@@ -182,6 +190,9 @@ fn hs13_task(cfg: Config, in: chan own DChunk, out: chan own DEvent, state: shar
         }
         dflush(c)
         if e != nil {
+            if sget(state) == 3 {
+                return
+            }
             i2 := demit(c.s, DEvent{kind: EV_ERR, lev: 0, dir: 0, alert: c.s.dalert, suite: c.s.suite, data: nil, alpn: "", tp: nil, msg: errors.msg(e), ecode: eclass(e)})
             dflush(c)
             sset(state, 2)
@@ -212,7 +223,10 @@ fn eclass(e: err) -> int {
 /// encryption level. Bytes may arrive fragmented arbitrarily —
 /// reassembly mirrors the record path's pending window (256 KiB cap,
 /// record_overflow on overrun). After EV_DONE only EL_APP input is
-/// meaningful; lower levels just accumulate toward the cap.
+/// meaningful; lower levels just accumulate toward the cap. feed
+/// never suspends — it spin-polls while the input channel is full,
+/// so an `out` side nobody drains wedges the task upstream; keep
+/// draining or close().
 fn (d mut HDrive) feed(lev: int, data: []byte) -> err {
     if lev < 0 || lev >= EL_COUNT {
         return errors.new("tls: bad encryption level " + itoa(lev))
@@ -220,6 +234,10 @@ fn (d mut HDrive) feed(lev: int, data: []byte) -> err {
     for true {
         st := sget(d.state)
         if st == 2 {
+            // the terminal EV_ERR queued before the state latched —
+            // a feeder that isn't the event drain pulls it here so
+            // err() reports the real cause, not an empty message
+            for d.next() != nil {}
             return d.err()
         }
         if st == 3 {
@@ -322,23 +340,32 @@ fn (d ref HDrive) alert() -> int {
 
 /// err rebuilds the terminal failure as a wrapped err preserving the
 /// package base (errors.is still works); nil unless state == 2.
+/// Failures rooted in a non-package base (an x509 verify verdict,
+/// say) collapse to EC_OTHER — the message survives but errors.is
+/// against that base won't match.
 fn (d ref HDrive) err() -> err {
     if sget(d.state) != 2 {
         return nil
     }
+    m := d.msg
+    if len(m) == 0 {
+        // the terminal event is lost only when the consumer never
+        // drains (devq overflow) — still return a real message
+        m = "tls: handshake driver failed"
+    }
     if d.ecode == EC_ALERT {
-        return errors.wrap(d.msg, err_alert())
+        return errors.wrap(m, err_alert())
     }
     if d.ecode == EC_EOF {
-        return errors.wrap(d.msg, err_eof())
+        return errors.wrap(m, err_eof())
     }
     if d.ecode == EC_KEYS {
-        return errors.wrap(d.msg, err_keys())
+        return errors.wrap(m, err_keys())
     }
     if d.ecode == EC_OTHER {
-        return errors.new(d.msg)
+        return errors.new(m)
     }
-    return errors.wrap(d.msg, err_proto())
+    return errors.wrap(m, err_proto())
 }
 
 /// traffic_secret is the newest traffic secret announced at

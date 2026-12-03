@@ -4641,5 +4641,14 @@ rc=0
 [ "$rc" != 0 ] || { echo "FAIL s13 emit-only: -o rt.mjs passed"; exit 1; }
 grep -q "collides with a staged runtime file" "$scratch/s13-rtcol2.out" \
     || { echo "FAIL s13 emit-only: rt.mjs diag: $(cat "$scratch/s13-rtcol2.out")"; exit 1; }
+# --target llvm --emit-only stages .ll + rt.h/rt.c without invoking clang —
+# no toolchain gate stands between emit and the staged artifact
+rc=0
+"$OXL" test "$tfws/ta" --target llvm --emit-only -o "$scratch/llout/ta_emit.ll" >"$scratch/s13-ll.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] || { echo "FAIL s13 emit-only llvm: $rc $(cat "$scratch/s13-ll.out")"; exit 1; }
+[ -s "$scratch/llout/ta_emit.ll" ] && [ -s "$scratch/llout/rt.h" ] && [ -s "$scratch/llout/rt.c" ] \
+    || { echo "FAIL s13 emit-only llvm: staged artifacts: $(ls "$scratch/llout" 2>/dev/null)"; exit 1; }
+head -1 "$scratch/llout/ta_emit.ll" | grep -q 'target\|;\|^!' \
+    || { echo "FAIL s13 emit-only llvm: not ll text"; exit 1; }
 
 echo "ALL TESTS PASSED"

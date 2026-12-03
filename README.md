@@ -98,7 +98,8 @@ oxl build file.oxl [-o out]   # compile to a native binary
 oxl run file.oxl [args...]    # compile + run
 oxl test file.oxl             # run all fn test_*() in a scope each
                               # (--only-tests <pkg>: only that package's
-                              #  tests; --emit-only [-o src]: emit, no run)
+                              #  tests; --emit-only [-o src]: emit, no run —
+                              #  stages the emitted src + rt.* files beside -o)
 oxl fmt [-w|--check] file.oxl # canonical AST pretty-print (comments kept)
 oxl doc file.oxl              # /// comments → markdown
 oxl get <path>@<query>        # fetch + pin a dependency (needs git)

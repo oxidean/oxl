@@ -392,8 +392,10 @@ fn compile_res(r: own check.CkRes, testm: int) -> own CRes {
         }
         // clang + the effective target resolve ahead of emission — the
         // ABI pick must match what the selected compiler will actually
-        // build for, and a toolchain rejection must precede staging
-        if len(llvm_toolchain()) == 0 {
+        // build for, and a toolchain rejection must precede staging.
+        // --emit-only never invokes clang, so the gate stands down and
+        // the ABI falls back to a spelled --triple or the host probes.
+        if has_flag("--emit-only") == 0 && len(llvm_toolchain()) == 0 {
             return res
         }
         res.c = codegen.emit_llvm(r, testm, llvm_triple_abi(), only)
@@ -886,6 +888,12 @@ fn llvm_triple_abi() -> int {
     // like win32-msvc can't pick a different ABI than their canonical
     // spelling
     t := llvm_trip
+    if len(t) == 0 && has_flag("--emit-only") == 1 {
+        // emit-only skips toolchain resolution — a spelled --triple is
+        // the only triple source, matched raw (canonical spellings
+        // carry the arch/OS substrings the pick below looks for)
+        t = flag_value("--triple")
+    }
     if len(t) == 0 {
         // the triple probe itself failed — resolve the host ABI
         // explicitly (0 would leave labi's OXL_LLVM_ABI consult live on
@@ -1443,8 +1451,10 @@ fn cmd_test() {
     // (#131); a failure in one doesn't hide the rest. The llvm lane's
     // toolchain cache (llvm_cc/llvm_trip) is process-global — resolve
     // it ahead of the per-package scopes so the first package's join
-    // can't free the strings it memoized.
-    if target_is_llvm() == 1 {
+    // can't free the strings it memoized. emit-only skips this: clang
+    // is never invoked, and on a clang-less host resolution would
+    // print a spurious diagnostic for a leg that can't fail.
+    if target_is_llvm() == 1 && emit_only == 0 {
         llvm_toolchain()
     }
     fails := 0

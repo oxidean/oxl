@@ -43588,7 +43588,7 @@ struct o_s_CRes* o_f_compile_res(struct o_s_check_CkRes* r, int64_t testm) {
     rt_defer_drain_to(_dmark);
     return res;
     }
-    if ((rt_len(o_f_llvm_toolchain()) == 0LL)) {
+    if (((o_f_has_flag(rt_str_lit("--emit-only")) == 0LL) && (rt_len(o_f_llvm_toolchain()) == 0LL))) {
     rt_defer_drain_to(_dmark);
     return res;
     }
@@ -44051,6 +44051,9 @@ OxlStr o_f_llvm_toolchain(void) {
 int64_t o_f_llvm_triple_abi(void) {
     RtDefer *_dmark = rt_defer_mark();
     OxlStr t = o_g_llvm_trip;
+    if (((rt_len(t) == 0LL) && (o_f_has_flag(rt_str_lit("--emit-only")) == 1LL))) {
+    t = o_f_flag_value(rt_str_lit("--triple"));
+    }
     if ((rt_len(t) == 0LL)) {
     if ((rt_is_windows() != 0LL)) {
     if ((rt_streq(rt_host_arch(), rt_str_lit("aarch64")))) {
@@ -44573,7 +44576,7 @@ void o_f_cmd_test(void) {
     o_f_eprintln(rt_strcat(rt_str_lit("--emit-only -o basename collides with a staged runtime file: "), onm));
     rt_exit(2LL);
     }
-    if ((o_f_target_is_llvm() == 1LL)) {
+    if (((o_f_target_is_llvm() == 1LL) && (emit_only == 0LL))) {
     o_f_llvm_toolchain();
     }
     int64_t fails = 0LL;

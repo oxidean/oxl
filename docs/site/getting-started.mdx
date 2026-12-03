@@ -83,6 +83,7 @@ from the repo root or copy `std/` next to wherever the binary lands.
 oxl build [<pkg dir>|<file.oxl>...] [-o out]   compile to a native binary
 oxl run [<pkg dir>|<file.oxl>...]              compile + run
 oxl test [<pkg dir>|<file.oxl>...]             run all fn test_*() in a scope each
+                                               (--only-tests <pkg>, --emit-only [-o src])
 oxl fmt <file.oxl>...                          canonical AST pretty-print (comments kept)
 oxl doc <file.oxl>                             /// comments → markdown
 oxl get <path>@<query>                         fetch + pin a dependency (needs git)

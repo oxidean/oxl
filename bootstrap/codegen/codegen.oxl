@@ -189,6 +189,7 @@ struct G {
     ginit: []str, // global initializer stmts for oxl_main
     maink: int, // 0 none, 1 susp main, 2 plain main
     testm: int, // 1 = emit a test_* runner as oxl_main
+    only: str, // `oxl test --only-tests` clause — "" runs every test_ fn
     defers: own parser.NList, // LIFO defer calls for the current fn
     fnv: own check.SList, // named fns needing zero-env wrappers
     fdecls: []str, // collected "cty vN;" frame fields
@@ -493,6 +494,16 @@ fn gav_join(a: ref GAv) -> str {
 }
 
 // ---------- name / literal helpers ----------
+
+// the package clause an item belongs to — imported items carry it in
+// mod; the root package's items spell "" so the root clause stands in
+// (`oxl test --only-tests` names clauses)
+fn it_pkg(g: ref G, i: int) -> str {
+    if len(g.its[i].mod) > 0 {
+        return g.its[i].mod
+    }
+    return g.ck.root_pkg
+}
 
 // oxl `mod.name` -> C identifier `mod_name`
 fn cname(s: str) -> str {
@@ -6564,7 +6575,7 @@ fn genall(g: mut G) -> str {
                         // only plain fns have a callable o_f_ entry —
                         // methods need a receiver, externs have no body,
                         // generics exist only as instantiations
-                        if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" {
+                        if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" && (len(g.only) == 0 || it_pkg(g, i) == g.only) {
                             qn := check.qname(g.its[i].mod, name)
                             cn := cname(qn)
                             sid := itoa(id)
@@ -6750,8 +6761,9 @@ fn genall(g: mut G) -> str {
 // ---------- driver ----------
 // emit is the library entry: consume a check_file result (diags are
 // the caller's to report — emit assumes a clean check) and return the
-// generated C text. testm mirrors codegen --test / `oxl test`.
-fn emit(r: own check.CkRes, testm: int) -> str {
+// generated C text. testm mirrors codegen --test / `oxl test`; only is
+// the `oxl test --only-tests` clause ("" = every test_ fn runs).
+fn emit(r: own check.CkRes, testm: int, only: str) -> str {
     g := new(G)
     g.ck = r.ck
     g.its = r.items
@@ -6810,6 +6822,7 @@ fn emit(r: own check.CkRes, testm: int) -> str {
     g.inframe = 0
     g.maink = 0
     g.testm = testm
+    g.only = only
     g.descs = mkslice(GD, 0)
     g.dmap = collections.map_new()
     g.units = mkslice(GUnit, 0)
@@ -6873,7 +6886,7 @@ fn run() {
         exit(1)
     }
     if lvm == 1 {
-        print(emit_llvm(r, testm, 0))
+        print(emit_llvm(r, testm, 0, ""))
     } else if jsm == 1 {
         check.js_gate(r.ck, r.items)
         if len(r.ck.diags) > 0 {
@@ -6885,8 +6898,8 @@ fn run() {
             }
             exit(1)
         }
-        print(emit_js(r, testm))
+        print(emit_js(r, testm, ""))
     } else {
-        print(emit(r, testm))
+        print(emit(r, testm, ""))
     }
 }

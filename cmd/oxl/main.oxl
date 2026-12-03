@@ -95,10 +95,10 @@ struct PkgArgs { fs: []str, argi: int }
 // flag-shaped tokens — a program wanting `--html` in argv gets it
 // via `run f.oxl -- --html`.
 fn flag_toks(a: str) -> int {
-    if a == "--target" || a == "-o" || a == "--triple" {
+    if a == "--target" || a == "-o" || a == "--triple" || a == "--only-tests" {
         return 2
     }
-    if a == "--html" || a == "--emit-llvm" || strings.startswith(a, "--target=") || strings.startswith(a, "--triple=") {
+    if a == "--html" || a == "--emit-llvm" || a == "--emit-only" || strings.startswith(a, "--target=") || strings.startswith(a, "--triple=") || strings.startswith(a, "--only-tests=") {
         return 1
     }
     return 0
@@ -216,6 +216,32 @@ fn triple_bad() -> int {
     return 0
 }
 
+// 1 when `--only-tests` is present but valueless — same shape as
+// triple_bad: `--only-tests=`, a missing value, or a flag-shaped
+// value must not silently mean "run every package's tests". Past
+// `--` argv belongs to the program.
+fn only_tests_bad() -> int {
+    i := 2
+    for i < argc() {
+        a := argv(i)
+        if a == "--" {
+            break
+        }
+        if a == "--only-tests" {
+            // a package name never begins with '-' — that rejects
+            // `--`, a following flag, and the missing-value case alike
+            if i + 1 >= argc() || strings.startswith(argv(i + 1), "-") {
+                return 1
+            }
+        }
+        if strings.startswith(a, "--only-tests=") && len(a) == len("--only-tests=") {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 // the validated --target value: "js"/"llvm" select their lanes,
 // ""/"c"/"native" the C lane — an unknown value dies here so every
 // lane check below can read it freely
@@ -322,12 +348,15 @@ fn entry_dir(src: PkgSrc) -> str {
 // ---------- compile (seed compile_mode) ----------
 struct CRes { c: str, ok: int }
 
-fn compile_mode(src: PkgSrc, testm: int) -> own CRes {
-    need_main := 1 - testm
+fn check_src(src: PkgSrc, need_main: int) -> own check.CkRes {
     if len(src.files) > 0 {
-        return compile_res(check.check_files(src.files, need_main), testm)
+        return check.check_files(src.files, need_main)
     }
-    return compile_res(check.check_file(src.dir, need_main), testm)
+    return check.check_file(src.dir, need_main)
+}
+
+fn compile_mode(src: PkgSrc, testm: int) -> own CRes {
+    return compile_res(check_src(src, 1 - testm), testm)
 }
 
 // report the checked diags, then emit; ok=0 keeps the failure path
@@ -340,13 +369,21 @@ fn compile_res(r: own check.CkRes, testm: int) -> own CRes {
         report_diags(r.ck.diags)
         return res
     }
+    // --only-tests <pkg>: cmd_test only reaches emit when the flag
+    // matched this package, so the runner's clause is the root's —
+    // imported packages' test_ fns stay type-checked in the closure
+    // but unreferenced here, dropping out of the binary via G1
+    only := ""
+    if len(flag_value("--only-tests")) > 0 {
+        only = r.ck.root_pkg
+    }
     if target_is_js() == 1 {
         check.js_gate(r.ck, r.items)
         if len(r.ck.diags) > 0 {
             report_diags(r.ck.diags)
             return res
         }
-        res.c = codegen.emit_js(r, testm)
+        res.c = codegen.emit_js(r, testm, only)
     } else if target_is_llvm() == 1 {
         check.llvm_gate(r.ck, r.items)
         if len(r.ck.diags) > 0 {
@@ -359,9 +396,9 @@ fn compile_res(r: own check.CkRes, testm: int) -> own CRes {
         if len(llvm_toolchain()) == 0 {
             return res
         }
-        res.c = codegen.emit_llvm(r, testm, llvm_triple_abi())
+        res.c = codegen.emit_llvm(r, testm, llvm_triple_abi(), only)
     } else {
-        res.c = codegen.emit(r, testm)
+        res.c = codegen.emit(r, testm, only)
     }
     res.ok = 1
     return res
@@ -561,21 +598,11 @@ fn is_macos() -> int {
     return 0
 }
 
-// `out` needs .exe handling done by the caller (exe_out_name).
-fn emit_and_cc(csrc: str, out: str, entry: str) -> int {
-    // intermediates go in a private scratch dir — never beside the
-    // user's -o where they could clobber existing out.c/rt.c/rt.h
-    dir := mk_scratch_dir("oxl-build")
-    if len(dir) == 0 {
-        return 0
-    }
-    od := check.dir_of(out)
-    me := os.mkdir_all(od)
-    if me != nil {
-        eprintln("cannot create output dir " + od + ": " + errors.msg(me))
-        return 0
-    }
-    cfile := dir + "/out.c"
+// stage the emitted C as `dir/name` beside the rt.h/rt.c it compiles
+// against — emit_and_cc's staging half, shared by `test --emit-only`
+// so a staged dir is a self-contained cc leg input
+fn stage_c(dir: str, name: str, csrc: str, entry: str) -> int {
+    cfile := dir + "/" + name
     we := write_text(cfile, csrc)
     if we != 0 {
         eprintln("cannot write " + cfile + ": " + rt_errstr(we))
@@ -594,6 +621,27 @@ fn emit_and_cc(csrc: str, out: str, entry: str) -> int {
     we = write_text(dir + "/rt.c", readfile(rt + "/runtime/rt.c"))
     if we != 0 {
         eprintln("cannot write " + dir + "/rt.c: " + rt_errstr(we))
+        return 0
+    }
+    return 1
+}
+
+// `out` needs .exe handling done by the caller (exe_out_name).
+fn emit_and_cc(csrc: str, out: str, entry: str) -> int {
+    // intermediates go in a private scratch dir — never beside the
+    // user's -o where they could clobber existing out.c/rt.c/rt.h
+    dir := mk_scratch_dir("oxl-build")
+    if len(dir) == 0 {
+        return 0
+    }
+    od := check.dir_of(out)
+    me := os.mkdir_all(od)
+    if me != nil {
+        eprintln("cannot create output dir " + od + ": " + errors.msg(me))
+        return 0
+    }
+    cfile := dir + "/out.c"
+    if stage_c(dir, "out.c", csrc, entry) == 0 {
         return 0
     }
     cc := pick_cc()
@@ -879,6 +927,33 @@ fn llvm_triple_abi() -> int {
 // emitted .ll stays triple-neutral (no `target triple`/`datalayout`
 // lines) so clang supplies the datalayout each side compiles under.
 // `out` needs .exe handling done by the caller (exe_out_name).
+// stage_ll is stage_c's .ll twin — emit_and_llvm's staging half,
+// shared by `test --emit-only` under --target llvm
+fn stage_ll(dir: str, name: str, llsrc: str, entry: str) -> int {
+    lfile := dir + "/" + name
+    we := write_text(lfile, llsrc)
+    if we != 0 {
+        eprintln("cannot write " + lfile + ": " + rt_errstr(we))
+        return 0
+    }
+    rt := runtime_dir(entry, "/runtime/rt.c")
+    if len(rt) == 0 {
+        eprintln("cannot locate runtime/rt.c — no runtime/ tree above " + check.dir_of(argv(0)) + " or " + entry)
+        return 0
+    }
+    we = write_text(dir + "/rt.h", readfile(rt + "/runtime/rt.h"))
+    if we != 0 {
+        eprintln("cannot write " + dir + "/rt.h: " + rt_errstr(we))
+        return 0
+    }
+    we = write_text(dir + "/rt.c", readfile(rt + "/runtime/rt.c"))
+    if we != 0 {
+        eprintln("cannot write " + dir + "/rt.c: " + rt_errstr(we))
+        return 0
+    }
+    return 1
+}
+
 fn emit_and_llvm(llsrc: str, out: str, entry: str) -> int {
     // the toolchain resolves BEFORE any staging — a rejected clang
     // must not strand scratch dirs nobody reports (compile_res
@@ -898,24 +973,7 @@ fn emit_and_llvm(llsrc: str, out: str, entry: str) -> int {
         return 0
     }
     lfile := dir + "/out.ll"
-    we := write_text(lfile, llsrc)
-    if we != 0 {
-        eprintln("cannot write " + lfile + ": " + rt_errstr(we))
-        return 0
-    }
-    rt := runtime_dir(entry, "/runtime/rt.c")
-    if len(rt) == 0 {
-        eprintln("cannot locate runtime/rt.c — no runtime/ tree above " + check.dir_of(argv(0)) + " or " + entry)
-        return 0
-    }
-    we = write_text(dir + "/rt.h", readfile(rt + "/runtime/rt.h"))
-    if we != 0 {
-        eprintln("cannot write " + dir + "/rt.h: " + rt_errstr(we))
-        return 0
-    }
-    we = write_text(dir + "/rt.c", readfile(rt + "/runtime/rt.c"))
-    if we != 0 {
-        eprintln("cannot write " + dir + "/rt.c: " + rt_errstr(we))
+    if stage_ll(dir, "out.ll", llsrc, entry) == 0 {
         return 0
     }
     // link (and compile) sqlite/net/math only when the emitted program
@@ -1085,7 +1143,7 @@ fn emit_and_llvm(llsrc: str, out: str, entry: str) -> int {
             // out.ll would collide with `-o dir/out.ll` (clobbering
             // the binary) and across same-dir builds
             lout := out + ".ll"
-            we = write_text(lout, llsrc)
+            we := write_text(lout, llsrc)
             if we != 0 {
                 eprintln("cannot write " + lout + ": " + rt_errstr(we))
                 return 0
@@ -1365,6 +1423,15 @@ fn cmd_test() {
         eprintln("unexpected argument(s) after the package sources")
         exit(2)
     }
+    only := flag_value("--only-tests")
+    // the flag names a package clause; a dir spelling (./pk, /abs/pk)
+    // resolves to the same clause through base_name
+    oname := check.base_name(only)
+    emit_only := has_flag("--emit-only")
+    if emit_only == 1 && len(flag_value("-o")) > 0 && len(pl.ps) != 1 {
+        eprintln("--emit-only -o takes a single package")
+        exit(2)
+    }
     // every dir arg is its own package — `oxl test ./a ./b` runs both
     // (#131); a failure in one doesn't hide the rest. The llvm lane's
     // toolchain cache (llvm_cc/llvm_trip) is process-global — resolve
@@ -1374,51 +1441,166 @@ fn cmd_test() {
         llvm_toolchain()
     }
     fails := 0
+    matched := 0
     i := 0
     for i < len(pl.ps) {
         src := pl.ps[i]
-        // a heap scope per package: the join bulk-frees the cycle's
-        // scope-lived allocations (check tables, unit text, the
-        // emitted C) before the next package starts. res's own header
-        // outlives the join, but nothing reads its scope-lived
-        // payloads past it. own-heap allocations (AST nodes, boxed
-        // values) are NOT reclaimed — they still sum across the
-        // fan-out; this scope bounds only the scope-lived share.
-        // A nonzero join means a trap was recorded on the scope —
-        // synchronous traps longjmp past this call entirely.
-        rsc := rt_scope_new()
-        res := compile_mode(src, 1)
-        if res.ok == 1 {
-            if test_one(src, res) != 0 {
-                fails = 1
+        // the paths the post-scope legs need are computed in the ROOT
+        // scope before rt_scope_new — anything allocated inside the
+        // package scope dies at its join. For --emit-only the artifact
+        // path is -o when spelled, else a kept scratch dir's staged
+        // source; otherwise the exec binary lives in a scratch dir.
+        dir := ""
+        out := ""
+        epath := ""
+        if emit_only == 1 {
+            epath = flag_value("-o")
+            if len(epath) == 0 {
+                dir = mk_scratch_dir("oxl-test")
+                if len(dir) == 0 {
+                    exit(1)
+                }
+                epath = dir + "/" + emit_name()
             }
         } else {
+            dir = mk_scratch_dir("oxl-test")
+            if len(dir) == 0 {
+                exit(1)
+            }
+            out = exe_out_name(dir + "/a.out")
+            if target_is_js() == 1 {
+                out = dir + "/out.mjs"
+            }
+        }
+        // a heap scope per package: the join bulk-frees the cycle's
+        // scope-lived allocations (check tables, unit text, the
+        // emitted source). It lands BEFORE the exec leg now (#247) —
+        // the test binary runs with the whole compile+emit cycle
+        // already reclaimed; only `own` heap residue (AST/checker
+        // nodes — not scope-tracked, so not releasable) still sums
+        // across the fan-out. A nonzero join means a trap was
+        // recorded on the scope — synchronous traps longjmp past
+        // this call entirely.
+        rsc := rt_scope_new()
+        r := check_src(src, 0)
+        // --only-tests <pkg>: the named package (its clause, or the
+        // dir's basename spelling) gets the emit+cc+exec legs — every
+        // other dir arg still type-checks its full closure so the
+        // diags surface either way. codegen's runner filter keeps
+        // imported packages' test_ fns out of the binary too
+        // (compile_res passes the root clause as `only`).
+        sel := 0
+        if len(only) == 0 || r.ck.root_pkg == oname || len(src.dir) > 0 && check.base_name(src.dir) == oname {
+            sel = 1
+        }
+        staged := 0
+        if sel == 1 {
+            matched = matched + 1
+        }
+        if len(r.ck.diags) > 0 {
+            report_diags(r.ck.diags)
             fails = 1
+        } else if sel == 0 {
+            eprintln("oxl test: " + src.dir + " skipped (--only-tests " + only + ")")
+        } else {
+            res := compile_res(r, 1)
+            if res.ok == 1 {
+                if emit_only == 1 {
+                    staged = test_emit_only(src, res, epath)
+                } else {
+                    staged = test_build(src, res, out)
+                }
+                if staged == 0 {
+                    fails = 1
+                }
+            } else {
+                fails = 1
+            }
         }
         if rt_scope_join_free(rsc) != 0 {
             eprintln("oxl test: scope trap in " + src.dir)
             fails = 1
         }
+        if staged == 1 && emit_only == 0 {
+            if test_exec(out) != 0 {
+                fails = 1
+            }
+        }
+        // the scratch dir goes unless --emit-only left a staged
+        // artifact in it — the printed path is the product
+        if len(dir) > 0 && (emit_only == 0 || staged == 0) {
+            os.remove_all(dir)
+        }
         i = i + 1
+    }
+    if len(only) > 0 && matched == 0 {
+        eprintln("oxl test: --only-tests `" + only + "` matches no package in the test list")
+        exit(2)
     }
     if fails == 1 {
         exit(1)
     }
 }
 
-// compile ok -> emit + run one package's test binary; 1 on any failure
-fn test_one(src: PkgSrc, res: own CRes) -> int {
-    dir := mk_scratch_dir("oxl-test")
-    if len(dir) == 0 {
-        exit(1)
-    }
-    out := exe_out_name(dir + "/a.out")
+// the staged source name under --emit-only — a lane-spelled ext keeps
+// downstream tooling's file guesses right
+fn emit_name() -> str {
     if target_is_js() == 1 {
-        out = dir + "/out.mjs"
-        if emit_and_js(res.c, out, entry_dir(src)) == 0 {
-            os.remove_all(dir)
-            return 1
+        return "out.mjs"
+    }
+    if target_is_llvm() == 1 {
+        return "out.ll"
+    }
+    return "out.c"
+}
+
+// emit + cc/clang one package's test binary — still inside the
+// package scope; the exec leg runs post-join. 1 when `out` is runnable
+fn test_build(src: PkgSrc, res: own CRes, out: str) -> int {
+    entry := entry_dir(src)
+    if target_is_js() == 1 {
+        return emit_and_js(res.c, out, entry)
+    }
+    if target_is_llvm() == 1 {
+        return emit_and_llvm(res.c, out, entry)
+    }
+    return emit_and_cc(res.c, out, entry)
+}
+
+// --emit-only leg: the emitted source lands at epath beside the
+// runtime files it compiles against; cc + exec stay out entirely so
+// the driver's compile/emit peak is observable on its own
+fn test_emit_only(src: PkgSrc, res: own CRes, epath: str) -> int {
+    entry := entry_dir(src)
+    if target_is_js() == 1 {
+        if emit_and_js(res.c, epath, entry) == 0 {
+            return 0
         }
+    } else {
+        od := check.dir_of(epath)
+        me := os.mkdir_all(od)
+        if me != nil {
+            eprintln("cannot create output dir " + od + ": " + errors.msg(me))
+            return 0
+        }
+        nm := check.base_name(epath)
+        if target_is_llvm() == 1 {
+            if stage_ll(od, nm, res.c, entry) == 0 {
+                return 0
+            }
+        } else if stage_c(od, nm, res.c, entry) == 0 {
+            return 0
+        }
+    }
+    println("emitted " + epath)
+    return 1
+}
+
+// the exec leg — runs after the package scope's join, so the test
+// binary execs with the compile+emit cycle's scope-lived state freed;
+// `out` crosses the boundary as a root-scope path
+fn test_exec(out: str) -> int {
+    if target_is_js() == 1 {
         nargs := mkslice(str, 0)
         nargs = push(nargs, out)
         child := exec.cmd("node", nargs)
@@ -1426,21 +1608,10 @@ fn test_one(src: PkgSrc, res: own CRes) -> int {
         if e != nil {
             eprintln("node exec failed: " + errors.msg(e))
         }
-        os.remove_all(dir)
         return child_code(st, e)
-    }
-    if target_is_llvm() == 1 {
-        if emit_and_llvm(res.c, out, entry_dir(src)) == 0 {
-            os.remove_all(dir)
-            return 1
-        }
-    } else if emit_and_cc(res.c, out, entry_dir(src)) == 0 {
-        os.remove_all(dir)
-        return 1
     }
     child := exec.cmd(out, mkslice(str, 0))
     [st, e] = child.run()
-    os.remove_all(dir)
     return child_code(st, e)
 }
 
@@ -1479,7 +1650,7 @@ fn cmd_list() {
 
 fn main() {
     if argc() < 2 {
-        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
+        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
         exit(2)
     }
     c := argv(1)
@@ -1511,6 +1682,20 @@ fn main() {
         // the driver removes right after — a silent no-op is worse
         // than a flag error
         eprintln("--emit-llvm only applies to `build`")
+        exit(2)
+    }
+    // --only-tests/--emit-only are test-command vocabulary — a flag
+    // another command can't honor silently is a bug, not a warning
+    if only_tests_bad() == 1 {
+        eprintln("--only-tests needs a package name value")
+        exit(2)
+    }
+    if len(flag_value("--only-tests")) > 0 && c != "test" {
+        eprintln("--only-tests only applies to `test`")
+        exit(2)
+    }
+    if has_flag("--emit-only") == 1 && c != "test" {
+        eprintln("--emit-only only applies to `test`")
         exit(2)
     }
     if c == "build" {

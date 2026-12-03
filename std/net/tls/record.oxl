@@ -269,6 +269,9 @@ fn inner_write(c: mut Conn, rec: []byte) -> err {
 // (version 0x0301 on the first record — middlebox compat).
 fn rec_write(c: mut Conn, typ: int, content: []byte) -> err {
     s := c.s
+    if s.drv != 0 {
+        return drv_write(c, typ, content)
+    }
     w := mkwr()
     if s.wen != 0 {
         if s.wseq < 0 {
@@ -489,6 +492,9 @@ fn hs_feed(c: mut Conn, frag: []byte) -> err {
 // (4-byte header included) or nil — no read happens here.
 fn hs_pending(c: mut Conn) -> []byte {
     s := c.s
+    if s.drv != 0 {
+        return dhs_pending(s.dbufs, s.rlev)
+    }
     if len(s.hsbuf) < 4 {
         return nil
     }
@@ -512,6 +518,15 @@ fn hs_next(c: mut Conn) -> [HsMsg, err] {
             z.ty = raw[0]
             z.raw = raw
             return z, nil
+        }
+        if c.s.drv != 0 {
+            // driver transport: pull one fed CRYPTO chunk (parks
+            // the driver task) — no records, no CCS tolerated
+            e := dhs_pull(c)
+            if e != nil {
+                return z, e
+            }
+            continue
         }
         [rc, e] = rec_read(c)
         if e != nil {
@@ -642,6 +657,12 @@ fn key_update_recv(c: mut Conn, body: []byte) -> err {
     s.rkey = ki.key
     s.riv = ki.iv
     s.rseq = 0
+    if s.drv != 0 {
+        e = demit_keyset(s, EL_APP, DIR_READ, s.rsecret)
+        if e != nil {
+            return e
+        }
+    }
     if req == 1 {
         // answer update_not_requested under the current write epoch,
         // then rotate our send keys — it joins the transcript like
@@ -662,6 +683,12 @@ fn key_update_recv(c: mut Conn, body: []byte) -> err {
         s.wkey = wki.key
         s.wiv = wki.iv
         s.wseq = 0
+        if s.drv != 0 {
+            e = demit_keyset(s, EL_APP, DIR_WRITE, s.wsecret)
+            if e != nil {
+                return e
+            }
+        }
     }
     return nil
 }

@@ -1,0 +1,691 @@
+package tls
+
+// std/net/tls — transport-independent TLS 1.3 handshake driver: the
+// QUIC seam (ADR-0016, WI-0024). The handshake state machine
+// (handshake.oxl) is transport-agnostic — it only ever produces and
+// consumes handshake-message bytes; the transport decides how they
+// travel. The record layer (record.oxl) is the TCP adapter: it
+// frames messages as TLS records and seals them under per-epoch
+// AEAD keys on a net.Conn. This driver is the byte-stream adapter
+// RFC 9001 wants: the handshake runs on a spawned task over two
+// typed channels, callers feed reassembled CRYPTO bytes tagged by
+// encryption level, and outbound flight bytes, traffic secrets, and
+// alerts come back as events — no record-layer type crosses the
+// seam, and alerts surface as data (QUIC maps them to
+// CONNECTION_CLOSE codes, never alert records).
+//
+// The contract, for a consumer (QUIC) driving a client handshake:
+//
+//	d := hs13_new(cfg)          // task starts; ClientHello follows
+//	ev := d.next_wait(tmo)      // EV_FLIGHT at EL_INITIAL carries CH
+//	d.feed(EL_INITIAL, bytes)   // ServerHello CRYPTO bytes
+//	... EV_KEYSET events at EL_HANDSHAKE install packet keys ...
+//	d.feed(EL_HANDSHAKE, bytes) // EE..Finished CRYPTO bytes
+//	... EV_FLIGHT at EL_HANDSHAKE carries the client flight ...
+//	... EV_DONE: negotiated ALPN + peer transport parameters ...
+//	d.feed(EL_APP, bytes)       // 1-RTT CRYPTO — post-handshake
+//	                            // dispatch (NST, KeyUpdate, stray CR)
+//
+// feed() never blocks (try_send + status poll) and may be called
+// from a different task than the event drain. dbufs are per-level
+// reassembly windows: fragments reassemble exactly like record
+// fragments on the TCP path, and a message may not span levels —
+// once the read level advances, stale lower-level bytes can only
+// accumulate to the bound and fail.
+import "std/errors"
+
+import "std/net"
+
+import "std/crypto/hkdf"
+
+import "std/crypto/sha256"
+
+import "std/crypto/x509"
+
+// ---- encryption levels -----------------------------------------------------
+// QUIC packet spaces mapped onto the core's rising-key order:
+// Initial carries CH/SH (and HRR/CH2), Handshake carries EE..Fin and
+// the client flight, Application carries post-handshake messages.
+// (0-RTT/early is out of scope.) The constants index Session.dbufs.
+let EL_INITIAL = 0
+
+let EL_HANDSHAKE = 1
+
+let EL_APP = 2
+
+let EL_COUNT = 3
+
+// ---- driver events ---------------------------------------------------------
+// event kinds posted on HDrive.out
+let EV_FLIGHT = 1 // outbound handshake bytes — lev is the emit level
+
+let EV_KEYSET = 2 // a traffic secret was installed — lev/dir tag it
+
+let EV_ALERT = 3 // the core raised an alert — alert is the description
+
+let EV_DONE = 4 // handshake complete — alpn/tp carry the EE results
+
+let EV_ERR = 5 // handshake terminated — msg/ecode carry the failure
+
+// EV_KEYSET direction tags — QUIC maps DIR_READ/DIR_WRITE to its
+// server-/client-packet-protection keys at the tagged level.
+let DIR_READ = 0
+
+let DIR_WRITE = 1
+
+// EV_ERR ecode categories — the package's error bases, so consumers
+// can rebuild a wrapped err that still answers errors.is correctly.
+let EC_OTHER = 0
+
+let EC_PROTO = 1
+
+let EC_ALERT = 2
+
+let EC_EOF = 3
+
+let EC_KEYS = 4
+
+// DChunk is one inbound CRYPTO chunk — handshake-stream bytes (each
+// message keeps its 4-byte header, exactly the form the transcript
+// hashes) at one encryption level.
+struct DChunk { lev: int, data: []byte }
+
+// DEvent is one outbound driver event. Which fields are live:
+// EV_FLIGHT → lev, data; EV_KEYSET → lev, dir, suite, data (the
+// traffic secret); EV_ALERT → lev, alert; EV_DONE → suite, alpn, tp;
+// EV_ERR → alert, msg, ecode.
+struct DEvent {
+    kind: int,
+    lev: int,
+    dir: int,
+    alert: int,
+    suite: int,
+    data: []byte,
+    alpn: str,
+    tp: []byte,
+    msg: str,
+    ecode: int,
+}
+
+// HDrive is the handshake driver's consumer handle. The handshake
+// itself runs on an owned task (hs13_task) inside scope sc; `state`
+// is the cheap-poll latch (0 running, 1 done, 2 failed, 3 closed)
+// and the remaining fields are caches `next`/`next_wait` maintain
+// from the event stream — consumers must drain events to keep them
+// current.
+struct HDrive {
+    in: chan own DChunk,
+    out: chan own DEvent,
+    state: shared,
+    sc: scope,
+    tsec: [][]byte, // [lev*2+dir] newest traffic secret seen
+    suite: int, // negotiated cipher suite (0 until EV_KEYSET/EV_DONE)
+    alpn: str, // negotiated ALPN ("" = none) — set at EV_DONE
+    peer_tp: []byte, // peer's quic_transport_parameters — set at EV_DONE
+    lalert: int, // last locally-raised alert description (-1 = none)
+    msg: str, // terminal error message (state == 2)
+    ecode: int, // terminal error category (EC_*)
+}
+
+/// hs13_new starts a TLS 1.3 client handshake as a transport-
+/// independent driver. cfg is the same Config the TCP dial takes —
+/// server_name/verify semantics, ALPN list (offer "h3" for QUIC),
+/// client_cert — plus quic_tp: the caller's encoded
+/// quic_transport_parameters, emitted in ClientHello and required in
+/// the server's EncryptedExtensions. Versions must resolve to TLS
+/// 1.3 only: QUIC forbids older versions, so an explicit V12 pin is
+/// rejected up front rather than surfacing as a mid-flight error.
+fn hs13_new(cfg: Config) -> [own HDrive, err] {
+    if len(cfg.server_name) == 0 && cfg.verify == nil {
+        return nil, errors.wrap("tls: server_name empty and no verifier", x509.err_name())
+    }
+    if cfg_minv(cfg) != V13 || cfg_maxv(cfg) != V13 {
+        return nil, errors.wrap("tls: quic transport requires tls 1.3 only", err_proto())
+    }
+    d := new(HDrive{in: mkchan(DChunk, 256), out: mkchan(DEvent, 256), state: mkshared(0), sc: mkscope(), tsec: mkslice([]byte, EL_COUNT * 2), suite: 0, alpn: "", peer_tp: nil, lalert: -1, msg: "", ecode: 0})
+    goin(d.sc, hs13_task(cfg, d.in, d.out, d.state))
+    return d, nil
+}
+
+// hs13_task is the driver's owned task: run the same hs_client state
+// machine the TCP transport uses on a socket-less Conn, report the
+// terminal event, then service 1-RTT CRYPTO input until the scope is
+// cancelled. The Conn's Session never leaves the task — post-
+// handshake dispatch (post_hs_dispatch) stays single-owner.
+fn hs13_task(cfg: Config, in: chan own DChunk, out: chan own DEvent, state: shared) {
+    c := new(Conn{inner: net.Conn{fd: -1, st: dead_st, g: 0}, st: dead_st, g: 0, s: mksession(0)})
+    c.s.drv = 1
+    c.s.d_in = in
+    c.s.d_out = out
+    c.s.dbufs = mkslice([]byte, EL_COUNT)
+    e := hs_client(c, cfg)
+    if e != nil {
+        i0 := demit(c.s, DEvent{kind: EV_ERR, lev: 0, dir: 0, alert: c.s.dalert, suite: c.s.suite, data: nil, alpn: "", tp: nil, msg: errors.msg(e), ecode: eclass(e)})
+        dflush(c)
+        sset(state, 2)
+        return
+    }
+    i1 := demit(c.s, DEvent{kind: EV_DONE, lev: 0, dir: 0, alert: c.s.dalert, suite: c.s.suite, data: nil, alpn: c.s.alpn, tp: c.s.peer_tp, msg: "", ecode: 0})
+    dflush(c)
+    sset(state, 1)
+    // 1-RTT service loop — the same dispatch rec_pump runs on the
+    // record transport, now driven by fed CRYPTO bytes. recv parks
+    // until feed() or scope cancel.
+    for true {
+        v := recv(in)
+        if v == nil {
+            return
+        }
+        e := dhs_feed(c, v.lev, v.data)
+        if e == nil {
+            e = post_hs_dispatch(c)
+        }
+        dflush(c)
+        if e != nil {
+            i2 := demit(c.s, DEvent{kind: EV_ERR, lev: 0, dir: 0, alert: c.s.dalert, suite: c.s.suite, data: nil, alpn: "", tp: nil, msg: errors.msg(e), ecode: eclass(e)})
+            dflush(c)
+            sset(state, 2)
+            return
+        }
+    }
+}
+
+// eclass buckets a terminal err by its package base so the driver
+// can rebuild a faithful wrapped err on the consumer side.
+fn eclass(e: err) -> int {
+    if errors.is(e, err_proto()) {
+        return EC_PROTO
+    }
+    if errors.is(e, err_alert()) {
+        return EC_ALERT
+    }
+    if errors.is(e, err_eof()) {
+        return EC_EOF
+    }
+    if errors.is(e, err_keys()) {
+        return EC_KEYS
+    }
+    return EC_OTHER
+}
+
+/// feed hands the driver handshake-stream bytes received at one
+/// encryption level. Bytes may arrive fragmented arbitrarily —
+/// reassembly mirrors the record path's pending window (256 KiB cap,
+/// record_overflow on overrun). After EV_DONE only EL_APP input is
+/// meaningful; lower levels just accumulate toward the cap.
+fn (d mut HDrive) feed(lev: int, data: []byte) -> err {
+    if lev < 0 || lev >= EL_COUNT {
+        return errors.new("tls: bad encryption level " + itoa(lev))
+    }
+    for true {
+        st := sget(d.state)
+        if st == 2 {
+            return d.err()
+        }
+        if st == 3 {
+            return errors.new("tls: handshake driver closed")
+        }
+        ch := new(DChunk{lev: lev, data: dup(data)})
+        if try_send(d.in, ch) {
+            return nil
+        }
+        usleep(500)
+    }
+}
+
+// track folds a drained event into the consumer-side caches.
+fn (d mut HDrive) track(v: ref DEvent) {
+    if v.kind == EV_KEYSET {
+        d.tsec[v.lev * 2 + v.dir] = v.data
+        d.suite = v.suite
+    } else if v.kind == EV_DONE {
+        d.alpn = v.alpn
+        d.peer_tp = v.tp
+        d.suite = v.suite
+    } else if v.kind == EV_ALERT {
+        d.lalert = v.alert
+    } else if v.kind == EV_ERR {
+        d.msg = v.msg
+        d.ecode = v.ecode
+        if v.alert >= 0 {
+            d.lalert = v.alert
+        }
+    }
+}
+
+// dpoll/dwait are the select bodies for next/next_wait as plain
+// fns: susp seeding skips method bodies in imported packages, so the
+// select has to live in a free fn for the susp mark to propagate to
+// the calling method through the call graph.
+fn dpoll(out: chan own DEvent) -> own DEvent {
+    select {
+        v := recv(out) => {
+            return v
+        }
+        else => {
+            return nil
+        }
+    }
+}
+
+fn dwait(out: chan own DEvent, ms: int) -> own DEvent {
+    select {
+        v := recv(out) => {
+            return v
+        }
+        timeout(ms) => {
+            return nil
+        }
+    }
+}
+
+/// next drains one pending driver event without blocking — nil when
+/// the queue is empty. Draining is what keeps tsec/alpn/peer_tp/
+/// lalert current; consumers should drain until nil whenever they
+/// touch the driver.
+fn (d mut HDrive) next() -> own DEvent {
+    v := dpoll(d.out)
+    if v != nil {
+        d.track(v)
+    }
+    return v
+}
+
+/// next_wait is next with a millisecond receive budget — nil on
+/// timeout.
+fn (d mut HDrive) next_wait(tmo_ms: int) -> own DEvent {
+    v := dwait(d.out, tmo_ms)
+    if v != nil {
+        d.track(v)
+    }
+    return v
+}
+
+fn (d ref HDrive) running() -> bool {
+    return sget(d.state) == 0
+}
+
+fn (d ref HDrive) done() -> bool {
+    return sget(d.state) == 1
+}
+
+// failed reports terminal status — 2 (handshake error) or 3 (close).
+fn (d ref HDrive) failed() -> bool {
+    return sget(d.state) >= 2
+}
+
+/// alert is the most recent locally-raised alert description (-1 =
+/// none). QUIC maps it to the CONNECTION_CLOSE error code.
+fn (d ref HDrive) alert() -> int {
+    return d.lalert
+}
+
+/// err rebuilds the terminal failure as a wrapped err preserving the
+/// package base (errors.is still works); nil unless state == 2.
+fn (d ref HDrive) err() -> err {
+    if sget(d.state) != 2 {
+        return nil
+    }
+    if d.ecode == EC_ALERT {
+        return errors.wrap(d.msg, err_alert())
+    }
+    if d.ecode == EC_EOF {
+        return errors.wrap(d.msg, err_eof())
+    }
+    if d.ecode == EC_KEYS {
+        return errors.wrap(d.msg, err_keys())
+    }
+    if d.ecode == EC_OTHER {
+        return errors.new(d.msg)
+    }
+    return errors.wrap(d.msg, err_proto())
+}
+
+/// traffic_secret is the newest traffic secret announced at
+/// (lev, dir) — QUIC packet protection at EL_HANDSHAKE and EL_APP
+/// derives its keys from these; DIR_WRITE is our outbound direction,
+/// DIR_READ the peer's. nil until the EV_KEYSET event lands — and
+/// always nil at EL_INITIAL: QUIC Initial keys derive from the
+/// destination connection ID, not TLS (see quic_initial_secrets).
+fn (d ref HDrive) traffic_secret(lev: int, dir: int) -> []byte {
+    if lev < 0 || lev >= EL_COUNT || dir < 0 || dir > DIR_WRITE {
+        return nil
+    }
+    return d.tsec[lev * 2 + dir]
+}
+
+/// key_iv derives the AEAD key + static iv for a level's traffic
+/// secret — the same derivation the record layer runs internally.
+fn (d ref HDrive) key_iv(lev: int, dir: int) -> [KeyIv, err] {
+    z := KeyIv{key: nil, iv: nil}
+    secret := d.traffic_secret(lev, dir)
+    if len(secret) == 0 {
+        return z, errors.new("tls: no traffic secret at level " + itoa(lev))
+    }
+    if d.suite == 0 {
+        return z, errors.new("tls: no negotiated suite yet")
+    }
+    k := KeySched{hf: suite_hash(d.suite), hlen: suite_hlen(d.suite), early: nil, hs: nil, master: nil, c_hs: nil, s_hs: nil, c_ap: nil, s_ap: nil}
+    return k.key_iv(d.suite, secret)
+}
+
+/// negotiated_alpn is the server's ALPN pick ("" = none) — valid
+/// after EV_DONE, cached by next/next_wait.
+fn (d ref HDrive) negotiated_alpn() -> str {
+    return d.alpn
+}
+
+/// peer_transport_params is the server's quic_transport_parameters
+/// payload — valid after EV_DONE, nil when absent (which is a
+/// handshake failure when cfg.quic_tp was offered).
+fn (d ref HDrive) peer_transport_params() -> []byte {
+    return d.peer_tp
+}
+
+// dscope_stop cancels+joins a scope — a free fn again so its sjoin
+// susp-seeds and the mark reaches HDrive.close via the call edge.
+fn dscope_stop(sc: scope) {
+    scancel(sc)
+    sjoin(sc)
+}
+
+/// close kills the driver task (scope cancel + join) and latches
+/// state 3. Idempotent; a done handshake's cached secrets and results
+/// remain readable.
+fn (d mut HDrive) close() {
+    if sget(d.state) == 3 {
+        return
+    }
+    sset(d.state, 3)
+    dscope_stop(d.sc)
+}
+
+// ---- driver-mode transport hooks -------------------------------------------
+// These are the branches record.oxl/handshake.oxl take when
+// Session.drv != 0. They translate the core's record-shaped calls
+// into byte-stream events — the core itself never sees a record.
+
+// dup copies a byte slice (a plain []byte answer, unlike bclone's
+// own box) for payloads crossing the event channel.
+fn dup(b: []byte) -> []byte {
+    o := bclone(b)
+    return o[0:len(o)]
+}
+
+// DQ_CAP bounds the pending-event stash — a consumer that stops
+// draining past this many events is malfunctioning; the handshake
+// fails rather than growing memory without limit.
+let DQ_CAP = 4096
+
+// demit posts one event on the driver's outbound channel — NON-
+// blocking (try_send): the emit call sites sit under Conn's io
+// interface methods, which must stay non-suspending, and try_send is
+// the only non-suspending channel op. An event that can't land
+// immediately stashes in s.devq; the driver task's dflush drains the
+// stash with real sends (blocking is legal task-side). Ordering is
+// preserved: a nonempty stash queues new events behind it.
+// devents clones a DEvent into a fresh own box — an inline
+// `new(T{...})` as a send argument delivers a zeroed box (the field
+// stores land after the send), so every channel post binds first.
+fn devents(ev: DEvent) -> own DEvent {
+    return new(DEvent{kind: ev.kind, lev: ev.lev, dir: ev.dir, alert: ev.alert, suite: ev.suite, data: ev.data, alpn: ev.alpn, tp: ev.tp, msg: ev.msg, ecode: ev.ecode})
+}
+
+fn demit(s: mut Session, ev: DEvent) -> err {
+    for len(s.devq) > 0 {
+        p := s.devq[0]
+        e2 := devents(p)
+        if !try_send(s.d_out, e2) {
+            break
+        }
+        s.devq = s.devq[1:len(s.devq)]
+    }
+    if len(s.devq) == 0 {
+        e2 := devents(ev)
+        if try_send(s.d_out, e2) {
+            return nil
+        }
+    }
+    if len(s.devq) >= DQ_CAP {
+        return errors.new("tls: driver event queue over " + itoa(DQ_CAP))
+    }
+    s.devq = push(s.devq, ev)
+    return nil
+}
+
+// dflush drains the stash with blocking sends — driver-task side
+// only; the core emit path must never reach a suspending op.
+fn dflush(c: mut Conn) {
+    s := c.s
+    for len(s.devq) > 0 {
+        p := s.devq[0]
+        e := devents(p)
+        send(s.d_out, e)
+        s.devq = s.devq[1:len(s.devq)]
+    }
+}
+
+// demit_keyset announces a freshly-installed traffic secret —
+// arm_read/arm_write and the post-handshake rotation call it so the
+// consumer can install QUIC packet protection keys at the right
+// level and direction.
+fn demit_keyset(s: mut Session, lev: int, dir: int, secret: []byte) -> err {
+    return demit(s, DEvent{kind: EV_KEYSET, lev: lev, dir: dir, alert: 0, suite: s.suite, data: dup(secret), alpn: "", tp: nil, msg: "", ecode: 0})
+}
+
+// drv_write is rec_write's driver half: handshake messages become
+// level-tagged flight events; the compat CCS vanishes (QUIC carries
+// no ChangeCipherSpec); an alert payload surfaces as an alert event
+// instead of a record. There is nothing else the core can legally
+// emit — app data never flows through the handshake driver.
+fn drv_write(c: mut Conn, typ: int, content: []byte) -> err {
+    s := c.s
+    if typ == CT_CCS {
+        return nil
+    }
+    if typ == CT_ALERT {
+        if len(content) == 2 {
+            s.dalert = content[1]
+            return demit(s, DEvent{kind: EV_ALERT, lev: s.wlev, dir: DIR_WRITE, alert: content[1], suite: s.suite, data: nil, alpn: "", tp: nil, msg: "", ecode: 0})
+        }
+        return nil
+    }
+    if typ == CT_HANDSHAKE {
+        return demit(s, DEvent{kind: EV_FLIGHT, lev: s.wlev, dir: DIR_WRITE, alert: 0, suite: s.suite, data: dup(content), alpn: "", tp: nil, msg: "", ecode: 0})
+    }
+    return errors.new("tls: driver transport got record type " + itoa(typ))
+}
+
+// dhs_pull waits for one fed chunk (the task parks in recv) and
+// appends it to the chunk's level buffer — bounded exactly like
+// hs_feed's 256 KiB pending window.
+fn dhs_pull(c: mut Conn) -> err {
+    s := c.s
+    v := recv(s.d_in)
+    if v == nil {
+        return errors.wrap("tls: driver input ended", err_eof())
+    }
+    return dhs_feed(c, v.lev, v.data)
+}
+
+// dhs_feed is hs_feed's driver half: append to the level's window
+// with the shared pending cap.
+fn dhs_feed(c: mut Conn, lev: int, data: []byte) -> err {
+    s := c.s
+    if lev < 0 || lev >= EL_COUNT {
+        return fail(c, AL_INTERNAL, "crypto chunk at bad level " + itoa(lev))
+    }
+    if len(s.dbufs[lev]) + len(data) > HS_PENDING_MAX {
+        return fail(c, AL_OVERFLOW, "pending handshake bytes over 256KiB")
+    }
+    buf := s.dbufs[lev]
+    i := 0
+    for i < len(data) {
+        buf = push(buf, data[i])
+        i = i + 1
+    }
+    s.dbufs[lev] = buf
+    return nil
+}
+
+// dhs_pending is hs_pending's driver half: pop one complete message
+// (4-byte header included) from a level window, or nil. bufs is the
+// session's per-level window slice — element stores land in the
+// shared backing the caller holds.
+fn dhs_pending(bufs: [][]byte, lev: int) -> []byte {
+    b := bufs[lev]
+    if len(b) < 4 {
+        return nil
+    }
+    mlen := b[1] * 65536 + b[2] * 256 + b[3]
+    if len(b) < 4 + mlen {
+        return nil
+    }
+    raw := b[0:4 + mlen]
+    bufs[lev] = b[4 + mlen:len(b)]
+    return raw
+}
+
+// ---- QUIC initial secrets (RFC 9001 §5.2) -----------------------------------
+
+// InitialKeys is the client/server Initial secret pair QUIC derives
+// from the client's Destination Connection ID — the packet-
+// protection roots for EL_INITIAL. (They are not a TLS product; this
+// helper lives here because it reuses the TLS HKDF-Expand-Label
+// machinery and the driver seam is what needs it.)
+struct InitialKeys { client: []byte, server: []byte }
+
+// quic_initial_secrets computes initial_secret =
+// HKDF-Extract(initial_salt_v1, dcid) then client/server "in" secrets
+// via HKDF-Expand-Label — RFC 9001 §5.2 for QUIC version 1.
+fn quic_initial_secrets(dcid: []byte) -> [InitialKeys, err] {
+    z := InitialKeys{client: nil, server: nil}
+    salt := unhex("38762cf7f55934b34d179ae6a4c80cadccbb7f0a")
+    [init, e] = hkdf.extract(sha256.new, salt, dcid)
+    if e != nil {
+        return z, e
+    }
+    [cs, e2] = expand_label(sha256.new, init[0:len(init)], "client in", bzeros(0), 32)
+    if e2 != nil {
+        return z, e2
+    }
+    [ss, e3] = expand_label(sha256.new, init[0:len(init)], "server in", bzeros(0), 32)
+    if e3 != nil {
+        return z, e3
+    }
+    z.client = cs[0:len(cs)]
+    z.server = ss[0:len(ss)]
+    return z, nil
+}
+
+// ---- quic_transport_parameters payload codec --------------------------------
+// The TLS extension carries an opaque payload; this is its container
+// codec — RFC 9000 §18's sequence of (varint id, varint length,
+// bytes) entries, decoded into generic pairs. Typed transport
+// parameters are the QUIC layer's business; decode here is bounded
+// (QTP_MAX entries), rejects truncation and duplicate ids (a
+// transport-parameter duplicate is a connection error per RFC 9000
+// §18), and never panics on malformed input.
+let QTP_MAX = 64
+
+// Qtp is one decoded transport parameter — id + opaque value.
+struct Qtp { id: int, val: []byte }
+
+// Qv is one decoded QUIC varint plus the offset just past it (p ==
+// -1 flags truncation).
+struct Qv { v: int, p: int }
+
+// qvarint_get decodes one RFC 9000 §16 varint at b[p] — the two high
+// bits of the first byte name the width (1/2/4/8 bytes).
+fn qvarint_get(b: []byte, p: int) -> Qv {
+    z := Qv{v: 0, p: -1}
+    if p < 0 || p >= len(b) {
+        return z
+    }
+    n := 1
+    t := b[p] / 64
+    if t == 1 {
+        n = 2
+    } else if t == 2 {
+        n = 4
+    } else if t == 3 {
+        n = 8
+    }
+    if len(b) - p < n {
+        return z
+    }
+    v := b[p] % 64
+    i := 1
+    for i < n {
+        v = v * 256 + b[p + i]
+        i = i + 1
+    }
+    z.v = v
+    z.p = p + n
+    return z
+}
+
+// qvarint_put encodes one varint in its minimal width.
+fn qvarint_put(w: mut wr, v: int) {
+    if v < 64 {
+        w.u8(v)
+    } else if v < 16384 {
+        w.u8(64 + v / 256)
+        w.u8(v % 256)
+    } else if v < 1073741824 {
+        w.u8(128 + v / 16777216 % 64)
+        w.u8(v / 65536 % 256)
+        w.u8(v / 256 % 256)
+        w.u8(v % 256)
+    } else {
+        // 8-byte form: the top 6 bits of the 62-bit value ride the
+        // tag byte; the remaining 56 follow big-endian.
+        w.u8(192 + v / pow256b(7) % 64)
+        i := 6
+        for i >= 0 {
+            w.u8(v / pow256b(i) % 256)
+            i = i - 1
+        }
+    }
+}
+
+/// qtp_decode splits a quic_transport_parameters payload into id/
+/// value pairs — bounded, truncation- and duplicate-rejecting.
+fn qtp_decode(b: []byte) -> [[]Qtp, err] {
+    out := mkslice(Qtp, 0)
+    p := 0
+    for p < len(b) {
+        if len(out) >= QTP_MAX {
+            return nil, errors.new("tls: quic transport parameters over " + itoa(QTP_MAX) + " entries")
+        }
+        q1 := qvarint_get(b, p)
+        q2 := qvarint_get(b, q1.p)
+        if q1.p < 0 || q2.p < 0 || q2.p + q2.v > len(b) {
+            return nil, errors.new("tls: malformed quic transport parameters")
+        }
+        val := b[q2.p:q2.p + q2.v]
+        p = q2.p + q2.v
+        i := 0
+        for i < len(out) {
+            if out[i].id == q1.v {
+                return nil, errors.new("tls: duplicate quic transport parameter " + itoa(q1.v))
+            }
+            i = i + 1
+        }
+        out = push(out, Qtp{id: q1.v, val: dup(val)})
+    }
+    return out, nil
+}
+
+/// qtp_encode serializes id/value pairs into the extension payload.
+fn qtp_encode(list: []Qtp) -> own []byte {
+    w := mkwr()
+    i := 0
+    for i < len(list) {
+        qvarint_put(w, list[i].id)
+        qvarint_put(w, len(list[i].val))
+        w.put(list[i].val)
+        i = i + 1
+    }
+    return new(w.b)
+}

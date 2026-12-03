@@ -4408,9 +4408,16 @@ int64_t rt_sock_recvfrom(int64_t fd, RtSlice b, RtSlice addr_out) {
         mh.msg_namelen = sizeof a;
         mh.msg_iov = &io;
         mh.msg_iovlen = 1;
-        /* request MSG_TRUNC: on BSD/macOS msg_flags is only reliable
-         * when the flag is asked for; Linux tolerates either way */
+        /* MSG_TRUNC as an INPUT flag is Linux-only: there it makes the
+         * return value the real datagram length, while msg_flags still
+         * reports truncation. XNU/BSD kernels reject it (EINVAL) —
+         * their msg_flags already reports truncation unrequested, so
+         * pass 0 there. */
+#ifdef __linux__
         n = recvmsg((int)fd, &mh, MSG_TRUNC);
+#else
+        n = recvmsg((int)fd, &mh, 0);
+#endif
         if (n >= 0) {
             rt_put_addr4(addr_out, &a);
             if (mh.msg_flags & MSG_TRUNC) return -(int64_t)EMSGSIZE;

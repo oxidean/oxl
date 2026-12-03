@@ -57,7 +57,10 @@ build from source. See the
 driver probes `cc` → `gcc` → `clang` (MSVC's `cl` can't take the emitted
 C). Set `LANG_CC` to override, `LANG_LDFLAGS` to append link inputs (FFI
 shim objects, libraries), and `LANG_SQLITE_SRC` to point at an
-amalgamation `sqlite3.c` where no dev package exists.
+amalgamation `sqlite3.c` where no dev package exists. `OXL_CC_OPT`
+sets the optimization level for driver compiles (`0`..`3`, `s`, `z`,
+`g`, `fast` — default `-O2`); `oxl build --test` emits a test-harness
+binary you can exec directly.
 
 ### Building from source
 

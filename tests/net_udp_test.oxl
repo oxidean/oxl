@@ -1,0 +1,181 @@
+package main
+
+// UDP datagram coverage — the #219 prerequisite API. Loopback-only;
+// the JS lane's socket natives are trap21 stubs so this stays
+// native-only.
+import "std/net"
+
+import "std/testing"
+
+import "std/errors"
+
+fn ck(e: err, m: str) {
+    testing.expect(e == nil, m + ": " + errors.msg(e))
+}
+
+// 127.0.0.1 as a packed h32 (parse_ipv4 order)
+let loopback = 2130706433
+
+fn test_udp_echo() {
+    // addressed mode: sendto/recvfrom over loopback, peer captured
+    // from the wire and reused as the reply target
+    [srv, se] = net.listen_udp(0)
+    ck(se, "listen_udp srv")
+    [cli, ce] = net.listen_udp(0)
+    ck(ce, "listen_udp cli")
+    if se != nil || ce != nil {
+        return
+    }
+    sa := net.UDPAddr{ip: loopback, port: srv.local_addr().port}
+    [ns, wse] = cli.sendto("ping" as []byte, sa)
+    ck(wse, "sendto")
+    testing.expect(ns == 4, "sendto count")
+    srv.set_recv_deadline_ms(5000)
+    b := mkslice(byte, 64)
+    [d, re] = srv.recvfrom(b)
+    ck(re, "srv recvfrom")
+    testing.expect(d.n == 4, "recvfrom count")
+    testing.expect(b[0:d.n] as str == "ping", "recvfrom payload")
+    testing.expect(d.from.ip == loopback, "peer is loopback")
+    testing.expect(d.from.port == cli.local_addr().port, "peer port is client's")
+    [ns2, e2] = srv.sendto(b[0:d.n], d.from)
+    ck(e2, "echo reply")
+    cli.set_recv_deadline_ms(5000)
+    b2 := mkslice(byte, 64)
+    [d2, re2] = cli.recvfrom(b2)
+    ck(re2, "cli recvfrom")
+    testing.expect(b2[0:d2.n] as str == "ping", "echo round-trip")
+    testing.expect(d2.from.port == sa.port, "reply from server port")
+    srv.close()
+    cli.close()
+}
+
+fn test_udp_connected() {
+    // connected mode: dial_udp fixes the peer, write/read do I/O,
+    // remote_addr reports the peer; sendto is rejected
+    [srv, se] = net.listen_udp(0)
+    ck(se, "listen_udp")
+    if se != nil {
+        return
+    }
+    sport := srv.local_addr().port
+    [c, de] = net.dial_udp("127.0.0.1", sport)
+    ck(de, "dial_udp")
+    if de != nil {
+        srv.close()
+        return
+    }
+    ra := c.remote_addr()
+    testing.expect(ra.ip == loopback && ra.port == sport, "remote_addr is server: " + ra.str())
+    [ns, se2] = c.sendto("x" as []byte, net.UDPAddr{ip: loopback, port: sport})
+    testing.expect(se2 != nil, "sendto on connected conn rejected")
+    [nw, we] = c.write("pong" as []byte)
+    ck(we, "connected write")
+    testing.expect(nw == 4, "connected write count")
+    srv.set_recv_deadline_ms(5000)
+    b := mkslice(byte, 64)
+    [d, re] = srv.recvfrom(b)
+    ck(re, "srv recvfrom")
+    testing.expect(b[0:d.n] as str == "pong", "connected payload")
+    [ns3, se3] = srv.sendto(b[0:d.n], d.from)
+    ck(se3, "srv echo sendto")
+    c.set_recv_deadline_ms(5000)
+    b2 := mkslice(byte, 64)
+    [nr, re2] = c.read(b2)
+    ck(re2, "connected read")
+    testing.expect(b2[0:nr] as str == "pong", "connected echo")
+    c.close()
+    srv.close()
+}
+
+fn test_udp_truncated() {
+    // oversize datagram is a LOUD error — prefix lands in the buffer,
+    // d.n reports the stored prefix, err says "larger than buffer"
+    [srv, se] = net.listen_udp(0)
+    ck(se, "listen_udp")
+    if se != nil {
+        return
+    }
+    srv.set_recv_deadline_ms(5000)
+    big := mkslice(byte, 300)
+    i := 0
+    for i < 300 {
+        big[i] = 65
+        i = i + 1
+    }
+    [ns, we] = srv.sendto(big, net.UDPAddr{ip: loopback, port: srv.local_addr().port})
+    ck(we, "sendto self")
+    small := mkslice(byte, 64)
+    [d, re] = srv.recvfrom(small)
+    testing.expect(re != nil, "oversize datagram errors")
+    testing.expect(d.n == 64, "stored prefix reported")
+    if re != nil {
+        testing.expect(find(errors.msg(re), "larger than buffer") >= 0, "truncation text: " + errors.msg(re))
+    }
+    // a max_datagram buffer can never truncate
+    bigbuf := mkslice(byte, net.max_datagram)
+    [ns4, se4] = srv.sendto(big, net.UDPAddr{ip: loopback, port: srv.local_addr().port})
+    ck(se4, "sendto for bound recv")
+    [d2, re2] = srv.recvfrom(bigbuf)
+    ck(re2, "full-size buffer recvfrom")
+    testing.expect(d2.n == 300, "no truncation at bound")
+    srv.close()
+}
+
+fn test_udp_timeout() {
+    // a deadline with no inbound datagram expires into the interned
+    // timeout err — kernel-blocked wait, no poll loop
+    [c, e] = net.listen_udp(0)
+    ck(e, "listen_udp")
+    if e != nil {
+        return
+    }
+    c.set_recv_deadline_ms(200)
+    b := mkslice(byte, 64)
+    [d, re] = c.recvfrom(b)
+    testing.expect(re != nil, "empty recv errors")
+    testing.expect(net.is_timeout(re), "deadline expiry classifies as timeout: " + errors.msg(re))
+    // clearing the deadline restores blocking (don't verify the block —
+    // just that the setter accepts 0)
+    de := c.set_recv_deadline_ms(0)
+    ck(de, "deadline clear")
+    c.close()
+}
+
+fn test_udp_notconn() {
+    // read/write on an addressed socket fail locally, not as EISCONN-
+    // shaped platform errors
+    [c, e] = net.listen_udp(0)
+    ck(e, "listen_udp")
+    if e != nil {
+        return
+    }
+    b := mkslice(byte, 8)
+    [nr, re] = c.read(b)
+    testing.expect(re != nil, "read on unconnected conn errors")
+    [nw, we] = c.write("x" as []byte)
+    testing.expect(we != nil, "write on unconnected conn errors")
+    ra := c.remote_addr()
+    testing.expect(ra.ip == 0 && ra.port == 0, "no remote addr when unconnected")
+    c.close()
+    // double close is a no-op via the shared latch
+    testing.expect(c.close() == nil, "second close is safe")
+}
+
+fn test_udp_addrs() {
+    [a, e] = net.udp_addr("127.0.0.1", 5353)
+    ck(e, "udp_addr literal")
+    testing.expect(a.ip == loopback && a.port == 5353, "udp_addr fields")
+    testing.expect(a.str() == "127.0.0.1:5353", "addr str: " + a.str())
+    testing.expect(net.ipstr(4294967295) == "255.255.255.255", "ipstr max")
+    [a2, e2] = net.udp_addr("localhost", 80)
+    ck(e2, "udp_addr name")
+    testing.expect(a2.ip / 16777216 == 127, "localhost resolves to 127/8")
+    [a3, e3] = net.udp_addr("127.0.0.1", 0)
+    testing.expect(e3 != nil, "port 0 rejected")
+    testing.expect(net.max_datagram == 65535, "max datagram bound")
+}
+
+fn main() {
+    exit(0)
+}

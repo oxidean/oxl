@@ -88,7 +88,12 @@ probes `cc` → `gcc` → `clang` (MSVC's `cl` can't take the emitted C —
 inputs (FFI shim objects, libraries — see `examples/gui-todo/build.sh`).
 Programs that touch SQLite link `-lsqlite3`; where no dev package
 exists (stock Windows) `LANG_SQLITE_SRC` points at an amalgamation
-`sqlite3.c` to compile instead. `tests/run.sh` honors the same
+`sqlite3.c` to compile instead. `OXL_CC_OPT` sets the optimization
+level for the driver's own cc/clang compiles (`0`..`3`, `s`, `z`, `g`,
+`fast`, or a full `-O` spelling; default `-O2`) — test and debug
+builds rarely need it. `oxl build --test` emits the test-harness main
+so a suite can prebuild a test binary and exec it directly instead of
+paying a compile per `oxl test`. `tests/run.sh` honors the same
 overrides.
 
 ## Using it

@@ -5,6 +5,8 @@ set -euo pipefail
 # repo root with core.* dumps (they're gitignored but still junk)
 ulimit -c 0 2>/dev/null || true
 OXL="${1:-oxl}"
+# resolve before the cd — the slug greps below re-read this file
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 cd "$(dirname "$0")/.."
 # absolutize — subshell gates (gui pilot) invoke $OXL from other dirs
 case "$OXL" in /*) ;; *) OXL="$PWD/$OXL";; esac
@@ -80,6 +82,67 @@ with_timeout() {
     fi
 }
 
+# bounded parallel runner for independent jobs: `par <name> <cmd...>`
+# launches cmd in a captured background job (log+rc under $pardir),
+# throttled to par_n workers; `par_join <section>` reaps the batch,
+# replays every nonempty log in launch order, and returns nonzero if
+# any job failed. The pure-compile loops below are embarrassingly
+# parallel — run sequentially they idle most of the runner's cores for
+# a large share of the leg. Only ever parallelize jobs that are
+# independent by construction: no shared ports, files, or fixtures.
+pardir=""
+par_jobs=""
+par_pids=""
+par_n=${OXL_PAR:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+case "$par_n" in ''|*[!0-9]*) par_n=4 ;; esac
+[ "$par_n" -gt 8 ] && par_n=8
+[ "$par_n" -lt 1 ] && par_n=1
+par() {
+    # jobs should fail via `return 1` — a bare `exit` inside a par'd
+    # function still propagates through || but hides the real code
+    local n="$1"; shift
+    [ -n "$pardir" ] || pardir=$(mktemp -d "$scratch/par.XXXXXX")
+    par_jobs="$par_jobs $n"
+    local rcf="$pardir/$n.rc" logf="$pardir/$n.log"
+    # the || capture keeps set -e from eating the subshell before the
+    # rc lands — without it a failing job reports 99 with no code at all
+    ( rc=0; "$@" || rc=$?; printf '%s' "$rc" >"$rcf" ) >"$logf" 2>&1 &
+    par_pids="$par_pids $!"
+    # throttle on par's own children only — a stray suite-spawned job
+    # (http pilot server, watchdog) must not eat a parallel slot
+    local alive jp
+    while :; do
+        alive=0
+        for jp in $(jobs -rp); do
+            case " $par_pids " in *" $jp "*) alive=$((alive + 1)) ;; esac
+        done
+        [ "$alive" -lt "$par_n" ] && break
+        sleep 0.05
+    done
+}
+par_join() {
+    local sec="$1" n rc fail=0 tries
+    # an empty list must not reach `wait` — bare wait blocks on every
+    # background job the suite owns, not just this batch
+    [ -z "$par_pids" ] || wait $par_pids 2>/dev/null || true
+    for n in $par_jobs; do
+        # a `jobs`-side reap can retire a child just before its closing
+        # printf lands — give a missing rc a short grace before 99
+        tries=0
+        while [ ! -f "$pardir/$n.rc" ] && [ "$tries" -lt 40 ]; do
+            sleep 0.05; tries=$((tries + 1))
+        done
+        rc=$(cat "$pardir/$n.rc" 2>/dev/null || echo 99)
+        [ -s "$pardir/$n.log" ] && cat "$pardir/$n.log" >&2 || true
+        if [ "$rc" != 0 ]; then
+            fail=1
+            echo "FAIL $sec: $n (rc=$rc)"
+        fi
+    done
+    par_jobs=""; par_pids=""
+    [ "$fail" = 0 ]
+}
+
 # one run-owned scratch dir: fixed /tmp paths collide between parallel
 # runs (CWE-377), and an EXIT trap guarantees the http pilot's server
 # dies even when a probe fails mid-suite
@@ -133,8 +196,89 @@ diff "$scratch/drv1.c" "$scratch/drv2.c" >/dev/null || { echo "FAIL driver C fix
 diff "$scratch/drv0.c" bootstrap/stage0/oxl.c >/dev/null || { echo "FAIL stage-0 snapshot stale: regenerate with scripts/stage0.sh emit"; diff "$scratch/drv0.c" bootstrap/stage0/oxl.c | head -20; exit 1; }
 OXL="$SELFOXL"
 
+# the bootstrap tools below are invoked dozens of times each — `oxl
+# run` would re-emit and recompile the tool on every call (~50s each
+# on the windows leg). Build each once up front; the sections exec
+# the binaries directly.
+for bt in codegen check lex parse; do
+    par "bt-$bt" "$OXL" build "bootstrap/cmd/$bt" -o "$scratch/bt-$bt$EXE"
+done
+par_join "bootstrap tools" || exit 1
+CGENEXE="$scratch/bt-codegen$EXE"
+CHKEXE="$scratch/bt-check$EXE"
+LEXEXE="$scratch/bt-lex$EXE"
+PARSEEXE="$scratch/bt-parse$EXE"
+# tests/tls/interop.oxl is the client side of ~20 probe scenarios —
+# same recompile-per-call waste, one build up front
+"$OXL" build tests/tls/interop.oxl -o "$scratch/interop$EXE" || { echo "FAIL tls interop build"; exit 1; }
+INTEROPEXE="$scratch/interop$EXE"
+
+# OXL_CC_OPT drops the emitted-C optimization level for every driver
+# compile below — the suite's ~100 one-shot test binaries don't need
+# -O2's codegen time (the prebuilt tools above stay -O2: each runs
+# dozens of times). An outer OXL_CC_OPT wins — =0 for local bisection,
+# =2 to restore the old level everywhere.
+export OXL_CC_OPT="${OXL_CC_OPT:-1}"
+# run.sh's own cc calls (the cgen corpus) follow the same knob
+CCOPT="$OXL_CC_OPT"
+case "$CCOPT" in
+    # same whitelist the driver enforces — a multi-word value must not
+    # reach the cc argv below as extra split flags
+    -O|-O[0-3szg]|-Ofast) ;;
+    0|1|2|3|s|z|g|fast) CCOPT="-O$CCOPT" ;;
+    *) echo "warning: unknown OXL_CC_OPT \`$CCOPT\` — using -O2" >&2; CCOPT="-O2" ;;
+esac
+
+# prebuild every program/test binary the sections exec in place — each
+# `oxl test`/`oxl run` call otherwise pays a full driver compile per
+# invocation. Compiling them in one bounded-parallel batch and
+# exec'ing at the original call site keeps identical assertions, env
+# mixes, and ordering while spreading the compile cost across cores.
+# Sites name binaries "$TB/<slug>$EXE" (testm emit, oxl test) or
+# "$RB/<slug>$EXE" (program emit, oxl run) — slug is the source path
+# with / -> __. The build lists derive from the sites themselves, so
+# a new converted call needs no entry here; sources a static site
+# can't name (loop vars, dir packages) go in tb_extra/rb_extra.
+tbdir=$(mktemp -d "$scratch/tb.XXXXXX")
+TB="$tbdir/t"; RB="$tbdir/r"
+mkdir -p "$TB" "$RB"
+tbsrc() { local s="${1//__//}"; if [ -f "$s.oxl" ]; then printf '%s' "$s.oxl"; else printf '%s' "$s"; fi; }
+tb_extra=""
+rb_extra="tests/container_heap.oxl tests/container_list.oxl tests/container_ring.oxl \
+    tests/iface_susp.oxl tests/iface_susp_shim.oxl tests/iface_susp_pair.oxl tests/iface_susp_nested.oxl \
+    tests/iface_susp_rewrap.oxl tests/iface_susp_prop.oxl tests/iface_susp_convdest.oxl \
+    tests/iface_susp_cancel.oxl tests/iface_susp_ownarg.oxl tests/vtab_fn.oxl"
+tb_list=$(grep -oE '\$TB/[A-Za-z0-9_.-]+\$EXE' "$SELF" | sed 's|\$TB/||; s|\$EXE||' | sort -u)
+rb_list=$(grep -oE '\$RB/[A-Za-z0-9_.-]+\$EXE' "$SELF" | sed 's|\$RB/||; s|\$EXE||' | sort -u)
+for s in $tb_extra; do tb_list="$tb_list $(tbsrc "$s" | sed 's|\.oxl$||; s|/|__|g')"; done
+for s in $rb_extra; do rb_list="$rb_list $(tbsrc "$s" | sed 's|\.oxl$||; s|/|__|g')"; done
+# extras may already appear as static refs — two jobs writing the
+# same -o target race, so dedupe before the batch
+tb_list=$(tr ' ' '\n' <<<"$tb_list" | sort -u)
+rb_list=$(tr ' ' '\n' <<<"$rb_list" | sort -u)
+# windows-gated programs must not even compile on that leg (AF_UNIX's
+# test surface exists only where the suite runs it)
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) tb_list=$(grep -v 'tests__net_unix_test' <<<"$tb_list" || true) ;;
+esac
+for s in $tb_list; do
+    par "tb-$s" "$OXL" build --test "$(tbsrc "$s")" -o "$TB/$s"
+done
+for s in $rb_list; do
+    par "rb-$s" "$OXL" build "$(tbsrc "$s")" -o "$RB/$s"
+done
+par_join "test-binary batch" || exit 1
+
+# --test is build/test vocabulary only: `run --test` is a loud usage
+# error, and a bogus OXL_CC_OPT warns + falls back instead of failing
+"$OXL" run --test tests/stdlib_test.oxl >"$scratch/rt.out" 2>&1 && rt_rc=0 || rt_rc=$?
+[ "$rt_rc" = 2 ] || { echo "FAIL run --test rc=$rt_rc (want 2)"; cat "$scratch/rt.out"; exit 1; }
+grep -q -- '--test only applies' "$scratch/rt.out" || { echo "FAIL run --test msg"; cat "$scratch/rt.out"; exit 1; }
+warn_out=$(OXL_CC_OPT=bogus "$OXL" build examples/hello.oxl -o "$scratch/badopt$EXE" 2>&1) || { echo "FAIL OXL_CC_OPT bogus build"; exit 1; }
+grep -q 'warning: unknown OXL_CC_OPT' <<<"$warn_out" || { echo "FAIL OXL_CC_OPT warn: $warn_out"; exit 1; }
+
 echo "== hello =="
-out=$("$OXL" run examples/hello.oxl)
+out=$("$RB/examples__hello$EXE")
 [ "$out" = "hello, world" ] || { echo "FAIL hello: $out"; exit 1; }
 # G2: informational binary size — section GC + feature gates should
 # keep hello tiny; printed like the a1 memory timings, no hard assert
@@ -154,28 +298,28 @@ diff -u "$scratch/http-hello-expected.oxl" "$scratch/readme-snippet.oxl" >/dev/n
 "$OXL" build examples/http-hello/main.oxl -o "$scratch/http-hello$EXE" || { echo "FAIL http-hello build"; exit 1; }
 
 echo "== features =="
-out=$("$OXL" run examples/features.oxl)
+out=$("$RB/examples__features$EXE")
 [ "$(tail -1 <<<"$out")" = "done" ] || { echo "FAIL features"; exit 1; }
 
 echo "== cli pilot =="
-out=$("$OXL" run examples/cli/main.oxl -- Jesse)
+out=$("$RB/examples__cli__main$EXE" Jesse)
 grep -q "hello, Jesse" <<<"$out" || { echo "FAIL cli"; exit 1; }
 
 echo "== oxl test: smoke =="
-out=$("$OXL" test examples/smoke_test.oxl)
+out=$("$TB/examples__smoke_test$EXE")
 printf '%s\n' "$out" >&2
 grep -q "test_chan ... ok" <<<"$out" || { echo "FAIL smoke: $out"; exit 1; }
 
 echo "== oxl test: stdlib =="
-out=$("$OXL" test tests/stdlib_test.oxl)
+out=$("$TB/tests__stdlib_test$EXE")
 grep -q "test_loops ... ok" <<<"$out" || { echo "FAIL stdlib: $out"; exit 1; }
 
 echo "== oxl test: os =="
-out=$("$OXL" test tests/os_test.oxl)
+out=$("$TB/tests__os_test$EXE")
 grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
 echo "== oxl test: io (s2) =="
-out=$("$OXL" test tests/io_test.oxl)
+out=$("$TB/tests__io_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_bytes test_strconv test_fmt test_errs test_fill_keeps_err_bytes test_flush_keeps_unwritten test_fill_nop_progress test_stdstreams test_io_files test_err_chain; do
@@ -350,13 +494,13 @@ fi
 grep -q "parameter list" <<<"$diag" || { echo "FAIL param-sep diag: $diag"; exit 1; }
 
 echo "== oxl test: util (s3) =="
-out=$("$OXL" test tests/util_test.oxl)
+out=$("$TB/tests__util_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_path test_filepath test_cmp test_sort test_slices test_maps test_math test_rand test_utf8; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL util: $out"; exit 1; }
 done
-out=$("$OXL" test tests/flaglog_test.oxl)
+out=$("$TB/tests__flaglog_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_flag test_log; do
@@ -364,43 +508,43 @@ for t in test_flag test_log; do
 done
 # cli exercises std/flag's argv paths end to end: -n=N, --n N, bools,
 # positionals, and the bad-flag usage path
-got=$("$OXL" run examples/cli/main.oxl -- -n=2 Jesse)
+got=$("$RB/examples__cli__main$EXE" -n=2 Jesse)
 want=$(printf 'hello, Jesse\n0\n1')
 [ "$got" = "$want" ] || { echo "FAIL cli -n=2: $got"; exit 1; }
-got=$("$OXL" run examples/cli/main.oxl -- --n 2 Jesse)
+got=$("$RB/examples__cli__main$EXE" --n 2 Jesse)
 [ "$got" = "$want" ] || { echo "FAIL cli --n 2: $got"; exit 1; }
-got=$("$OXL" run examples/cli/main.oxl -- -v Jesse)
+got=$("$RB/examples__cli__main$EXE" -v Jesse)
 want2=$(printf 'hello, Jesse\nverbose mode on')
 [ "$got" = "$want2" ] || { echo "FAIL cli -v: $got"; exit 1; }
-errout=$("$OXL" run examples/cli/main.oxl -- -bogus Jesse 2>&1) && rc=0 || rc=$?
+errout=$("$RB/examples__cli__main$EXE" -bogus Jesse 2>&1) && rc=0 || rc=$?
 [ "$rc" -eq 2 ] || { echo "FAIL cli bad-flag rc: $rc $errout"; exit 1; }
 grep -q "Usage of cli:" <<<"$errout" || { echo "FAIL cli bad-flag usage: $errout"; exit 1; }
-out=$("$OXL" run examples/cli/main.oxl -- -- Jesse)
+out=$("$RB/examples__cli__main$EXE" -- Jesse)
 [ "$out" = "hello, Jesse" ] || { echo "FAIL cli -- positional: $out"; exit 1; }
 
 echo "== oxl test: net & enc (s4) =="
-out=$("$OXL" test tests/enc_test.oxl)
+out=$("$TB/tests__enc_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_base64 test_hex test_binary test_csv; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL enc: $out"; exit 1; }
 done
-out=$("$OXL" test tests/http2_frame_test.oxl)
+out=$("$TB/tests__http2_frame_test$EXE")
 printf '%s\n' "$out" >&2
 for t in test_http2_frame_header_roundtrip test_http2_frame_header_rejects_invalid_input test_http2_frame_payload test_http2_frame_io_roundtrip test_http2_frame_type_validation; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL http2 frame: $out"; exit 1; }
 done
-out=$("$OXL" test tests/http2_hpack_test.oxl)
+out=$("$TB/tests__http2_hpack_test$EXE")
 printf '%s\n' "$out" >&2
 for t in test_http2_hpack_rfc_request_vector test_http2_hpack_rejects_bounds_and_indexes test_http2_hpack_rfc_huffman test_http2_hpack_encode_request; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL http2 HPACK: $out"; exit 1; }
 done
-out=$("$OXL" test tests/http2_conn_test.oxl)
+out=$("$TB/tests__http2_conn_test$EXE")
 printf '%s\n' "$out" >&2
 for t in test_http2_connection_streams_and_trailers test_http2_connection_multiplexes_stream_ids test_http2_peer_max_concurrent_streams test_http2_cancel_reclaims_receive_credit_and_slot test_http2_reset_reclaims_receive_credit_and_slot test_http2_send_body_handles_goaway_for_accepted_stream test_http2_send_body_rejects_goaway_excluded_stream test_http2_goaway_last_stream_is_monotonic test_http2_pending_event_limit test_http2_enable_push_setting test_http2_connection_control_frames test_http2_rst_after_close_is_ignored test_http2_dial_rejects_nonpositive_timeout test_http2_control_frame_flood test_http2_continuation_sequence_enforced test_http2_send_stream_data_resumes_on_window_update test_http2_send_stream_data_stops_on_reset test_http2_send_body_waits_for_conn_window test_http2_continuation_reassembles_header_block test_http2_continuation_block_is_bounded test_http2_readable_and_poll_read test_http2_data_exceeding_recv_window_rejected; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL http2 connection: $out"; exit 1; }
 done
-out=$("$OXL" test tests/grpc_wire_test.oxl) || { echo "FAIL gRPC wire unit: $out"; exit 1; }
+out=$("$TB/tests__grpc_wire_test$EXE") || { echo "FAIL gRPC wire unit: $out"; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_grpc_frame_decode_and_limits test_grpc_metadata_and_target_validation test_grpc_goaway_maps_unprocessed_stream_unavailable test_grpc_send_respects_peer_window_and_maps_deadlines; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL gRPC wire unit: $out"; exit 1; }
@@ -430,7 +574,7 @@ if [ "$h2_ready" != 1 ]; then
     echo "FAIL http2 interop: local server did not start"
     exit 1
 fi
-out=$(OXL_HTTP2_PORT="$h2_port" OXL_HTTP2_TLS_PORT="$h2_tls_port" OXL_HTTP1_TLS_PORT="$h1_tls_port" OXL_HTTP1_PORT="$h1_port" "$OXL" test tests/http2_interop_test.oxl) || {
+out=$(OXL_HTTP2_PORT="$h2_port" OXL_HTTP2_TLS_PORT="$h2_tls_port" OXL_HTTP1_TLS_PORT="$h1_tls_port" OXL_HTTP1_PORT="$h1_port" "$TB/tests__http2_interop_test$EXE") || {
     kill "$h2_srv" "$h2_proxy_srv" 2>/dev/null || true
     wait "$h2_srv" "$h2_proxy_srv" 2>/dev/null || true
     rm -f "$h2_proxy_capture"
@@ -445,7 +589,7 @@ grep -q "test_http2_interop ... ok" <<<"$out" && grep -q "test_http2_tls_alpn ..
     echo "FAIL http2 interop: $out"
     exit 1
 }
-out=$(OXL_HTTP2_TLS_PORT="$h2_tls_port" OXL_HTTP1_TLS_PORT="$h1_tls_port" OXL_HTTP2_PROXY_PORT="$h2_proxy_port" OXL_HTTP2_PROXY_CAPTURE="$h2_proxy_capture" "$OXL" test tests/http2_proxy_test.oxl) || {
+out=$(OXL_HTTP2_TLS_PORT="$h2_tls_port" OXL_HTTP1_TLS_PORT="$h1_tls_port" OXL_HTTP2_PROXY_PORT="$h2_proxy_port" OXL_HTTP2_PROXY_CAPTURE="$h2_proxy_capture" "$TB/tests__http2_proxy_test$EXE") || {
     kill "$h2_srv" "$h2_proxy_srv" 2>/dev/null || true
     wait "$h2_srv" "$h2_proxy_srv" 2>/dev/null || true
     rm -f "$h2_proxy_capture"
@@ -463,7 +607,7 @@ grep -q "test_http2_tls_through_connect_proxy ... ok" <<<"$out" && grep -q "test
 kill "$h2_proxy_srv" 2>/dev/null || true
 wait "$h2_proxy_srv" 2>/dev/null || true
 rm -f "$h2_proxy_capture"
-timeout_out=$(with_timeout 60 env OXL_HTTP2_PORT="$h2_port" "$OXL" test tests/http2_timeout_test.oxl) || {
+timeout_out=$(with_timeout 60 env OXL_HTTP2_PORT="$h2_port" "$TB/tests__http2_timeout_test$EXE") || {
     kill "$h2_srv" 2>/dev/null || true
     wait "$h2_srv" 2>/dev/null || true
     echo "FAIL HTTP/2 deadline test: $timeout_out"
@@ -471,7 +615,7 @@ timeout_out=$(with_timeout 60 env OXL_HTTP2_PORT="$h2_port" "$OXL" test tests/ht
 }
 printf "%s\n" "$timeout_out" >&2
 grep -q "test_http2_client_deadline ... ok" <<<"$timeout_out" || { echo "FAIL HTTP/2 deadline test: $timeout_out"; exit 1; }
-flow_out=$(with_timeout 60 env OXL_HTTP2_FLOW_PORT="$h2_flow_port" "$OXL" test tests/http2_flow_test.oxl) || {
+flow_out=$(with_timeout 60 env OXL_HTTP2_FLOW_PORT="$h2_flow_port" "$TB/tests__http2_flow_test$EXE") || {
     kill "$h2_srv" 2>/dev/null || true
     wait "$h2_srv" 2>/dev/null || true
     echo "FAIL http2 flow control: $flow_out"
@@ -506,7 +650,7 @@ if [ "$grpc_ready" != 1 ]; then
     echo "FAIL gRPC interop: local H2 fixture did not start"
     exit 1
 fi
-grpc_out=$(with_timeout 40 env OXL_GRPC_PORT="$grpc_port" OXL_GRPCS_PORT="$grpc_tls_port" "$OXL" test tests/grpc_interop_test.oxl) || {
+grpc_out=$(with_timeout 40 env OXL_GRPC_PORT="$grpc_port" OXL_GRPCS_PORT="$grpc_tls_port" "$TB/tests__grpc_interop_test$EXE") || {
     kill "$grpc_srv" 2>/dev/null || true
     wait "$grpc_srv" 2>/dev/null || true
     kill "$h2_srv" 2>/dev/null || true
@@ -536,13 +680,13 @@ else
     fi
     echo "http2 interop skipped: node unavailable"
 fi
-out=$("$OXL" test tests/hash_test.oxl)
+out=$("$TB/tests__hash_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_fnv test_adler_crc test_incremental; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL hash: $out"; exit 1; }
 done
-out=$("$OXL" test tests/crypto_test.oxl)
+out=$("$TB/tests__crypto_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_sha256 test_md5 test_hmac; do
@@ -551,14 +695,14 @@ done
 
 
 echo "== oxl test: aead (x2) =="
-out=$("$OXL" test tests/aesgcm_test.oxl) || { printf '%s
+out=$("$TB/tests__aesgcm_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_aes_block test_gcm test_gcm_carry test_aead_perf; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL aesgcm: $out"; exit 1; }
 done
-out=$("$OXL" test tests/chacha_test.oxl) || { printf '%s
+out=$("$TB/tests__chacha_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
@@ -567,26 +711,26 @@ for t in test_chacha20 test_poly1305 test_aead; do
 done
 
 echo "== oxl test: tls ground (x1) =="
-out=$("$OXL" test tests/crypto_rand_test.oxl) || { printf '%s
+out=$("$TB/tests__crypto_rand_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_csrand; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL crypto_rand: $out"; exit 1; }
 done
-out=$("$OXL" test tests/sha1_test.oxl) || { printf '%s
+out=$("$TB/tests__sha1_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 grep -q "test_sha1_vectors ... ok" <<<"$out" || { echo "FAIL sha1: $out"; exit 1; }
-out=$("$OXL" test tests/sha512_test.oxl) || { printf '%s
+out=$("$TB/tests__sha512_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_sha512 test_sha384 test_hmac_sha512; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL sha512: $out"; exit 1; }
 done
-out=$("$OXL" test tests/hkdf_test.oxl) || { printf '%s
+out=$("$TB/tests__hkdf_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
@@ -595,21 +739,21 @@ for t in test_hkdf; do
 done
 
 echo "== oxl test: bignum+rsa (x3) =="
-out=$("$OXL" test tests/bignum_test.oxl) || { printf '%s
+out=$("$TB/tests__bignum_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_modmul test_modexp test_modinv; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL bignum: $out"; exit 1; }
 done
-out=$("$OXL" test tests/rsa_test.oxl) || { printf '%s
+out=$("$TB/tests__rsa_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_rsav15 test_rsapss; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL rsa: $out"; exit 1; }
 done
-out=$("$OXL" test tests/net_test.oxl)
+out=$("$TB/tests__net_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_badport test_lookup; do
@@ -618,25 +762,25 @@ done
 # socket-dependent half — the js lane's socket natives are trap21
 # stubs, so this file stays native-only (the w4 lane runs net_test's
 # socket-free tests)
-out=$("$OXL" test tests/net_sock_test.oxl)
+out=$("$TB/tests__net_sock_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_echo test_closer test_refused test_resolve test_badip; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-sock: $out"; exit 1; }
 done
-out=$("$OXL" test tests/net_url.oxl)
+out=$("$TB/tests__net_url$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_escape test_parse test_values test_resolve test_parsehost; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL net_url: $out"; exit 1; }
 done
-out=$("$OXL" test tests/net_mail.oxl)
+out=$("$TB/tests__net_mail$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_parseaddress test_parseaddresslist test_string test_domainliteral; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL net_mail: $out"; exit 1; }
 done
-out=$("$OXL" test tests/mime.oxl)
+out=$("$TB/tests__mime$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_extensions test_parsemediatype test_formatmediatype test_dupparam; do
@@ -644,7 +788,7 @@ for t in test_extensions test_parsemediatype test_formatmediatype test_dupparam;
 done
 # slog records land on stderr (timestamps vary) — capture 2>&1 so the
 # emitted text/json shapes are asserted too
-out=$("$OXL" test tests/log_slog.oxl 2>&1)
+out=$("$TB/tests__log_slog$EXE" 2>&1)
 printf '%s
 ' "$out" >&2
 for t in test_levels test_attrs test_handlers test_json test_default test_quoting; do
@@ -665,21 +809,21 @@ grep -q 'ufffd="\\ufffd"' <<<"$out" || { echo "FAIL slog valid ufffd: $out"; exi
 true
 
 echo "== oxl test: curves (x4) =="
-out=$("$OXL" test tests/x25519_test.oxl) || { printf '%s
+out=$("$TB/tests__x25519_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_x25519; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL x25519: $out"; exit 1; }
 done
-out=$("$OXL" test tests/nistec_test.oxl) || { printf '%s
+out=$("$TB/tests__nistec_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_ecdh_p256 test_ecdh_p384 test_ecdsa; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL nistec: $out"; exit 1; }
 done
-out=$("$OXL" test tests/ed25519_test.oxl) || { printf '%s
+out=$("$TB/tests__ed25519_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
@@ -688,60 +832,65 @@ for t in test_ed25519; do
 done
 
 echo "== oxl test: x509 (x5) =="
-out=$("$OXL" test tests/x509_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$("$TB/tests__x509_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_parse test_chain_ok test_expired test_bad_name test_wildcard test_untrusted test_bad_ca test_sha1_reject test_eku test_ip_san test_self_anchor test_anchor_exemption test_critical_ext test_search_bounds test_badsig test_xsign_alternates; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL x509: $out"; exit 1; }
 done
 # env-root discovery — three configurations over one file; each
 # test_ fn returns early outside its scenario
-out=$(OXL_SSL_CERT_FILE=tests/fixtures/x509/roots.pem OXL_SSL_CERT_DIR= "$OXL" test tests/x509_env_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$(OXL_SSL_CERT_FILE=tests/fixtures/x509/roots.pem OXL_SSL_CERT_DIR= "$TB/tests__x509_env_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_env_file; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL x509 env_file: $out"; exit 1; }
 done
-out=$(OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dir "$OXL" test tests/x509_env_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$(OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dir "$TB/tests__x509_env_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_env_dir; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL x509 env_dir: $out"; exit 1; }
 done
-out=$(OXL_SSL_CERT_FILE=tests/fixtures/x509/does-not-exist.pem OXL_SSL_CERT_DIR= "$OXL" test tests/x509_env_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$(OXL_SSL_CERT_FILE=tests/fixtures/x509/does-not-exist.pem OXL_SSL_CERT_DIR= "$TB/tests__x509_env_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_env_bad_path_fails; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL x509 env_bad: $out"; exit 1; }
 done
 
-out=$(OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dirbad "$OXL" test tests/x509_env_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$(OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dirbad "$TB/tests__x509_env_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_env_dir_bad_entry; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL x509 env_dirbad: $out"; exit 1; }
 done
 
 echo "== oxl test: tls (x6) =="
-out=$("$OXL" test tests/tls_keys_test.oxl) || { printf '%s
+out=$("$TB/tests__tls_keys_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_keyschedule test_record; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL tls_keys: $out"; exit 1; }
 done
-out=$("$OXL" test tests/tls_handshake_test.oxl) || { printf '%s
+out=$("$TB/tests__tls_handshake_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
 for t in test_handshake test_handshake_hrr test_handshake_cookie test_rawfd_and_adapters; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL tls_handshake: $out"; exit 1; }
 done
-out=$("$OXL" test tests/tls12_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$("$TB/tests__tls12_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_tls12_prf_vectors test_tls12_version_policy_and_sentinels test_tls12_suite_auth_family test_tls12_malformed_handshake_vectors test_tls12_gcm_server_finished_record; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL tls12: $out"; exit 1; }
 done
 
-out=$("$OXL" test tests/mtls_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+out=$("$TB/tests__mtls_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_privkey_pem_parse test_privkey_rejects test_key_cert_match test_sign_roundtrip test_cv_alg_pick test_no_cert_default; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL mtls: $out"; exit 1; }
+done
+out=$("$OXL" test tests/tls_driver_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_driver_replay test_driver_alert test_driver_quic_tp test_qtp_codec test_quic_initial_secrets; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL tls_driver: $out"; exit 1; }
 done
 
 echo "== adversarial TLS 1.2 negotiation probes =="
@@ -760,7 +909,7 @@ tls12_peer_probe() { # <client scenario> <peer mode> <port> <marker>
         kill "$peer_pid" 2>/dev/null || true
         return 1
     fi
-    out=$("$OXL" run tests/tls/interop.oxl -- "$scenario" "$port" tests/tls/ca.pem) || {
+    out=$("$INTEROPEXE" "$scenario" "$port" tests/tls/ca.pem) || {
         printf '%s\n' "$out" >&2
         wait "$peer_pid" 2>/dev/null || true
         return 1
@@ -795,7 +944,7 @@ if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -q '
     tls_interop() { # <scenario> <port> <ca.pem> <marker> [extra args...]
         local scen=$1 port=$2 ca=$3 marker=$4 out
         shift 4
-        out=$("$OXL" run tests/tls/interop.oxl -- "$scen" "$port" "$ca" "$@") || {
+        out=$("$INTEROPEXE" "$scen" "$port" "$ca" "$@") || {
             printf '%s\n' "$out" >&2
             return 1
         }
@@ -945,7 +1094,7 @@ EOF
     # env roots carry the CA bundle, server_name defaults to the URL
     # host (an iPAddress SAN on the fixture cert)
     hout=$(OXL_HTTPS_TEST_PORT="$iport" OXL_HTTPS_TEST_CA=tests/tls/ca.pem \
-        "$OXL" test tests/https_test.oxl) || {
+        "$TB/tests__https_test$EXE") || {
         printf '%s\n' "$hout" >&2
         kill "$isrv" "$hsrv" "$tsrv" "$rsa_srv" "$vsrv" "$ssrv" 2>/dev/null || true
         exit 1
@@ -985,7 +1134,7 @@ EOF
             kill "$rsrv" "$csrv" "$isrv" "$hsrv" "$tsrv" "$vsrv" "$ssrv" 2>/dev/null || true
             exit 1
         fi
-        rout=$(OXL_HTTPS_TEST_REDIR_PORT="$rport"             OXL_HTTPS_TEST_CAPTURE_FILE="$capfile"             OXL_HTTPS_TEST_CA=tests/tls/ca.pem             "$OXL" test tests/https_test.oxl) || {
+        rout=$(OXL_HTTPS_TEST_REDIR_PORT="$rport"             OXL_HTTPS_TEST_CAPTURE_FILE="$capfile"             OXL_HTTPS_TEST_CA=tests/tls/ca.pem             "$TB/tests__https_test$EXE") || {
             printf '%s\n' "$rout" >&2
             kill "$rsrv" "$csrv" "$isrv" "$hsrv" "$tsrv" "$vsrv" "$ssrv" 2>/dev/null || true
             rm -f "$capfile"
@@ -1034,6 +1183,10 @@ if command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import ssl' 2>/dev/null; then
         rm -f "$connect_capture"
         exit 1
     fi
+    # `oxl test` would recompile the harness for every scenario below;
+    # the batch above already built it through `oxl build --test` —
+    # exec the binary under each env mix, one compile total
+    pxyexe="$TB/tests__https_proxy_test$EXE"
     proxy_test() {
         local mode="$1" hp="$2" ap="$3" np="$4" hproxy="$5" request_method="$6" lhp="${7:-}" lap="${8:-}" lnp="${9:-}" lhttp="${10:-}" pout
         : > "$connect_capture"
@@ -1041,7 +1194,7 @@ if command -v "$PY" >/dev/null 2>&1 && "$PY" -c 'import ssl' 2>/dev/null; then
             OXL_HTTPS_TEST_CA=tests/tls/ca.pem OXL_PROXY_CAPTURE="$connect_capture" \
             OXL_PROXY_MODE="$mode" HTTP_PROXY="$hproxy" http_proxy="$lhttp" REQUEST_METHOD="$request_method" \
             HTTPS_PROXY="$hp" https_proxy="$lhp" ALL_PROXY="$ap" all_proxy="$lap" NO_PROXY="$np" no_proxy="$lnp" \
-            "$OXL" test tests/https_proxy_test.oxl) || {
+            "$pxyexe") || {
             printf '%s\n' "$pout" >&2
             kill "$proxy_srv" "$origin_srv" 2>/dev/null || true
             rm -f "$connect_capture"
@@ -1102,7 +1255,7 @@ echo "== oxl test: https (x7) =="
 # OXL_HTTPS_TEST_* env here so they skip clean (their markers print
 # ok either way — the real assertions for them are the greps inside
 # the openssl gate above, where the env is set)
-out=$("$OXL" test tests/https_test.oxl) || { printf '%s
+out=$("$TB/tests__https_test$EXE") || { printf '%s
 ' "$out" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
@@ -1111,25 +1264,25 @@ for t in test_url_https test_https_get test_https_bad_cert test_https_wrong_name
 done
 
 echo "== oxl test: compress & archive =="
-out=$("$OXL" test tests/compress_flate.oxl)
+out=$("$TB/tests__compress_flate$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_fixed test_stored test_dynamic test_multiblock test_mixedblocks test_empty test_truncated test_zlib test_zlib_stream test_zlib_badheader test_zlib_badadler test_coreturn test_zlib_shorttrailer; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL flate/zlib: $out"; exit 1; }
 done
-out=$("$OXL" test tests/compress_gzip.oxl)
+out=$("$TB/tests__compress_gzip$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_basic test_header_fields test_multimember test_badcrc test_badmagic test_truncated test_fextra_fhcrc; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL gzip: $out"; exit 1; }
 done
-out=$("$OXL" test tests/archive_tar.oxl)
+out=$("$TB/tests__archive_tar$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_roundtrip test_prefix_split test_pax_longname test_gnu_longname test_skip_payload test_truncated_midheader test_truncated_member test_pax_badlen test_meta_oversize test_b256_size test_signed_checksum test_gnu_foreign; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL tar: $out"; exit 1; }
 done
-out=$("$OXL" test tests/archive_zip.oxl)
+out=$("$TB/tests__archive_zip$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_read test_open test_lookup test_corrupt test_open_badindex; do
@@ -1138,7 +1291,7 @@ done
 
 echo "== oxl test: hostile archive/compress inputs =="
 # bounded: a decoder hang must fail the gate, not stall the suite
-out=$(with_timeout 120 "$OXL" test tests/archive_hostile.oxl || true)
+out=$(with_timeout 120 "$TB/tests__archive_hostile$EXE" || true)
 printf '%s
 ' "$out" >&2
 for t in test_dist_oob test_overlap_ok test_btype3 test_oversub test_stored_badlen test_rep_noprev test_random test_gz_nonul_name test_gz_badhcrc test_gz_goodhcrc test_gz_fextra_short test_gz_trailgarbage test_gz_halfmember test_zip64 test_zip_mismatch test_zip_bigcsize test_tar_badsum test_tar_badoctal test_zlib_keepalive; do
@@ -1146,7 +1299,7 @@ for t in test_dist_oob test_overlap_ok test_btype3 test_oversub test_stored_badl
 done
 
 echo "== oxl test: image =="
-out=$("$OXL" test tests/image_test.oxl)
+out=$("$TB/tests__image_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_rgba_buffer test_nrgba_gray_buffer test_rect test_color_premul test_png_rgba test_png_rgb test_png_gray test_png_pal test_png_graya test_png_filters test_png_subbyte test_png_errors test_png_chunk_order test_png_limits test_png_roundtrip test_bmp24 test_bmp32 test_bmp_topdown test_bmp_errors test_bmp_limits test_image_size_limits test_decode_size_limit test_bmp_roundtrip test_decode_dispatch test_draw_src test_draw_over test_draw_copy test_gif test_jpeg test_webp; do
@@ -1154,7 +1307,7 @@ for t in test_rgba_buffer test_nrgba_gray_buffer test_rect test_color_premul tes
 done
 
 echo "== oxl test: regexp (s5) =="
-out=$("$OXL" test tests/regexp_test.oxl)
+out=$("$TB/tests__regexp_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_literals test_anchors test_dot test_classes test_posix test_alternation test_quantifiers test_lazy test_escapes test_word_boundary test_utf8 test_findall test_replaceall test_split test_compile_errors test_unicode_categories test_unicode_errors test_pathological; do
@@ -1162,11 +1315,11 @@ for t in test_literals test_anchors test_dot test_classes test_posix test_altern
 done
 # the client test runs under `oxl run`: it exits the process to end
 # serve()'s accept loop, so the oxl-test task drain can't hang on it
-out=$("$OXL" run tests/httpclient_test.oxl)
+out=$("$RB/tests__httpclient_test$EXE")
 printf '%s
 ' "$out" >&2
 grep -q "httpclient done" <<<"$out" || { echo "FAIL httpclient: $out"; exit 1; }
-out=$("$OXL" run tests/httpclient_rich.oxl)
+out=$("$RB/tests__httpclient_rich$EXE")
 printf '%s
 ' "$out" >&2
 grep -q "httpclient rich done" <<<"$out" || { echo "FAIL httpclient rich: $out"; exit 1; }
@@ -1183,7 +1336,7 @@ done
 read -r ws_port wss_port < "$scratch/ws-ports"
 : > "$scratch/ws-errors"
 out=$(OXL_WS_PORT="$ws_port" OXL_WSS_PORT="$wss_port" OXL_WS_ERRORS="$scratch/ws-errors" \
-    with_timeout 90 "$OXL" test tests/websocket_test.oxl) || { printf '%s
+    with_timeout 90 "$TB/tests__websocket_test$EXE") || { printf '%s
 ' "$out" >&2; cat "$scratch/ws-errors" >&2; exit 1; }
 printf '%s
 ' "$out" >&2
@@ -1194,17 +1347,17 @@ done
 kill "$ws_peer_pid" 2>/dev/null || true
 wait "$ws_peer_pid" 2>/dev/null || true
 ws_peer_pid=""
-out=$("$OXL" test tests/websocket_smoke.oxl)
+out=$("$TB/tests__websocket_smoke$EXE")
 grep -q "test_ws_bad_url ... ok" <<<"$out" || { echo "FAIL websocket URL validation: $out"; exit 1; }
 
 echo "== oxl test: exec + fs (t0) =="
-out=$("$OXL" test tests/exec_test.oxl)
+out=$("$TB/tests__exec_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_output_git test_nonzero_is_status_not_err test_spawn_failure_is_err test_env_override; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL exec: $out"; exit 1; }
 done
-out=$("$OXL" test tests/fsops_test.oxl)
+out=$("$TB/tests__fsops_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_mkdir_ls_rename_remove test_mkdir_all_idempotent; do
@@ -1212,7 +1365,7 @@ for t in test_mkdir_ls_rename_remove test_mkdir_all_idempotent; do
 done
 
 echo "== oxl test: term + signal =="
-out=$("$OXL" test tests/term_signal_test.oxl)
+out=$("$TB/tests__term_signal_test$EXE")
 printf '%s
 ' "$out" >&2
 for t in test_isatty test_size test_raw_needs_tty test_signal_names test_signal_arm_take test_signal_sigwinch; do
@@ -1263,14 +1416,14 @@ MINGW*|MSYS*|CYGWIN*) ;;
 esac
 
 echo "== stdmods (json/sync/time) =="
-out=$("$OXL" run tests/stdmods_test.oxl)
+out=$("$RB/tests__stdmods_test$EXE")
 grep -q '"name":"widget"' <<<"$out" || { echo "FAIL stdmods json: $out"; exit 1; }
 grep -q "^surr=3:4 00000$" <<<"$out" || { echo "FAIL stdmods surrogates: $out"; exit 1; }
 grep -q "^4000$" <<<"$out" || { echo "FAIL stdmods sync counter: $out"; exit 1; }
 [ "$(tail -1 <<<"$out")" = "done" ] || { echo "FAIL stdmods time: $out"; exit 1; }
 
 echo "== float (d1) =="
-out=$("$OXL" test tests/float_test.oxl)
+out=$("$TB/tests__float_test$EXE")
 grep -q "test_json_float ... ok" <<<"$out" || { echo "FAIL float: $out"; exit 1; }
 # int/float mixing must be a compile error, not silent widening
 cat > "$scratch/floatmix.oxl" <<'EOF'
@@ -1282,11 +1435,11 @@ if "$OXL" build "$scratch/floatmix.oxl" -o "$scratch/floatmix$EXE" 2>/dev/null; 
 fi
 
 echo "== enum (b1) =="
-out=$("$OXL" run tests/enum_test.oxl)
+out=$("$RB/tests__enum_test$EXE")
 [ "$(tail -1 <<<"$out")" = "enum fns ok" ] || { echo "FAIL enum: $out"; exit 1; }
 
 echo "== match (b2) =="
-out=$("$OXL" run tests/match.oxl)
+out=$("$RB/tests__match$EXE")
 [ "$(tail -1 <<<"$out")" = "match ok" ] || { echo "FAIL match: $out"; exit 1; }
 # non-exhaustive match must name the missing variant
 cat > "$scratch/matchnex.oxl" <<'EOF'
@@ -1302,7 +1455,7 @@ diag=$("$OXL" build "$scratch/matchnex.oxl" -o "$scratch/matchnex$EXE" 2>&1 || t
 grep -q "missing B" <<<"$diag" || { echo "FAIL: missing-variant diagnostic: $diag"; exit 1; }
 
 echo "== slices (b3) =="
-out=$("$OXL" run tests/slices.oxl)
+out=$("$RB/tests__slices$EXE")
 [ "$(tail -1 <<<"$out")" = "slices ok" ] || { echo "FAIL slices: $out"; exit 1; }
 # out-of-range index must trap, not corrupt — build first so a compile
 # break can't pass as a runtime trap
@@ -1317,7 +1470,7 @@ if "$scratch/slice_range$EXE" >/dev/null 2>&1; then
 fi
 
 echo "== fn values (b4) =="
-out=$("$OXL" run tests/fnval.oxl)
+out=$("$RB/tests__fnval$EXE")
 [ "$(tail -1 <<<"$out")" = "fnval ok" ] || { echo "FAIL fnval: $out"; exit 1; }
 # fn values can't suspend, capture susp, compare, or wrap generics/pairs
 for bad in susp clsusp ctrans gen pair eq; do
@@ -1338,19 +1491,19 @@ EOF
 done
 
 echo "== collections (b6) =="
-out=$("$OXL" run tests/collections_test.oxl)
+out=$("$RB/tests__collections_test$EXE")
 [ "$(tail -1 <<<"$out")" = "collections ok" ] || { echo "FAIL collections: $out"; exit 1; }
 
 echo "== containers (b7) =="
 for t in heap list ring; do
-    out=$("$OXL" run tests/container_$t.oxl)
+    out=$("$RB/tests__container_$t$EXE")
     [ "$(tail -1 <<<"$out")" = "$t ok" ] || { echo "FAIL container/$t: $out"; exit 1; }
 done
 
 echo "== defer (b5) =="
-out=$("$OXL" run tests/defer_order.oxl)
+out=$("$RB/tests__defer_order$EXE")
 grep -q "defer order ok" <<<"$out" || { echo "FAIL defer order: $out"; exit 1; }
-out=$("$OXL" run tests/defer_test.oxl)
+out=$("$RB/tests__defer_test$EXE")
 # fixed sequence: LIFO drain (3 2 1), error-path defer (9), per-iteration
 # loop defers (2 1 0), the untaken branch registering nothing (7 only)
 [ "$out" = $'3\n2\n1\n9\n2\n1\n0\n7\ndone' ] || { echo "FAIL defer: $out"; exit 1; }
@@ -1372,7 +1525,7 @@ grep -q "^5$" <<<"$trapout" || { echo "FAIL defer trap drain: $trapout"; exit 1;
 grep -q "^6$" <<<"$trapout" || { echo "FAIL defer trap drain order: $trapout"; exit 1; }
 
 echo "== methods + interfaces (d3) =="
-out=$("$OXL" run tests/methods.oxl)
+out=$("$RB/tests__methods$EXE")
 [ "$out" = "methods ok" ] || { echo "FAIL methods: $out"; exit 1; }
 # a method-less type must not satisfy a method interface
 cat > "$scratch/d3sat.oxl" <<'D3EOF'
@@ -1475,11 +1628,11 @@ if "$OXL" build "$scratch/d2branch.oxl" -o "$scratch/d2branch" 2>/dev/null; then
     echo "FAIL: one-branch move compiled"; exit 1
 fi
 # shared cells are copy/shareable — same cell to four workers is intended
-out=$("$OXL" run tests/stdmods_test.oxl)
+out=$("$RB/tests__stdmods_test$EXE")
 grep -q "^4000$" <<<"$out" || { echo "FAIL d2 shared workers: $out"; exit 1; }
 
 echo "== d5 module qualification =="
-out=$("$OXL" run tests/d5_qual.oxl)
+out=$("$RB/tests__d5_qual$EXE")
 [ "$(tail -1 <<<"$out")" = "d5 qual ok" ] || { echo "FAIL d5 qual: $out"; exit 1; }
 # an imported name with no qualifier and no selective flatten must not
 # resolve — silent shadowing was the bug d5 exists to kill
@@ -1501,15 +1654,15 @@ fi
 grep -q "undefined \`trim\`" <<<"$diag" || { echo "FAIL unqual diag: $diag"; exit 1; }
 
 echo "== bootstrap lexer =="
-out=$("$OXL" run bootstrap/cmd/lex -- examples/hello.oxl)
+out=$("$LEXEXE" examples/hello.oxl)
 grep -q "13 tokens" <<<"$out" || { echo "FAIL lexer"; exit 1; }
 
 echo "== bootstrap parser =="
-out=$("$OXL" run bootstrap/cmd/parse -- examples/features.oxl)
+out=$("$PARSEEXE" examples/features.oxl)
 printf '%s' "$out" | $PY -c 'import json,sys
 d=json.load(sys.stdin)
 assert len(d["items"])==7 and not any("skip" in i for i in d["items"]), d' || { echo "FAIL parser"; exit 1; }
-out=$("$OXL" run bootstrap/cmd/parse -- bootstrap/parser/parser.oxl)
+out=$("$PARSEEXE" bootstrap/parser/parser.oxl)
 # stdin not argv for the payload — a self-parse AST is far past the
 # ~32KB command-line cap Windows puts on every child process
 printf '%s' "$out" | $PY -c 'import json,sys
@@ -1522,12 +1675,16 @@ echo "== bootstrap checker =="
 # check.oxl's `recv == nil` method-sugar gate: it declares len/push/pop
 # methods in package main — without the gate the self checker would
 # misread the builtins as method calls.
+chk_one() {
+    out=$("$CHKEXE" "$1")
+    [ "$out" = "ok" ] || { echo "FAIL checker $1: $out"; return 1; }
+}
 for f in bootstrap/check bootstrap/codegen examples/features.oxl tests/match.oxl tests/container_heap.oxl std/collections \
     std/container/heap std/container/list std/container/ring \
     std/image std/image/color std/image/draw std/image/png std/image/bmp std/image/gif std/image/jpeg std/image/webp; do
-    out=$("$OXL" run bootstrap/cmd/check -- "$f")
-    [ "$out" = "ok" ] || { echo "FAIL checker $f: $out"; exit 1; }
+    par "chk-$(basename "$f" .oxl)" chk_one "$f"
 done
+par_join "bootstrap checker" || exit 1
 
 echo "== differential diagnostics (c1) =="
 # tests/diag/ holds files that parse cleanly but fail checking. Since
@@ -1545,27 +1702,30 @@ echo "== differential diagnostics (c1) =="
 # -Wparentheses-equality warnings on the generated code (macOS cc) land
 # in the captured output and break the diff.
 "$OXL" build bootstrap/cmd/check -o "$scratch/selfcheck$EXE"     || { echo "FAIL selfcheck build"; exit 1; }
-for f in tests/diag/*.oxl; do
-    # both checkers must reject every fixture (pipefail carries the
-    # build's nonzero status through the sed) — and their diagnostics
-    # must be identical. A fixture either side accepts is a test bug.
-    if seed=$("$SEEDOXL" build "$f" -o "$scratch/diagbin" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //'); then
-        echo "FAIL diag parity $f: seed checker accepted"; exit 1
+diag_one() {
+    local f="$1" n="$2" seed self
+    if seed=$("$SEEDOXL" build "$f" -o "$scratch/diagbin-$n" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //'); then
+        echo "FAIL diag parity $f: seed checker accepted"; return 1
     fi
     if self=$("$scratch/selfcheck$EXE" "$f" 2>&1); then
-        echo "FAIL diag parity $f: self checker accepted"; exit 1
+        echo "FAIL diag parity $f: self checker accepted"; return 1
     fi
     if [ "$seed" != "$self" ]; then
         echo "FAIL diag parity $f"
         echo "-- seed --"; printf '%s\n' "$seed"
         echo "-- self --"; printf '%s\n' "$self"
-        exit 1
+        return 1
     fi
     # a corpus file neither side diagnoses is a test bug, not parity
     if [ -z "$seed" ] || [ "$self" = "ok" ]; then
-        echo "FAIL diag corpus $f: no diagnostics from either checker"; exit 1
+        echo "FAIL diag corpus $f: no diagnostics from either checker"; return 1
     fi
+}
+for f in tests/diag/*.oxl; do
+    n=$(basename "$f" .oxl)
+    par "diag-$n" diag_one "$f" "$n"
 done
+par_join "differential diagnostics" || exit 1
 
 echo "== module resolution (m2) =="
 # tests/mod/ holds self-contained module trees; each carries its own
@@ -1576,37 +1736,46 @@ echo "== module resolution (m2) =="
 # module cache is pointed at an empty dir so `missing module` is
 # deterministic; `tests/mod/widget` and `tests/mod/intmod` are shared
 # replace-targets, not cases.
+# par'd corpus jobs share this cache — fixtures must stay fetch-free
+# (local replace/workspace resolution only) or two jobs could race a
+# cache slot
 mkdir -p "$scratch/oxlmodcache"
 export OXLMODCACHE="$scratch/oxlmodcache"
-for f in tests/mod/*/; do
-    case "$f" in tests/mod/widget/|tests/mod/intmod/) continue ;; esac
-    seed_out=$("$SEEDOXL" build "$f" -o "$scratch/modbin" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && seed_rc=0 || seed_rc=1
+mod_one() {
+    local f="$1" n="$2" seed_out self_out seed_rc self_rc
+    seed_out=$("$SEEDOXL" build "$f" -o "$scratch/modbin-$n" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && seed_rc=0 || seed_rc=1
     self_out=$("$scratch/selfcheck$EXE" "$f" 2>&1) && self_rc=0 || self_rc=1
     if [ "$(cat "$f/expected")" = ok ]; then
         if [ "$seed_rc" != 0 ]; then
-            echo "FAIL module $f: seed checker rejected"; printf '%s\n' "$seed_out"; exit 1
+            echo "FAIL module $f: seed checker rejected"; printf '%s\n' "$seed_out"; return 1
         fi
         if [ "$self_rc" != 0 ] || [ "$self_out" != ok ]; then
-            echo "FAIL module $f: self checker rejected"; printf '%s\n' "$self_out"; exit 1
+            echo "FAIL module $f: self checker rejected"; printf '%s\n' "$self_out"; return 1
         fi
     else
         if [ "$seed_rc" = 0 ]; then
-            echo "FAIL module $f: seed checker accepted"; exit 1
+            echo "FAIL module $f: seed checker accepted"; return 1
         fi
         if [ "$self_rc" = 0 ]; then
-            echo "FAIL module $f: self checker accepted"; exit 1
+            echo "FAIL module $f: self checker accepted"; return 1
         fi
         if [ "$seed_out" != "$self_out" ]; then
             echo "FAIL module parity $f"
             echo "-- seed --"; printf '%s\n' "$seed_out"
             echo "-- self --"; printf '%s\n' "$self_out"
-            exit 1
+            return 1
         fi
         if [ -z "$seed_out" ]; then
-            echo "FAIL module corpus $f: no diagnostics from either checker"; exit 1
+            echo "FAIL module corpus $f: no diagnostics from either checker"; return 1
         fi
     fi
+}
+for f in tests/mod/*/; do
+    case "$f" in tests/mod/widget/|tests/mod/intmod/) continue ;; esac
+    n=$(basename "$f")
+    par "mod-$n" mod_one "$f" "$n"
 done
+par_join "module resolution" || exit 1
 # module-off: a tree with no oxl.mod ancestor resolves std only —
 # the local import must fail identically on both checkers.
 mkdir -p "$scratch/modoff"
@@ -2032,15 +2201,15 @@ echo "== reflect + fmt %v (r2) =="
 # ok line; db_sql exercises scan[T]'s column-order-onto-fields
 # mapping through sqlite (driver links it automatically — the
 # emitted C references rt_sqlite_)
-out=$("$OXL" run tests/reflect.oxl) || { echo "FAIL reflect run exit=$?: $out"; exit 1; }
+out=$("$RB/tests__reflect$EXE") || { echo "FAIL reflect run exit=$?: $out"; exit 1; }
 [ "$(tail -1 <<<"$out")" = "reflect ok" ] || { echo "FAIL reflect: $out"; exit 1; }
-out=$("$OXL" run tests/fmt_v.oxl) || { echo "FAIL fmt_v run exit=$?: $out"; exit 1; }
+out=$("$RB/tests__fmt_v$EXE") || { echo "FAIL fmt_v run exit=$?: $out"; exit 1; }
 [ "$(tail -1 <<<"$out")" = "fmt_v ok" ] || { echo "FAIL fmt_v: $out"; exit 1; }
-out=$("$OXL" run tests/db_sql.oxl) || { echo "FAIL db_sql run exit=$?: $out"; exit 1; }
+out=$("$RB/tests__db_sql$EXE") || { echo "FAIL db_sql run exit=$?: $out"; exit 1; }
 [ "$(tail -1 <<<"$out")" = "db_sql ok" ] || { echo "FAIL db_sql: $out"; exit 1; }
 # r4: std/encoding/gob's descriptor-driven round-trip — preamble +
 # field-delta wire, minted own/slice slots, name-matched tolerance
-out=$("$OXL" run tests/enc_gob.oxl) || { echo "FAIL enc_gob run exit=$?: $out"; exit 1; }
+out=$("$RB/tests__enc_gob$EXE") || { echo "FAIL enc_gob run exit=$?: $out"; exit 1; }
 [ "$(tail -1 <<<"$out")" = "enc_gob ok" ] || { echo "FAIL enc_gob: $out"; exit 1; }
 
 echo "== xml + text/template (r5) =="
@@ -2048,9 +2217,9 @@ echo "== xml + text/template (r5) =="
 # `tag "xml:..."` field metadata, text/template {{.F}}/{{range}}/{{if}}
 # against descriptor names — both fixtures assert in-process and end
 # with an ok line
-out=$("$OXL" run tests/enc_xml.oxl)
+out=$("$RB/tests__enc_xml$EXE")
 [ "$(tail -1 <<<"$out")" = "enc_xml ok" ] || { echo "FAIL enc_xml: $out"; exit 1; }
-out=$("$OXL" run tests/text_template.oxl)
+out=$("$RB/tests__text_template$EXE")
 [ "$(tail -1 <<<"$out")" = "text_template ok" ] || { echo "FAIL text_template: $out"; exit 1; }
 
 echo "== bootstrap codegen =="
@@ -2058,7 +2227,7 @@ echo "== bootstrap codegen =="
 # example plus representative tests, run-and-compared end to end
 cgen_dir=$(mktemp -d "$scratch/cgen.XXXXXX")
 cgen() {  # cgen <src> <name> — emit C via codegen.oxl, compile it
-    "$OXL" run bootstrap/cmd/codegen -- "$1" > "$cgen_dir/$2.c"
+    "$CGENEXE" "$1" > "$cgen_dir/$2.c"
     # sqlite only when the emitted C calls it — mirrors emit_and_cc;
     # -l must follow the sources: with --as-needed a library listed
     # before them is dropped and rt.o's sqlite refs go undefined
@@ -2075,37 +2244,44 @@ cgen() {  # cgen <src> <name> — emit C via codegen.oxl, compile it
     # only on Windows (the ws2_32/net pairing)
     cdef=""; clib=""
     grep -q 'rt_csrand(' "$cgen_dir/$2.c" && { cdef="-DOXL_CRYPTO"; clib="$CRYPTO_LIBS"; }
-    "$CC" -O2 $THREAD_FLAG -Iruntime $def $net $mdef $cdef "$cgen_dir/$2.c" runtime/rt.c $lib $mlib $clib $NET_LIBS -o "$cgen_dir/$2$EXE" || { echo "FAIL codegen cc $1"; exit 1; }
+    "$CC" "$CCOPT" $THREAD_FLAG -Iruntime $def $net $mdef $cdef "$cgen_dir/$2.c" runtime/rt.c $lib $mlib $clib $NET_LIBS -o "$cgen_dir/$2$EXE" || { echo "FAIL codegen cc $1"; exit 1; }
+}
+cgen_one() {
+    # $1=source $2=name — emit through codegen, cc the result, then
+    # compare its output against the product driver's run of the same
+    # program. All pure-compute fixtures (sqlite tests use stamped
+    # temp paths, spawn tests exec /bin tools) — safe concurrently.
+    cgen "$1" "$2" || return 1
+    got=$("$cgen_dir/$2$EXE")
+    want=$("$OXL" run "$1")
+    [ "$got" = "$want" ] || { echo "FAIL codegen $1"; return 1; }
 }
 for f in examples/hello.oxl examples/features.oxl tests/match.oxl tests/chanbuf.oxl tests/methods.oxl tests/pairfwd.oxl tests/spawn_forms.oxl tests/iface_susp.oxl tests/iface_susp_shim.oxl tests/iface_susp_pair.oxl tests/iface_susp_nested.oxl tests/iface_susp_rewrap.oxl tests/iface_susp_prop.oxl tests/iface_susp_convdest.oxl tests/iface_susp_cancel.oxl tests/iface_susp_ownarg.oxl tests/vtab_fn.oxl tests/reflect.oxl tests/fmt_v.oxl tests/enc_xml.oxl tests/text_template.oxl tests/enc_gob.oxl tests/db_sql.oxl; do
-    n=$(basename "$f" .oxl)
-    cgen "$f" "$n"
-    got=$("$cgen_dir/$n$EXE")
-    want=$("$OXL" run "$f")
-    [ "$got" = "$want" ] || { echo "FAIL codegen $f"; exit 1; }
+    par "cgen-$(basename "$f" .oxl)" cgen_one "$f" "$(basename "$f" .oxl)"
 done
+par_join "bootstrap codegen" || exit 1
 # cli takes argv — the emitted binary gets them directly (no `--`)
 cgen examples/cli/main.oxl cli
 got=$("$cgen_dir/cli$EXE" Jesse)
-want=$("$OXL" run examples/cli/main.oxl -- Jesse)
+want=$("$RB/examples__cli__main$EXE" Jesse)
 [ "$got" = "$want" ] || { echo "FAIL codegen cli: $got"; exit 1; }
 # --test mode: scope-wrapped runner like `oxl test`
-"$OXL" run bootstrap/cmd/codegen -- --test examples/smoke_test.oxl > "$cgen_dir/t.c"
+"$CGENEXE" --test examples/smoke_test.oxl > "$cgen_dir/t.c"
 tnet=""; tmath=""; tmathlib=""; tcrypto=""; tcryptolib=""
 grep -qE 'rt_sock_|rt_bind_any|rt_set_(reuseaddr|rcvtimo|sndtimo)|rt_htons|rt_htonl' "$cgen_dir/t.c" && tnet="-DOXL_NET"
 grep -q 'rt_m_' "$cgen_dir/t.c" && { tmath="-DOXL_MATH"; tmathlib="$MATH_LIBS"; }
 grep -q 'rt_csrand(' "$cgen_dir/t.c" && { tcrypto="-DOXL_CRYPTO"; tcryptolib="$CRYPTO_LIBS"; }
-"$CC" -O2 $THREAD_FLAG -Iruntime $tnet $tmath $tcrypto "$cgen_dir/t.c" runtime/rt.c -DOXL_SQLITE $SQLITE_LINK $tmathlib $tcryptolib $NET_LIBS -o "$cgen_dir/t$EXE" || { echo "FAIL codegen cc --test"; exit 1; }
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime $tnet $tmath $tcrypto "$cgen_dir/t.c" runtime/rt.c -DOXL_SQLITE $SQLITE_LINK $tmathlib $tcryptolib $NET_LIBS -o "$cgen_dir/t$EXE" || { echo "FAIL codegen cc --test"; exit 1; }
 out=$("$cgen_dir/t$EXE")
 grep -q "test_chan ... ok" <<<"$out" || { echo "FAIL codegen --test: $out"; exit 1; }
 # s3 generics through the self-hosted emitter + cc — the same util
 # coverage as `oxl test` above, exercising generic inst emission and
 # the rt_m_ math-link scan
-"$OXL" run bootstrap/cmd/codegen -- --test tests/util_test.oxl > "$cgen_dir/util.c"
+"$CGENEXE" --test tests/util_test.oxl > "$cgen_dir/util.c"
 um=""; umlib=""; ucrypto=""; ucryptolib=""
 grep -q 'rt_m_' "$cgen_dir/util.c" && { um="-DOXL_MATH"; umlib="$MATH_LIBS"; }
 grep -q 'rt_csrand(' "$cgen_dir/util.c" && { ucrypto="-DOXL_CRYPTO"; ucryptolib="$CRYPTO_LIBS"; }
-"$CC" -O2 $THREAD_FLAG -Iruntime $um $ucrypto "$cgen_dir/util.c" runtime/rt.c $umlib $ucryptolib $NET_LIBS -o "$cgen_dir/util$EXE" || { echo "FAIL codegen cc util"; exit 1; }
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime $um $ucrypto "$cgen_dir/util.c" runtime/rt.c $umlib $ucryptolib $NET_LIBS -o "$cgen_dir/util$EXE" || { echo "FAIL codegen cc util"; exit 1; }
 out=$("$cgen_dir/util$EXE")
 printf '%s
 ' "$out" >&2
@@ -2115,13 +2291,19 @@ done
 # s4 enc/hash/crypto + x1/x3/x4 crypto through the self-hosted emitter +
 # cc — exercises [][]str return emission (csv.read_all), hash/crypto,
 # and the big-limb arithmetic under -test
-for tf in enc hash crypto aesgcm chacha sha1 sha512 hkdf crypto_rand bignum rsa x25519 nistec ed25519 x509 tls_keys tls_handshake https; do
-    "$OXL" run bootstrap/cmd/codegen -- --test "tests/${tf}_test.oxl" > "$cgen_dir/$tf.c"
-    tfcrypto=""; tfcryptolib=""; tfnet=""
+tf_one() {
+    local tf="$1" tfcrypto="" tfcryptolib="" tfnet=""
+    "$CGENEXE" --test "tests/${tf}_test.oxl" > "$cgen_dir/$tf.c" || return 1
     grep -q 'rt_csrand(' "$cgen_dir/$tf.c" && { tfcrypto="-DOXL_CRYPTO"; tfcryptolib="$CRYPTO_LIBS"; }
     grep -qE 'rt_sock_|rt_bind_any|rt_set_(reuseaddr|rcvtimo|sndtimo)|rt_htons|rt_htonl' "$cgen_dir/$tf.c" && tfnet="-DOXL_NET"
-    "$CC" -O2 $THREAD_FLAG -Iruntime $tfnet $tfcrypto "$cgen_dir/$tf.c" runtime/rt.c $tfcryptolib $NET_LIBS -o "$cgen_dir/$tf$EXE" || { echo "FAIL codegen cc $tf"; exit 1; }
+    "$CC" "$CCOPT" $THREAD_FLAG -Iruntime $tfnet $tfcrypto "$cgen_dir/$tf.c" runtime/rt.c $tfcryptolib $NET_LIBS -o "$cgen_dir/$tf$EXE" || { echo "FAIL codegen cc $tf"; return 1; }
     "$cgen_dir/$tf$EXE" > "$cgen_dir/$tf.out"
+}
+for tf in enc hash crypto aesgcm chacha sha1 sha512 hkdf crypto_rand bignum rsa x25519 nistec ed25519 x509 tls_keys tls_handshake https; do
+    par "tf-$tf" tf_one "$tf"
+done
+par_join "codegen crypto corpus" || exit 1
+for tf in enc hash crypto aesgcm chacha sha1 sha512 hkdf crypto_rand bignum rsa x25519 nistec ed25519 x509 tls_keys tls_handshake https; do
     printf '%s
 ' "$(cat "$cgen_dir/$tf.out")" >&2
 done
@@ -2179,10 +2361,10 @@ for t in test_url_https test_https_get test_https_bad_cert test_https_wrong_name
 done
 # x5 env-root discovery through codegen — the same three
 # configurations as the native lane
-"$OXL" run bootstrap/cmd/codegen -- --test "tests/x509_env_test.oxl" > "$cgen_dir/x509env.c"
+"$CGENEXE" --test "tests/x509_env_test.oxl" > "$cgen_dir/x509env.c"
 x5crypto=""; x5cryptolib=""
 grep -q 'rt_csrand(' "$cgen_dir/x509env.c" && { x5crypto="-DOXL_CRYPTO"; x5cryptolib="$CRYPTO_LIBS"; }
-"$CC" -O2 $THREAD_FLAG -Iruntime $x5crypto "$cgen_dir/x509env.c" runtime/rt.c $x5cryptolib $NET_LIBS -o "$cgen_dir/x509env$EXE" || { echo "FAIL codegen cc x509env"; exit 1; }
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime $x5crypto "$cgen_dir/x509env.c" runtime/rt.c $x5cryptolib $NET_LIBS -o "$cgen_dir/x509env$EXE" || { echo "FAIL codegen cc x509env"; exit 1; }
 OXL_SSL_CERT_FILE=tests/fixtures/x509/roots.pem OXL_SSL_CERT_DIR= "$cgen_dir/x509env$EXE" > "$cgen_dir/x509env_file.out"
 grep -q "test_env_file ... ok" "$cgen_dir/x509env_file.out" || { echo "FAIL codegen x509env file"; cat "$cgen_dir/x509env_file.out"; exit 1; }
 OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dir "$cgen_dir/x509env$EXE" > "$cgen_dir/x509env_dir.out"
@@ -2193,10 +2375,10 @@ OXL_SSL_CERT_FILE= OXL_SSL_CERT_DIR=tests/fixtures/x509/dirbad "$cgen_dir/x509en
 grep -q "test_env_dir_bad_entry ... ok" "$cgen_dir/x509env_dirbad.out" || { echo "FAIL codegen x509env dirbad"; cat "$cgen_dir/x509env_dirbad.out"; exit 1; }
 # s5 regexp through the self-hosted emitter + cc — the NFA engine is
 # the heaviest pure-.oxl package (struct slices, closures, utf8)
-"$OXL" run bootstrap/cmd/codegen -- --test "tests/regexp_test.oxl" > "$cgen_dir/rx.c"
+"$CGENEXE" --test "tests/regexp_test.oxl" > "$cgen_dir/rx.c"
 rxcrypto=""; rxcryptolib=""
 grep -q 'rt_csrand(' "$cgen_dir/rx.c" && { rxcrypto="-DOXL_CRYPTO"; rxcryptolib="$CRYPTO_LIBS"; }
-"$CC" -O2 $THREAD_FLAG -Iruntime $rxcrypto "$cgen_dir/rx.c" runtime/rt.c $rxcryptolib $NET_LIBS -o "$cgen_dir/rx$EXE" || { echo "FAIL codegen cc regexp"; exit 1; }
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime $rxcrypto "$cgen_dir/rx.c" runtime/rt.c $rxcryptolib $NET_LIBS -o "$cgen_dir/rx$EXE" || { echo "FAIL codegen cc regexp"; exit 1; }
 "$cgen_dir/rx$EXE" > "$cgen_dir/rx.out"
 printf '%s
 ' "$(cat "$cgen_dir/rx.out")" >&2
@@ -2225,13 +2407,13 @@ kill $srv_pid 2>/dev/null || true
 # files exist (same gate as the gui section below — headless compiles,
 # DISPLAY additionally selftests)
 if command -v pkg-config >/dev/null 2>&1 && pkg-config --exists gtk4 2>/dev/null; then
-    "$CC" -O2 $(pkg-config --cflags gtk4) -c extra/gui/gtk/gtk_shim.c -o "$cgen_dir/gui_shim.o"
-    "$OXL" run bootstrap/cmd/codegen -- examples/gui-todo/todo.oxl > "$cgen_dir/todo.c"
+    "$CC" "$CCOPT" $(pkg-config --cflags gtk4) -c extra/gui/gtk/gtk_shim.c -o "$cgen_dir/gui_shim.o"
+    "$CGENEXE" examples/gui-todo/todo.oxl > "$cgen_dir/todo.c"
     todonet=""
     grep -qE 'rt_sock_|rt_bind_any|rt_set_(reuseaddr|rcvtimo|sndtimo)|rt_htons|rt_htonl' "$cgen_dir/todo.c" && todonet="-DOXL_NET"
     todocrypto=""; todocryptolib=""
     grep -q 'rt_csrand(' "$cgen_dir/todo.c" && { todocrypto="-DOXL_CRYPTO"; todocryptolib="$CRYPTO_LIBS"; }
-    "$CC" -O2 $THREAD_FLAG -Iruntime $todonet $todocrypto "$cgen_dir/todo.c" runtime/rt.c "$cgen_dir/gui_shim.o" $(pkg-config --libs gtk4) $todocryptolib $NET_LIBS -o "$cgen_dir/todo$EXE" || { echo "FAIL codegen cc gui"; exit 1; }
+    "$CC" "$CCOPT" $THREAD_FLAG -Iruntime $todonet $todocrypto "$cgen_dir/todo.c" runtime/rt.c "$cgen_dir/gui_shim.o" $(pkg-config --libs gtk4) $todocryptolib $NET_LIBS -o "$cgen_dir/todo$EXE" || { echo "FAIL codegen cc gui"; exit 1; }
     if [ -n "${DISPLAY:-}" ]; then
         out=$(with_timeout 30 "$cgen_dir/todo$EXE" --selftest 2>/dev/null)
         grep -q "selftest rows=2" <<<"$out" || { echo "FAIL codegen gui selftest: $out"; exit 1; }
@@ -2244,11 +2426,11 @@ cgen "bootstrap/cmd/parse" "self_parser"
 cgen "bootstrap/cmd/check" "self_check"
 cgen "bootstrap/cmd/codegen" "self_codegen"
 out=$("$cgen_dir/self_lexer$EXE" examples/hello.oxl)
-want=$("$OXL" run bootstrap/cmd/lex -- examples/hello.oxl)
+want=$("$LEXEXE" examples/hello.oxl)
 [ "$out" = "$want" ] || { echo "FAIL self lexer: $out"; exit 1; }
 grep -q "13 tokens" <<<"$out" || { echo "FAIL self lexer tokens: $out"; exit 1; }
 out=$("$cgen_dir/self_parser$EXE" examples/features.oxl)
-want=$("$OXL" run bootstrap/cmd/parse -- examples/features.oxl)
+want=$("$PARSEEXE" examples/features.oxl)
 [ "$out" = "$want" ] || { echo "FAIL self parser"; exit 1; }
 printf '%s' "$out" | $PY -c 'import json,sys
 d=json.load(sys.stdin)
@@ -2258,11 +2440,11 @@ out=$("$cgen_dir/self_check$EXE" examples/features.oxl)
 # deeper chain: the self-compiled checker's diagnostics must equal the
 # `oxl run` interpretation's on a corpus file — transitively the seed's
 out=$("$cgen_dir/self_check$EXE" tests/diag/own_use_moved.oxl || true)
-want=$("$OXL" run bootstrap/cmd/check -- tests/diag/own_use_moved.oxl || true)
+want=$("$CHKEXE" tests/diag/own_use_moved.oxl || true)
 [ "$out" = "$want" ] || { echo "FAIL self check diag: $out vs $want"; exit 1; }
 # codegen self-compile emits byte-identical C to the direct emission
 "$cgen_dir/self_codegen$EXE" examples/hello.oxl > "$cgen_dir/chain.c"
-"$OXL" run bootstrap/cmd/codegen -- examples/hello.oxl > "$cgen_dir/direct.c"
+"$CGENEXE" examples/hello.oxl > "$cgen_dir/direct.c"
 cmp "$cgen_dir/chain.c" "$cgen_dir/direct.c" || { echo "FAIL bootstrap chain"; exit 1; }
 
 echo "== llvm lane (l1) =="
@@ -2281,7 +2463,7 @@ if command -v clang >/dev/null 2>&1; then
     # pin the emit-side ABI guess: a stale OXL_LLVM_ABI in the env
     # would spell the wrong boundary while the shim below is always
     # the host build
-    OXL_LLVM_ABI= "$OXL" run bootstrap/cmd/codegen -- --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi.ll" || { echo "FAIL llvm emit"; exit 1; }
+    OXL_LLVM_ABI= "$CGENEXE" --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi.ll" || { echo "FAIL llvm emit"; exit 1; }
     echo "  llvm abi: emitted"
     clang -O0 $THREAD_FLAG -Iruntime "$scratch/abi.ll" tests/llvm_abi_shim.c runtime/rt.c $abilibs -o "$scratch/abi_check$EXE" || { echo "FAIL llvm abi cc"; exit 1; }
     echo "  llvm abi: built"
@@ -2362,28 +2544,38 @@ if command -v clang >/dev/null 2>&1; then
     case "$(uname -s)" in
         MINGW*|MSYS*|CYGWIN*) llibs="-ladvapi32 -lshell32" ;;
     esac
-    for f in $LLVM_FIXTURES; do
+    l2_one() {
+        local f="$1" marker out
         llvm_fixture_marker "$f"
-        [ -n "$marker" ] || { echo "FAIL llvm lane $f: no marker in the shared table"; exit 1; }
-        "$OXL" run bootstrap/cmd/codegen -- --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; exit 1; }
-        clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; exit 1; }
-        out=$(with_timeout 60 "$scratch/$f$EXE" 2>&1) || { echo "FAIL llvm lane $f: $out"; exit 1; }
-        grep -q "$marker" <<<"$out" || { echo "FAIL llvm lane $f marker '$marker': $out"; exit 1; }
+        [ -n "$marker" ] || { echo "FAIL llvm lane $f: no marker in the shared table"; return 1; }
+        "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
+        clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; return 1; }
+        out=$(with_timeout 60 "$scratch/$f$EXE" 2>&1) || { echo "FAIL llvm lane $f: $out"; return 1; }
+        grep -q "$marker" <<<"$out" || { echo "FAIL llvm lane $f marker '$marker': $out"; return 1; }
         echo "  llvm l2: $f ok"
+    }
+    for f in $LLVM_FIXTURES; do
+        par "l2-$f" l2_one "$f"
     done
-    for f in select_cancel cancel_join; do
-        "$OXL" run bootstrap/cmd/codegen -- --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; exit 1; }
-        clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; exit 1; }
+    par_join "llvm l2" || exit 1
+    l2_trap() {
+        local f="$1" rc out
+        "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
+        clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; return 1; }
         rc=0
         out=$(with_timeout 30 "$scratch/$f$EXE" 2>&1) || rc=$?
         # 124 is the watchdog's hang sentinel, not a trap — count it as
         # a hang like the native probes do, not a passing trap exit
         if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
-            echo "FAIL llvm lane $f: expected trap exit, got rc=$rc"; exit 1
+            echo "FAIL llvm lane $f: expected trap exit, got rc=$rc"; return 1
         fi
-        grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm lane $f: trap line: $out"; exit 1; }
+        grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm lane $f: trap line: $out"; return 1; }
         echo "  llvm l2: $f ok"
+    }
+    for f in select_cancel cancel_join; do
+        par "l2t-$f" l2_trap "$f"
     done
+    par_join "llvm l2 traps" || exit 1
 else
     echo "  (skipped: clang not installed)"
 fi
@@ -2401,43 +2593,57 @@ echo "== llvm lane (l3) =="
 # LANG_CLANG. Gated on clang like the node gate — a runner without it
 # skips with the reason spelled out.
 if command -v clang >/dev/null 2>&1; then
-    for f in $LLVM_FIXTURES; do
+    l3_one() {
+        local f="$1" marker out
         llvm_fixture_marker "$f"
-        [ -n "$marker" ] || { echo "FAIL llvm l3 $f: no marker in the shared table"; exit 1; }
-        out=$(with_timeout 180 "$OXL" run --target llvm "tests/$f.oxl" 2>&1) || { echo "FAIL llvm l3 $f: $out"; exit 1; }
-        grep -q "$marker" <<<"$out" || { echo "FAIL llvm l3 $f marker '$marker': $out"; exit 1; }
+        [ -n "$marker" ] || { echo "FAIL llvm l3 $f: no marker in the shared table"; return 1; }
+        out=$(with_timeout 180 "$OXL" run --target llvm "tests/$f.oxl" 2>&1) || { echo "FAIL llvm l3 $f: $out"; return 1; }
+        grep -q "$marker" <<<"$out" || { echo "FAIL llvm l3 $f marker '$marker': $out"; return 1; }
         echo "  llvm l3 run: $f ok"
+    }
+    for f in $LLVM_FIXTURES; do
+        par "l3-$f" l3_one "$f"
     done
+    par_join "llvm l3 run" || exit 1
     # the _test corpus through `test --target llvm` — the testm=1
     # wrappers (dynamic RtScope allocas) through the same driver path.
     # Output goes to a file, not $( ) — a capture pipe whose write end a
     # spawned grandchild inherits can't hold the substitution open past
     # the watchdog, and on timeout the survivors report themselves
-    for f in stdlib_test float_test regexp_test util_test enc_test; do
-        lf="$scratch/l3test-$f.out"
+    l3_test() {
+        local f="$1" lf="$scratch/l3test-$1.out"
         if ! with_timeout 180 "$OXL" test --target llvm "tests/$f.oxl" >"$lf" 2>&1; then
             echo "FAIL llvm l3 test $f:"
             cat "$lf"
             ps -axo pid,ppid,pgid,stat,etime,command 2>/dev/null | head -50
-            exit 1
+            return 1
         fi
-        grep -q ' \.\.\. ok' "$lf" || { echo "FAIL llvm l3 test $f:"; cat "$lf"; exit 1; }
+        grep -q ' \.\.\. ok' "$lf" || { echo "FAIL llvm l3 test $f:"; cat "$lf"; return 1; }
         echo "  llvm l3 test: $f ok"
+    }
+    for f in stdlib_test float_test regexp_test util_test enc_test; do
+        par "l3t-$f" l3_test "$f"
     done
+    par_join "llvm l3 test" || exit 1
     # trap files through build + exec — the produced native binary
     # must carry the abort shape itself
-    for f in select_cancel cancel_join; do
-        "$OXL" build --target llvm "tests/$f.oxl" -o "$scratch/$f-l3$EXE" || { echo "FAIL llvm l3 $f: build"; exit 1; }
+    l3_trap() {
+        local f="$1" rc out
+        "$OXL" build --target llvm "tests/$f.oxl" -o "$scratch/$f-l3$EXE" || { echo "FAIL llvm l3 $f: build"; return 1; }
         rc=0
         out=$(with_timeout 30 "$scratch/$f-l3$EXE" 2>&1) || rc=$?
         # same as the native probes: 124 is the watchdog's hang
         # sentinel — a hang is a fail, not a trap exit
         if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
-            echo "FAIL llvm l3 $f: expected trap exit, got rc=$rc"; exit 1
+            echo "FAIL llvm l3 $f: expected trap exit, got rc=$rc"; return 1
         fi
-        grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm l3 $f: trap line: $out"; exit 1; }
+        grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm l3 $f: trap line: $out"; return 1; }
         echo "  llvm l3: $f ok"
+    }
+    for f in select_cancel cancel_join; do
+        par "l3x-$f" l3_trap "$f"
     done
+    par_join "llvm l3 traps" || exit 1
     # --emit-llvm keeps <out>.ll beside the binary — and the kept IR
     # must stay triple-neutral (no `target triple`/`datalayout` lines:
     # clang supplies both from -target, an emitted triple would
@@ -2580,7 +2786,7 @@ if command -v clang >/dev/null 2>&1; then
     case "$(uname -s)" in
         MINGW*|MSYS*|CYGWIN*) l4libs="-ladvapi32 -lshell32" ;;
     esac
-    "$OXL" run bootstrap/cmd/codegen -- --emit llvm cmd/oxl > "$scratch/drv1.ll" || { echo "FAIL llvm l4: drv1 emit"; exit 1; }
+    "$CGENEXE" --emit llvm cmd/oxl > "$scratch/drv1.ll" || { echo "FAIL llvm l4: drv1 emit"; exit 1; }
     echo "  llvm l4: drv1.ll emitted ($(wc -l < "$scratch/drv1.ll") lines)"
     "$OXL" build cmd/oxl --target llvm -o "target/oxl-llvm$EXE" || { echo "FAIL llvm l4: driver build --target llvm"; exit 1; }
     LLVMOXL="$PWD/target/oxl-llvm$EXE"
@@ -2603,14 +2809,19 @@ if command -v clang >/dev/null 2>&1; then
     # cross-lane parity table — one line per corpus file: native-lane
     # binary output vs llvm-lane binary output, byte-diffed. The
     # trap-expectation files are l3's; every file here exits 0.
-    for f in select chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual susp_ownarg spawn_forms iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow; do
-        "$OXL" build "tests/$f.oxl" -o "$scratch/$f-c$EXE" || { echo "FAIL llvm l4 parity $f: native build"; exit 1; }
-        "$OXL" build --target llvm "tests/$f.oxl" -o "$scratch/$f-l$EXE" || { echo "FAIL llvm l4 parity $f: llvm build"; exit 1; }
-        cout=$(with_timeout 60 "$scratch/$f-c$EXE" 2>&1) || { echo "FAIL llvm l4 parity $f: native run"; exit 1; }
-        lout=$(with_timeout 60 "$scratch/$f-l$EXE" 2>&1) || { echo "FAIL llvm l4 parity $f: llvm run"; exit 1; }
-        [ "$cout" = "$lout" ] || { echo "FAIL llvm l4 parity $f: $cout vs $lout"; exit 1; }
+    l4_par() {
+        local f="$1" cout lout
+        "$OXL" build "tests/$f.oxl" -o "$scratch/$f-c$EXE" || { echo "FAIL llvm l4 parity $f: native build"; return 1; }
+        "$OXL" build --target llvm "tests/$f.oxl" -o "$scratch/$f-l$EXE" || { echo "FAIL llvm l4 parity $f: llvm build"; return 1; }
+        cout=$(with_timeout 60 "$scratch/$f-c$EXE" 2>&1) || { echo "FAIL llvm l4 parity $f: native run"; return 1; }
+        lout=$(with_timeout 60 "$scratch/$f-l$EXE" 2>&1) || { echo "FAIL llvm l4 parity $f: llvm run"; return 1; }
+        [ "$cout" = "$lout" ] || { echo "FAIL llvm l4 parity $f: $cout vs $lout"; return 1; }
         echo "  llvm l4 parity: $f ok"
+    }
+    for f in select chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual susp_ownarg spawn_forms iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow; do
+        par "l4-$f" l4_par "$f"
     done
+    par_join "llvm l4 parity" || exit 1
     # conc_ping/conc_scale/select_fair/stdmods_test stay out of the
     # diff table — scheduling/fairness counters and wall-clock prints
     # make their output nondeterministic; l2/l3 already marker-gate
@@ -2618,9 +2829,9 @@ if command -v clang >/dev/null 2>&1; then
     # llvm_abi_check both ways: the shim compiles against rt.h for
     # both emits, so the same probe binary contract holds on either
     # lane — outputs must match byte-for-byte.
-    "$OXL" run bootstrap/cmd/codegen -- tests/llvm_abi_check.oxl > "$scratch/abi.c" || { echo "FAIL llvm l4 abi: native emit"; exit 1; }
+    "$CGENEXE" tests/llvm_abi_check.oxl > "$scratch/abi.c" || { echo "FAIL llvm l4 abi: native emit"; exit 1; }
     "$CC" -O0 -Iruntime "$scratch/abi.c" tests/llvm_abi_shim.c runtime/rt.c $l4libs -o "$scratch/abi-c$EXE" || { echo "FAIL llvm l4 abi: native cc"; exit 1; }
-    "$OXL" run bootstrap/cmd/codegen -- --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi-l4.ll" || { echo "FAIL llvm l4 abi: llvm emit"; exit 1; }
+    "$CGENEXE" --emit llvm tests/llvm_abi_check.oxl > "$scratch/abi-l4.ll" || { echo "FAIL llvm l4 abi: llvm emit"; exit 1; }
     clang -O0 -Iruntime "$scratch/abi-l4.ll" tests/llvm_abi_shim.c runtime/rt.c $l4libs -o "$scratch/abi-l$EXE" || { echo "FAIL llvm l4 abi: clang"; exit 1; }
     # slice.heap prints a live alloc address — mask it before the diff
     cout=$(with_timeout 30 "$scratch/abi-c$EXE" 2>&1 | sed 's/slice.heap=.*/slice.heap=X/') || { echo "FAIL llvm l4 abi: native run"; exit 1; }
@@ -2724,48 +2935,61 @@ mp_out=$("$SELFOXL" test "$scratch/mp/a" --target c "$scratch/mp/b" 2>&1) && mp_
 # the diag corpus through the whole driver pipeline (load + check +
 # emit + cc): every fixture must fail identically on both drivers —
 # same text, same exit code, and neither side may accept
-for f in tests/diag/*.oxl; do
-    seed_out=$("$SEEDOXL" build "$f" -o "$scratch/drvbin" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && seed_rc=0 || seed_rc=$?
-    self_out=$("$SELFOXL" build "$f" -o "$scratch/drvbin2" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && self_rc=0 || self_rc=$?
+drvdiag_one() {
+    local f="$1" n="$2" seed_out self_out seed_rc self_rc
+    seed_out=$("$SEEDOXL" build "$f" -o "$scratch/drvbin-$n" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && seed_rc=0 || seed_rc=$?
+    self_out=$("$SELFOXL" build "$f" -o "$scratch/drvbin2-$n" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && self_rc=0 || self_rc=$?
     if [ "$seed_rc" = 0 ] || [ "$self_rc" = 0 ]; then
-        echo "FAIL driver corpus $f: a driver accepted"; exit 1
+        echo "FAIL driver corpus $f: a driver accepted"; return 1
     fi
     if [ "$seed_out" != "$self_out" ] || [ "$seed_rc" != "$self_rc" ]; then
         echo "FAIL driver parity $f"
         echo "-- seed --"; printf '%s\n' "$seed_out"
         echo "-- self --"; printf '%s\n' "$self_out"
-        exit 1
+        return 1
     fi
+}
+for f in tests/diag/*.oxl; do
+    par "drvdiag-$(basename "$f" .oxl)" drvdiag_one "$f" "$(basename "$f" .oxl)"
 done
+par_join "driver diag corpus" || exit 1
 # module modes: the m2 fixture walk through the full driver — ok
 # fixtures must build on both sides, error fixtures must fail with
 # identical diagnostics (empty module cache keeps `missing module`
 # deterministic, same as m2)
 mkdir -p "$scratch/oxlmodcache-drv"
+# par'd driver-corpus jobs share this cache — same fetch-free rule
+# as the module corpus above
 export OXLMODCACHE="$scratch/oxlmodcache-drv"
-for f in tests/mod/*/; do
-    case "$f" in tests/mod/widget/|tests/mod/intmod/) continue ;; esac
-    seed_out=$("$SEEDOXL" build "$f" -o "$scratch/drvbin" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && seed_rc=0 || seed_rc=$?
-    self_out=$("$SELFOXL" build "$f" -o "$scratch/drvbin2" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && self_rc=0 || self_rc=$?
+drvmod_one() {
+    local f="$1" n="$2" seed_out self_out seed_rc self_rc
+    seed_out=$("$SEEDOXL" build "$f" -o "$scratch/drvbin-$n" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && seed_rc=0 || seed_rc=$?
+    self_out=$("$SELFOXL" build "$f" -o "$scratch/drvbin2-$n" 2>&1 | sed -E 's/^([A-Za-z]:)?[^:]*:[0-9]+:[0-9]+: //') && self_rc=0 || self_rc=$?
     if [ "$(cat "$f/expected")" = ok ]; then
         if [ "$seed_rc" != 0 ] || [ "$self_rc" != 0 ]; then
             echo "FAIL driver module $f: a driver rejected (seed=$seed_rc self=$self_rc)"
             echo "-- seed --"; printf '%s\n' "$seed_out"
             echo "-- self --"; printf '%s\n' "$self_out"
-            exit 1
+            return 1
         fi
     else
         if [ "$seed_rc" = 0 ] || [ "$self_rc" = 0 ]; then
-            echo "FAIL driver module corpus $f: a driver accepted"; exit 1
+            echo "FAIL driver module corpus $f: a driver accepted"; return 1
         fi
         if [ "$seed_out" != "$self_out" ] || [ "$seed_rc" != "$self_rc" ]; then
             echo "FAIL driver module parity $f"
             echo "-- seed --"; printf '%s\n' "$seed_out"
             echo "-- self --"; printf '%s\n' "$self_out"
-            exit 1
+            return 1
         fi
     fi
+}
+for f in tests/mod/*/; do
+    case "$f" in tests/mod/widget/|tests/mod/intmod/) continue ;; esac
+    n=$(basename "$f")
+    par "drvmod-$n" drvmod_one "$f" "$n"
 done
+par_join "driver module parity" || exit 1
 # #136 regression: mkslice-qual must RUN, not just build — the bug
 # was a runtime heap miscompile (int64 storage for a struct element)
 # that compiles cleanly; only the self driver is run since the seed
@@ -3069,7 +3293,7 @@ echo "== extras: workspace module + tidy interplay (e2) =="
 # imports to the local tree — the require documents the published
 # floor for consumers outside the workspace. The test consumes the
 # package through its module path.
-out=$("$OXL" test tests/extra_testutil.oxl)
+out=$("$TB/tests__extra_testutil$EXE")
 for t in test_tempdir test_helpers test_err_asserts; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL extra: $out"; exit 1; }
 done
@@ -3077,7 +3301,7 @@ done
 # a library package compile-checks through `oxl test` (its driver
 # main means no package-main requirement — same path the extras
 # release gate runs)
-( cd extra && "$OXL" test testutil ) || { echo "FAIL extra module build"; exit 1; }
+( cd extra && "$TB/extra__testutil$EXE" ) || { echo "FAIL extra module build"; exit 1; }
 # a `use`d+`require`d module: tidy keeps the require without a fetch,
 # verify needs no cache slot, and no oxl.sum lines are written for it
 wsw="$scratch/wsuse"
@@ -3168,35 +3392,35 @@ wait $scale_pid || scale_rc=$?
 delta=$((rss - base_rss))
 [ "$delta" -lt 10240 ] || { echo "FAIL scale: ${delta}kB over ${base_rss}kB baseline at 10k parked (spec < 1kB/task)"; exit 1; }
 echo "  10k parked tasks: ${delta}kB over ${base_rss}kB baseline"
-out=$("$OXL" run tests/conc_ping.oxl -- 5000)
+out=$("$RB/tests__conc_ping$EXE" 5000)
 grep -q "bounces=5000" <<<"$out" || { echo "FAIL ping: $out"; exit 1; }
 
 echo "== a2 select =="
-out=$("$OXL" run tests/select_fair.oxl)
+out=$("$RB/tests__select_fair$EXE")
 grep -qE "^select fair ok a=[0-9]+$" <<<"$(tail -1 <<<"$out")" || { echo "FAIL select_fair: $out"; exit 1; }
-out=$("$OXL" run tests/select.oxl)
+out=$("$RB/tests__select$EXE")
 [ "$(tail -1 <<<"$out")" = "select done" ] || { echo "FAIL select: $out"; exit 1; }
 
 echo "== g1 typed chans + named scopes =="
-out=$("$OXL" run tests/chan_own.oxl)
+out=$("$RB/tests__chan_own$EXE")
 [ "$(tail -1 <<<"$out")" = "chan_own done" ] || { echo "FAIL chan_own: $out"; exit 1; }
 
 echo "== susp closures + zero values =="
 # closures in susp fns keep their own defer mark + snapshot captures;
 # bare `let` zero-inits its slot on both emitters
-out=$("$OXL" run tests/susp_closure.oxl)
+out=$("$RB/tests__susp_closure$EXE")
 [ "$(tail -1 <<<"$out")" = "susp closure ok" ] || { echo "FAIL susp_closure: $out"; exit 1; }
-out=$("$OXL" run tests/closure_mcall.oxl)
+out=$("$RB/tests__closure_mcall$EXE")
 [ "$(tail -1 <<<"$out")" = "closure mcall ok" ] || { echo "FAIL closure_mcall: $out"; exit 1; }
-out=$("$OXL" run tests/closure_fnfield.oxl)
+out=$("$RB/tests__closure_fnfield$EXE")
 [ "$(tail -1 <<<"$out")" = "closure fnfield ok" ] || { echo "FAIL closure_fnfield: $out"; exit 1; }
-out=$("$OXL" run tests/closure_shadow.oxl)
+out=$("$RB/tests__closure_shadow$EXE")
 [ "$(tail -1 <<<"$out")" = "closure shadow ok" ] || { echo "FAIL closure_shadow: $out"; exit 1; }
-out=$("$OXL" run tests/zero_str.oxl)
+out=$("$RB/tests__zero_str$EXE")
 [ "$(tail -1 <<<"$out")" = "zero str ok" ] || { echo "FAIL zero_str: $out"; exit 1; }
-out=$("$OXL" run tests/js_ident.oxl)
+out=$("$RB/tests__js_ident$EXE")
 [ "$(tail -1 <<<"$out")" = "js ident ok" ] || { echo "FAIL js_ident: $out"; exit 1; }
-out=$("$OXL" run tests/susp_ownarg.oxl)
+out=$("$RB/tests__susp_ownarg$EXE")
 [ "$(tail -1 <<<"$out")" = "susp ownarg ok" ] || { echo "FAIL susp_ownarg: $out"; exit 1; }
 
 echo "== susp iface vtable (descriptor ABI) =="
@@ -3205,7 +3429,7 @@ echo "== susp iface vtable (descriptor ABI) =="
 # read through res_off, rewraps forward the inner pair's descriptor,
 # and susp reaches callers by declaration through the fixpoint
 for t in iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn; do
-    out=$("$OXL" run tests/$t.oxl)
+    out=$("$RB/tests__$t$EXE")
     [ "$(tail -1 <<<"$out")" = "${t//_/ } ok" ] || { echo "FAIL $t: $out"; exit 1; }
 done
 # `susp` on a non-method member is a parse error, not a silently
@@ -3239,7 +3463,7 @@ out=$("$OXL" run "$scratch/suspok.oxl")
 [ "$out" = "7" ] || { echo "FAIL susp-named method: $out"; exit 1; }
 
 echo "== g1 gui: mock backend + cancel gate =="
-out=$("$OXL" run tests/gui_mock.oxl)
+out=$("$RB/tests__gui_mock$EXE")
 [ "$(tail -1 <<<"$out")" = "done" ] || { echo "FAIL gui_mock: $out"; exit 1; }
 # cancellation: `scope { gui.run(...) }` + scancel while `pump` waits —
 # the watcher's defer fires `b.stop()`, `run` returns, the canceller's
@@ -3253,7 +3477,7 @@ out=$(with_timeout 30 "$scratch/gui_cancel$EXE") || rc=$?
     echo "FAIL gui_cancel: rc=$rc: $out"; exit 1; }
 # select-composability: `chan own gui.Event` must sit in one select next
 # to an app's own chan (spec G3 gate); both arms fire before gui.stop.
-out=$("$OXL" run tests/gui_select.oxl)
+out=$("$RB/tests__gui_select$EXE")
 grep -q "select ok" <<<"$out" && [ "$(tail -1 <<<"$out")" = "done" ] || {
     echo "FAIL gui_select: $out"; exit 1; }
 # stress: 200 rounds of add/remove row churn through the mock mailbox +
@@ -3339,9 +3563,9 @@ out=$(with_timeout 30 "$scratch/scope_exit$EXE") || rc=$?
 [ "$rc" -eq 0 ] && [ "$(tail -1 <<<"$out")" = "scope-exit ok" ] || { echo "FAIL scope_exit: rc=$rc: $out"; exit 1; }
 
 echo "== a3 buffered channels =="
-out=$("$OXL" run tests/chanbuf.oxl)
+out=$("$RB/tests__chanbuf$EXE")
 [ "$(tail -1 <<<"$out")" = "chanbuf done" ] || { echo "FAIL chanbuf: $out"; exit 1; }
-out=$("$OXL" run tests/chanbuf_close.oxl)
+out=$("$RB/tests__chanbuf_close$EXE")
 [ "$(tail -1 <<<"$out")" = "chanbuf close ok" ] || { echo "FAIL chanbuf_close: $out"; exit 1; }
 
 echo "== fmt check =="
@@ -3844,7 +4068,8 @@ if command -v node >/dev/null 2>&1; then
     # each file's last-line success marker is grepped — an err-path
     # regression that prints + exits 0 (gui_dom's `run err:` shape)
     # can't pass silently
-    for f in conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd match methods fnval d5_qual stdmods_test susp_closure closure_mcall closure_fnfield closure_shadow zero_str susp_ownarg iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn gui_mock gui_lifecycle gui_overflow gui_select gui_stress gui_cancel gui_dom gui_delay_stop js_ident; do
+    js_one() {
+        local f="$1" marker='' out
         case "$f" in
             conc_ping)      marker='bounces=' ;;
             conc_scale)     marker='done' ;;
@@ -3888,20 +4113,37 @@ if command -v node >/dev/null 2>&1; then
             iface_susp_ownarg)  marker='iface susp ownarg ok' ;;
             vtab_fn)            marker='vtab fn ok' ;;
         esac
-        out=$(with_timeout 60 "$SELFOXL" run --target js "tests/$f.oxl" 2>&1) || { echo "FAIL js lane $f: $out"; exit 1; }
-        grep -q "$marker" <<<"$out" || { echo "FAIL js lane $f marker '$marker': $out"; exit 1; }
+        [ -n "$marker" ] || { echo "FAIL js lane $f: no marker in the table"; return 1; }
+        out=$(with_timeout 60 "$SELFOXL" run --target js "tests/$f.oxl" 2>&1) || { echo "FAIL js lane $f: $out"; return 1; }
+        grep -q "$marker" <<<"$out" || { echo "FAIL js lane $f marker '$marker': $out"; return 1; }
+    }
+    for f in conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd match methods fnval d5_qual stdmods_test susp_closure closure_mcall closure_fnfield closure_shadow zero_str susp_ownarg iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn gui_mock gui_lifecycle gui_overflow gui_select gui_stress gui_cancel gui_dom gui_delay_stop js_ident; do
+        par "js-$f" js_one "$f"
     done
+    par_join "js lane" || exit 1
+    js_test() {
+        local f="$1" out
+        out=$(with_timeout 60 "$SELFOXL" test --target js "tests/$f.oxl" 2>&1) || { echo "FAIL js lane test $f: $out"; return 1; }
+        grep -q 'FAIL' <<<"$out" && { echo "FAIL js lane test $f: $out"; return 1; }
+        return 0
+    }
     for f in enc_test hash_test regexp_test float_test util_test stdlib_test collections_test enum_test defer_test os_test exec_test net_test flaglog_test extra_testutil term_signal_test; do
-        out=$(with_timeout 60 "$SELFOXL" test --target js "tests/$f.oxl" 2>&1) || { echo "FAIL js lane test $f: $out"; exit 1; }
-        grep -q 'FAIL' <<<"$out" && { echo "FAIL js lane test $f: $out"; exit 1; }
+        par "jst-$f" js_test "$f"
     done
-    for f in select_cancel cancel_join; do
-        "$SELFOXL" build --target js "tests/$f.oxl" -o "$scratch/$f.mjs" || { echo "FAIL js lane $f: emit"; exit 1; }
+    par_join "js lane test" || exit 1
+    js_trap() {
+        local f="$1" rc out
+        mkdir -p "$scratch/jstraps/$f"
+        "$SELFOXL" build --target js "tests/$f.oxl" -o "$scratch/jstraps/$f/$f.mjs" || { echo "FAIL js lane $f: emit"; return 1; }
         rc=0
-        out=$(with_timeout 30 node "$scratch/$f.mjs" 2>&1) || rc=$?
-        [ "$rc" -ne 0 ] || { echo "FAIL js lane $f: expected trap exit"; exit 1; }
-        grep -q 'escaped top scope' <<<"$out" || { echo "FAIL js lane $f: trap line: $out"; exit 1; }
+        out=$(with_timeout 30 node "$scratch/jstraps/$f/$f.mjs" 2>&1) || rc=$?
+        [ "$rc" -ne 0 ] || { echo "FAIL js lane $f: expected trap exit"; return 1; }
+        grep -q 'escaped top scope' <<<"$out" || { echo "FAIL js lane $f: trap line: $out"; return 1; }
+    }
+    for f in select_cancel cancel_join; do
+        par "jsx-$f" js_trap "$f"
     done
+    par_join "js lane traps" || exit 1
 else
     echo "  (skipped: node not installed)"
 fi
@@ -4415,6 +4657,28 @@ OXL_RELEASE_BASE="file://$iedir" sh scripts/install-editor.sh list "bad tag" 2>/
 [ "$rc" != 0 ] || { echo "FAIL ie-tag-validation"; exit 1; }
 echo "install-editor.sh ok"
 ;;
+esac
+
+echo "== net transport (s8) =="
+# UDP loopback echo + truncation/deadline coverage — ephemeral ports
+# (listen_udp 0) so nothing collides with the fixed-port sections.
+out=$(with_timeout 120 "$TB/tests__net_udp_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_udp_echo test_udp_connected test_udp_truncated test_udp_timeout test_udp_notconn test_udp_addrs; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-udp: $out"; exit 1; }
+done
+# AF_UNIX dial/listen/echo — skipped on the Git Bash leg: the native
+# binary would need ws2_32 AF_UNIX + a Win32-style path, which the MSYS
+# filesystem layer doesn't translate
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+        out=$(with_timeout 120 "$TB/tests__net_unix_test$EXE") || { printf '%s\n' "$out" >&2; exit 1; }
+        printf '%s\n' "$out" >&2
+        for t in test_unix_echo test_unix_rebind test_unix_refused; do
+            grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-unix: $out"; exit 1; }
+        done
+        ;;
 esac
 
 echo "== test driver mem (s12) =="

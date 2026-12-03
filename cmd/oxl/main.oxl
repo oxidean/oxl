@@ -98,7 +98,7 @@ fn flag_toks(a: str) -> int {
     if a == "--target" || a == "-o" || a == "--triple" || a == "--only-tests" {
         return 2
     }
-    if a == "--html" || a == "--emit-llvm" || a == "--emit-only" || strings.startswith(a, "--target=") || strings.startswith(a, "--triple=") || strings.startswith(a, "--only-tests=") {
+    if a == "--html" || a == "--emit-llvm" || a == "--emit-only" || a == "--test" || strings.startswith(a, "--target=") || strings.startswith(a, "--triple=") || strings.startswith(a, "--only-tests=") {
         return 1
     }
     return 0
@@ -600,6 +600,29 @@ fn is_macos() -> int {
     return 0
 }
 
+// the cc/clang optimization level: -O2 by default; OXL_CC_OPT
+// overrides it with a bare level ("0".."3", "s", "z", "g", "fast") or
+// a full -O flag spelling. The whitelist covers every single-token -O
+// spelling cc/clang accept — anything else warns and falls back
+// rather than passing an unintended -O-prefixed flag through.
+// Test and debug builds rarely need the emitted C optimized —
+// skipping most of cc's -O2 runtime is the cheap half of a fast
+// `oxl test`/`oxl run`.
+fn cc_opt_flag() -> str {
+    o := os.getenv("OXL_CC_OPT")
+    if len(o) == 0 {
+        return "-O2"
+    }
+    if o == "-O" || o == "-O0" || o == "-O1" || o == "-O2" || o == "-O3" || o == "-Os" || o == "-Oz" || o == "-Og" || o == "-Ofast" {
+        return o
+    }
+    if o == "0" || o == "1" || o == "2" || o == "3" || o == "s" || o == "z" || o == "g" || o == "fast" {
+        return "-O" + o
+    }
+    eprintln("warning: unknown OXL_CC_OPT `" + o + "` — using -O2")
+    return "-O2"
+}
+
 // stage the emitted C as `dir/name` beside the rt.h/rt.c it compiles
 // against — emit_and_cc's staging half, shared by `test --emit-only`
 // so a staged dir is a self-contained cc leg input
@@ -668,7 +691,7 @@ fn emit_and_cc(csrc: str, out: str, entry: str) -> int {
         i = i + 1
     }
     args := mkslice(str, 0)
-    args = push(args, "-O2")
+    args = push(args, cc_opt_flag())
     if rt_is_windows() == 0 {
         args = push(args, "-pthread")
     }
@@ -1045,7 +1068,7 @@ fn emit_and_llvm(llsrc: str, out: str, entry: str) -> int {
         pos = e + 1
     }
     args := mkslice(str, 0)
-    args = push(args, "-O2")
+    args = push(args, cc_opt_flag())
     // the triple-neutral .ll (no `target triple` line — the contract)
     // trips clang's -Woverride-module on every compile; the override
     // IS the design (clang supplies the triple), so hush it
@@ -1314,8 +1337,13 @@ fn cmd_build() {
         exit(2)
     }
     src := one_pkg("build", pa)
+    // --test emits the test-harness main (codegen's testm emit — the
+    // same shape `oxl test` runs) instead of the program main, so a
+    // suite can prebuild a test binary once and exec it under varying
+    // env/argv instead of paying a driver compile per invocation.
+    testm := has_flag("--test")
     if target_is_js() == 1 {
-        res := compile(src)
+        res := compile_mode(src, testm)
         if res.ok == 0 {
             exit(1)
         }
@@ -1325,7 +1353,7 @@ fn cmd_build() {
         return
     }
     out := exe_out_name(out_arg())
-    res := compile(src)
+    res := compile_mode(src, testm)
     if res.ok == 0 {
         exit(1)
     }
@@ -1667,7 +1695,7 @@ fn cmd_list() {
 
 fn main() {
     if argc() < 2 {
-        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
+        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
         exit(2)
     }
     c := argv(1)
@@ -1699,6 +1727,12 @@ fn main() {
         // the driver removes right after — a silent no-op is worse
         // than a flag error
         eprintln("--emit-llvm only applies to `build`")
+        exit(2)
+    }
+    // --test is meaningful on build (prebuilt test binary) and a no-op
+    // on test (already the mode); anywhere else it's dead vocabulary
+    if has_flag("--test") == 1 && c != "build" && c != "test" {
+        eprintln("--test only applies to `build` and `test`")
         exit(2)
     }
     // --only-tests/--emit-only are test-command vocabulary — a flag

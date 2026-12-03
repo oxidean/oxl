@@ -81,7 +81,7 @@ fn test_grpc_goaway_maps_unprocessed_stream_unavailable() {
     testing.expect(http2.write_frame(writer, http2.FrameHeader{length: 8, kind: 7, flags: 0, stream_id: 0}, goaway) == nil, "queue GOAWAY")
     [conn, ce] = http2.new_conn(buf.asreadwriter())
     testing.expect(ce == nil, "initialize GOAWAY connection")
-    call := new(grpc.Call{conn: conn, stream_id: 1, tx_bytes: 0, rx: mkslice(byte, 0), response_headers: mkslice(grpc.Metadata, 0), response_trailers: mkslice(grpc.Metadata, 0), response_metadata_bytes: 0, response_metadata_fields: 0, status: grpc.Status{code: grpc.STATUS_UNKNOWN, raw_code: grpc.STATUS_UNKNOWN, message: ""}, got_status: false, finished: false, cancelled: false, send_closed: false, slot_owned: false, got_content_type: false})
+    call := new(grpc.Call{conn: conn, stream_id: 1, rx: mkslice(byte, 0), response_headers: mkslice(grpc.Metadata, 0), response_trailers: mkslice(grpc.Metadata, 0), response_metadata_bytes: 0, response_metadata_fields: 0, status: grpc.Status{code: grpc.STATUS_UNKNOWN, raw_code: grpc.STATUS_UNKNOWN, message: ""}, got_status: false, finished: false, cancelled: false, send_closed: false, slot_owned: false, got_content_type: false})
     e := call.read_until_event()
     testing.expect(e != nil && call.status.code == grpc.STATUS_UNAVAILABLE && call.finished, "GOAWAY excluding stream maps to UNAVAILABLE")
 }
@@ -106,9 +106,32 @@ fn test_grpc_send_respects_peer_window_and_maps_deadlines() {
     headers = push(headers, http2.Header{name: ":authority", value: "localhost:50051"})
     [stream, oe] = conn.open_stream(headers, false)
     testing.expect(oe == nil, "open zero-window RPC stream")
-    call := new(grpc.Call{conn: conn, stream_id: stream, tx_bytes: 0, rx: mkslice(byte, 0), response_headers: mkslice(grpc.Metadata, 0), response_trailers: mkslice(grpc.Metadata, 0), response_metadata_bytes: 0, response_metadata_fields: 0, status: grpc.Status{code: grpc.STATUS_UNKNOWN, raw_code: grpc.STATUS_UNKNOWN, message: ""}, got_status: false, finished: false, cancelled: false, send_closed: false, slot_owned: false, got_content_type: false})
-    e := call.send_message("x" as []byte)
-    testing.expect(e != nil && call.tx_bytes == 0, "reject request before partial write under zero peer window")
+    call := new(grpc.Call{conn: conn, stream_id: stream, rx: mkslice(byte, 0), response_headers: mkslice(grpc.Metadata, 0), response_trailers: mkslice(grpc.Metadata, 0), response_metadata_bytes: 0, response_metadata_fields: 0, status: grpc.Status{code: grpc.STATUS_UNKNOWN, raw_code: grpc.STATUS_UNKNOWN, message: ""}, got_status: false, finished: false, cancelled: false, send_closed: false, slot_owned: false, got_content_type: false})
+    // pump traffic (WINDOW_UPDATEs, the cancel RST) legitimately
+    // appends to the shared buffer — assert the request payload
+    // itself never reached the wire instead of a byte-count delta
+    marker := "zxqpr0b3-no-partial-write" as []byte
+    before_send := len(buf.buf)
+    e := call.send_message(marker)
+    leaked := 0
+    i := before_send
+    match_ := 0
+    j := 0
+    for i + len(marker) <= len(buf.buf) {
+        match_ = 1
+        j = 0
+        for j < len(marker) {
+            if buf.buf[i + j] != marker[j] {
+                match_ = 0
+            }
+            j = j + 1
+        }
+        if match_ == 1 {
+            leaked = 1
+        }
+        i = i + 1
+    }
+    testing.expect(e != nil && leaked == 0, "reject request before partial write under zero peer window")
     cause := errors.new("write deadline exceeded")
     se := call.fail_send("send message", cause)
     testing.expect(se != nil && call.finished && call.status.code == grpc.STATUS_DEADLINE_EXCEEDED, "map send deadline to DEADLINE_EXCEEDED and finish call")

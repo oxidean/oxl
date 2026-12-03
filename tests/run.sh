@@ -4417,6 +4417,28 @@ echo "install-editor.sh ok"
 ;;
 esac
 
+echo "== net transport (s8) =="
+# UDP loopback echo + truncation/deadline coverage — ephemeral ports
+# (listen_udp 0) so nothing collides with the fixed-port sections.
+out=$(with_timeout 120 "$OXL" test tests/net_udp_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_udp_echo test_udp_connected test_udp_truncated test_udp_timeout test_udp_notconn test_udp_addrs; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-udp: $out"; exit 1; }
+done
+# AF_UNIX dial/listen/echo — skipped on the Git Bash leg: the native
+# binary would need ws2_32 AF_UNIX + a Win32-style path, which the MSYS
+# filesystem layer doesn't translate
+case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) ;;
+    *)
+        out=$(with_timeout 120 "$OXL" test tests/net_unix_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+        printf '%s\n' "$out" >&2
+        for t in test_unix_echo test_unix_rebind test_unix_refused; do
+            grep -q "$t ... ok" <<<"$out" || { echo "FAIL net-unix: $out"; exit 1; }
+        done
+        ;;
+esac
+
 echo "== test driver mem (s12) =="
 # #232 — `oxl test` over N package dirs ran each package's
 # check+emit+cc+exec cycle inside the driver's root scope, so every

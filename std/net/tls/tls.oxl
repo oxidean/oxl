@@ -109,6 +109,12 @@ struct Config {
     // (no chain) means "no client certificate". TLS 1.3 only: the
     // 1.2 fallback ignores it and answers CertificateRequest with an
     // empty certificate_list as before.
+    quic_tp: []byte, // encoded quic_transport_parameters (ext 0x0039)
+    // — QUIC consumers only. Non-empty emits the extension in
+    // ClientHello and requires its echo in EncryptedExtensions; the
+    // byte-stream handshake driver (driver.oxl) is what consumes it.
+    // The TCP transport never sets it, so a peer sending 0x0039 over
+    // records still trips "unoffered extension".
 }
 
 // Protocol versions accepted in Config.min_ver/max_ver — the
@@ -142,7 +148,7 @@ interface Verifier { check(leaf: x509.Cert, untrusted: []x509.Cert) -> err }
 /// default_cfg is the sane starting point — roots lazy-loads the
 /// system store at handshake time; server_name/verify/alpn empty.
 fn default_cfg() -> Config {
-    return Config{server_name: "", roots: x509.Roots{cas: nil}, alpn: nil, verify: nil, min_ver: 0, max_ver: 0, client_cert: ClientCert{chain: nil, key: x509.zkey()}}
+    return Config{server_name: "", roots: x509.Roots{cas: nil}, alpn: nil, verify: nil, min_ver: 0, max_ver: 0, client_cert: ClientCert{chain: nil, key: x509.zkey()}, quic_tp: nil}
 }
 
 // ---- session state ------------------------------------------------------
@@ -208,6 +214,23 @@ struct Session {
     hs_tmo: int, // handshake-flight budget (from dial/client)
     capin: []byte, // test hook: raw inbound wire bytes
     capout: []byte, // test hook: raw outbound wire bytes
+    // ---- transport-driver seam (driver.oxl) ------------------------------
+    // drv == 0 is the classic TCP record transport; drv == 1 is the
+    // byte-stream handshake driver: hs_next pulls framed messages out
+    // of per-level reassembly buffers fed over d_in, and rec_write
+    // emits level-tagged flight bytes + secret/alert events on d_out
+    // instead of framing records. QUIC (RFC 9001) is the consumer —
+    // it carries the bytes in CRYPTO frames and owns packet
+    // protection, so no record-layer type crosses the seam.
+    drv: int,
+    d_in: chan own DChunk, // inbound CRYPTO chunks (level-tagged)
+    d_out: chan own DEvent, // outbound events (flights/secrets/alerts/done)
+    dbufs: [][]byte, // per-level inbound reassembly windows
+    wlev: int, // current outbound encryption level (EL_*)
+    rlev: int, // current inbound encryption level
+    dalert: int, // last locally-raised alert description (-1 = none)
+    peer_tp: []byte, // peer's quic_transport_parameters (EE ext 0x0039)
+    devq: []DEvent, // pending driver events (demit stash; dflush drains)
 }
 
 // Conn is a TLS client connection — io.Reader/Writer/Closer. Copies
@@ -357,13 +380,20 @@ fn client_tmo(c: net.Conn, cfg: Config, tmo_ms: int) -> [Conn, err] {
     if minv > maxv || minv < V12 || maxv > V13 {
         return badconn(), errors.wrap("tls: bad min_ver/max_ver", err_proto())
     }
-    tc := mkconn(c, new(Session{suite: 0, ver: 0, aead: 0, hlen: 0, hf: sha256.new, th: nil, ch1: nil, rkey: nil, riv: nil, rseq: 0, ren: 0, wkey: nil, wiv: nil, wseq: 0, wen: 0, rsecret: nil, wsecret: nil, c_hs: nil, ks: KeySched{hf: sha256.new, hlen: 0, early: nil, hs: nil, master: nil, c_hs: nil, s_hs: nil, c_ap: nil, s_ap: nil}, hsbuf: mkslice(byte, 0), appbuf: mkslice(byte, 0), ccs: 0, notify: 0, wclosed: 0, random: nil, srandom: nil, ems: 0, r12pend: 0, session_id: nil, xsk: nil, xpk: nil, psk2: nil, ppk: nil, group: 0, gsk: nil, gsk_pub: nil, hrr: 0, cookie: nil, hver: 0, cr_seen: 0, cr_ctx: nil, cr_sa_seen: 0, cr_sigalgs: nil, cr_cas: nil, alpn: "", leaf: x509.Cert{raw: nil, version: 0, serial: nil, issuer: "", subject: "", issuer_der: nil, subject_der: nil, not_before: 0, not_after: 0, dns_names: nil, ip_addrs: nil, is_ca: 0, max_path: -1, ku: -1, eku: nil, sig_alg: 0, spki_alg: 0, spki: nil, skid: nil, akid: nil, sig: nil, tbs: nil}, has_leaf: 0, deadline: 0, hs_tmo: tmo_ms, capin: nil, capout: nil}))
+    tc := mkconn(c, mksession(tmo_ms))
     e := hs_client(tc, cfg)
     if e != nil {
         tc.close()
         return badconn(), e
     }
     return Conn{inner: tc.inner, st: tc.st, g: tc.g, s: tc.s}, nil
+}
+
+// mksession allocates a zeroed Session box — shared by the TCP
+// entry points (client_tmo) and the byte-stream driver (hs13_task)
+// so both transports start from identical state.
+fn mksession(hs_tmo: int) -> own Session {
+    return new(Session{suite: 0, ver: 0, aead: 0, hlen: 0, hf: sha256.new, th: nil, ch1: nil, rkey: nil, riv: nil, rseq: 0, ren: 0, wkey: nil, wiv: nil, wseq: 0, wen: 0, rsecret: nil, wsecret: nil, c_hs: nil, ks: KeySched{hf: sha256.new, hlen: 0, early: nil, hs: nil, master: nil, c_hs: nil, s_hs: nil, c_ap: nil, s_ap: nil}, hsbuf: mkslice(byte, 0), appbuf: mkslice(byte, 0), ccs: 0, notify: 0, wclosed: 0, random: nil, srandom: nil, ems: 0, r12pend: 0, session_id: nil, xsk: nil, xpk: nil, psk2: nil, ppk: nil, group: 0, gsk: nil, gsk_pub: nil, hrr: 0, cookie: nil, hver: 0, cr_seen: 0, cr_ctx: nil, cr_sa_seen: 0, cr_sigalgs: nil, cr_cas: nil, alpn: "", leaf: x509.Cert{raw: nil, version: 0, serial: nil, issuer: "", subject: "", issuer_der: nil, subject_der: nil, not_before: 0, not_after: 0, dns_names: nil, ip_addrs: nil, is_ca: 0, max_path: -1, ku: -1, eku: nil, sig_alg: 0, spki_alg: 0, spki: nil, skid: nil, akid: nil, sig: nil, tbs: nil}, has_leaf: 0, deadline: 0, hs_tmo: hs_tmo, capin: nil, capout: nil, drv: 0, d_in: nil, d_out: nil, dbufs: nil, wlev: 0, rlev: 0, dalert: -1, peer_tp: nil, devq: mkslice(DEvent, 0)})
 }
 
 // ---- io plumbing ----------------------------------------------------------

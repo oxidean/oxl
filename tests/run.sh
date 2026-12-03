@@ -759,6 +759,11 @@ printf '%s\n' "$out" >&2
 for t in test_privkey_pem_parse test_privkey_rejects test_key_cert_match test_sign_roundtrip test_cv_alg_pick test_no_cert_default; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL mtls: $out"; exit 1; }
 done
+out=$("$OXL" test tests/tls_driver_test.oxl) || { printf '%s\n' "$out" >&2; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_driver_replay test_driver_alert test_driver_quic_tp test_qtp_codec test_quic_initial_secrets; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL tls_driver: $out"; exit 1; }
+done
 
 echo "== adversarial TLS 1.2 negotiation probes =="
 tls_probe_base="${TLS_INTEROP_PORT:-24443}"

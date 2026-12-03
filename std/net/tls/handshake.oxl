@@ -72,6 +72,8 @@ let X_CERT_AUTHS = 47 // certificate_authorities — CertificateRequest
 
 let X_KEY_SHARE = 51
 
+let X_QUIC_TP = 57 // quic_transport_parameters, RFC 9001 §8.2
+
 // extension types that matter only to the 1.2 fallback path
 let X_EC_FORMATS = 11
 
@@ -313,6 +315,13 @@ fn ch_exts(c: mut Conn, cfg: Config, share_groups: []int, w: mut wr) -> err {
         }
         w.lenpatch(al_off + 2, 2)
         w.lenpatch(al_off, 2)
+    }
+    // quic_transport_parameters (RFC 9001 §8.2) — the payload is
+    // caller-encoded; TLS's duty is carriage and the echo check
+    if len(cfg.quic_tp) > 0 {
+        w.u16(X_QUIC_TP)
+        w.u16(len(cfg.quic_tp))
+        w.put(cfg.quic_tp)
     }
     // cookie — CH2 only: echo the HRR cookie verbatim (§4.2.2)
     if len(s.cookie) > 0 {
@@ -596,6 +605,18 @@ fn ee_parse(c: mut Conn, body: []byte, cfg: Config) -> err {
                 return fail(c, AL_ILLEGAL_PARAM, "alpn echo not offered")
             }
             s.alpn = proto
+        } else if ty == X_QUIC_TP {
+            // payload stays opaque — the QUIC consumer decodes it;
+            // TLS's duty is presence (checked below) + capture. It is
+            // only an offered extension when we asked for it — over
+            // the record transport it is unoffered like any other.
+            if len(cfg.quic_tp) == 0 {
+                return fail(c, AL_ILLEGAL_PARAM, "unoffered extension " + itoa(ty))
+            }
+            if len(d) == 0 {
+                return fail(c, AL_DECODE_ERR, "empty quic transport parameters")
+            }
+            s.peer_tp = dup(d)
         } else if ty == X_SERVER_NAME {
             // empty SNI ack — must carry no data
             if len(d) != 0 {
@@ -609,6 +630,10 @@ fn ee_parse(c: mut Conn, body: []byte, cfg: Config) -> err {
     }
     if r.ok == 0 || r.p != end {
         return fail(c, AL_DECODE_ERR, "bad encrypted_extensions")
+    }
+    if len(cfg.quic_tp) > 0 && len(s.peer_tp) == 0 {
+        // we offered — the echo is mandatory (RFC 9001 §8.2)
+        return fail(c, AL_MISSING_EXT, "quic transport parameters not echoed")
     }
     return nil
 }
@@ -1103,6 +1128,15 @@ fn arm_read(c: mut Conn, secret: []byte) -> err {
     s.rseq = 0
     s.ren = 1
     s.rsecret = secret
+    if s.drv != 0 {
+        // byte-stream transport: the epoch step is a level bump —
+        // Initial→Handshake→Application — and the consumer's packet
+        // protection keys derive from the announced secret
+        if s.rlev < EL_APP {
+            s.rlev = s.rlev + 1
+        }
+        return demit_keyset(s, s.rlev, DIR_READ, s.rsecret)
+    }
     return nil
 }
 
@@ -1117,6 +1151,12 @@ fn arm_write(c: mut Conn, secret: []byte) -> err {
     s.wseq = 0
     s.wen = 1
     s.wsecret = secret
+    if s.drv != 0 {
+        if s.wlev < EL_APP {
+            s.wlev = s.wlev + 1
+        }
+        return demit_keyset(s, s.wlev, DIR_WRITE, s.wsecret)
+    }
     return nil
 }
 
@@ -1181,7 +1221,11 @@ fn hs_client(c: mut Conn, cfg: Config) -> err {
     }
     if sh.vers_ok <= 0 && !is_hrr {
         // a 0x0303-only ServerHello is a TLS 1.2 answer — the
-        // fallback driver validates suite + config policy itself
+        // fallback driver validates suite + config policy itself;
+        // on the QUIC transport a ≤1.2 answer is simply fatal
+        if s.drv != 0 {
+            return fail(c, AL_PROTOCOL_VER, "server_hello without tls 1.3")
+        }
         return hs12_drive(c, cfg, raw, sh)
     }
     if sh.vers_ok <= 0 {
@@ -1465,7 +1509,9 @@ fn hs_client(c: mut Conn, cfg: Config) -> err {
     // handshake budget disarms — the caller's own set_*timo applies
     // from here on
     s.deadline = 0
-    set_rcvtimo_ms(c.inner.fd, 0)
+    if s.drv == 0 {
+        set_rcvtimo_ms(c.inner.fd, 0)
+    }
     return nil
 }
 

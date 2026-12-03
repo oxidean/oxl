@@ -1432,6 +1432,13 @@ fn cmd_test() {
         eprintln("--emit-only -o takes a single package")
         exit(2)
     }
+    // the staged dir also gets rt.h/rt.c (or the rt-*.mjs pair on the js
+    // lane) — a -o basename colliding with one would silently clobber
+    onm := check.base_name(flag_value("-o"))
+    if emit_only == 1 && (onm == "rt.h" || onm == "rt.c" || onm == "rt-node.mjs" || onm == "rt-browser.mjs") {
+        eprintln("--emit-only -o basename collides with a staged runtime file: " + onm)
+        exit(2)
+    }
     // every dir arg is its own package — `oxl test ./a ./b` runs both
     // (#131); a failure in one doesn't hide the rest. The llvm lane's
     // toolchain cache (llvm_cc/llvm_trip) is process-global — resolve

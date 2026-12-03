@@ -4629,5 +4629,12 @@ rm -rf "$(dirname "$staged")"
 rc=0
 "$OXL" test "$tfws/ta" "$tfws/tb" --emit-only -o "$scratch/x.c" >"$scratch/s13-multi.out" 2>&1 || rc=$?
 [ "$rc" != 0 ] || { echo "FAIL s13 emit-only: multi-package -o passed"; exit 1; }
+# -o basename colliding with a staged runtime file is a usage error —
+# the artifact would silently overwrite or be overwritten by rt.h/rt.c
+rc=0
+"$OXL" test "$tfws/ta" --emit-only -o "$scratch/rt.c" >"$scratch/s13-rtcol.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 emit-only: -o rt.c passed"; exit 1; }
+grep -q "collides with a staged runtime file" "$scratch/s13-rtcol.out" \
+    || { echo "FAIL s13 emit-only: rt.c diag: $(cat "$scratch/s13-rtcol.out")"; exit 1; }
 
 echo "ALL TESTS PASSED"

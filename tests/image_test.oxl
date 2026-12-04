@@ -944,6 +944,18 @@ fn test_webp() {
     expect_px_near(m2, 0, 15, 0, 1, 255, 255, 12, "webply 0 15")
     expect_px_near(m2, 15, 15, 255, 255, 255, 255, 12, "webply 15 15")
     expect_px_near(m2, 12, 12, 255, 255, 255, 255, 12, "webply 12 12")
+    // webp_lossy_nonsq.webp: 24x16 through VP8 — non-square dims keep
+    // the keyframe width/height byte offsets honest (a square fixture
+    // can't distinguish b[6] from b[8])
+    [m2b, e2b] = webp.decodebytes(fixture("webp_lossy_nonsq.webp"))
+    ck(e2b, "webp lossy nonsq")
+    rb := m2b.bounds()
+    testing.expect_eq(rb.dx(), 24, "webplynsq w")
+    testing.expect_eq(rb.dy(), 16, "webplynsq h")
+    expect_px_near(m2b, 0, 0, 255, 2, 1, 255, 12, "webplynsq tl")
+    expect_px_near(m2b, 23, 0, 149, 151, 152, 255, 12, "webplynsq tr")
+    expect_px_near(m2b, 0, 15, 0, 1, 255, 255, 12, "webplynsq bl")
+    expect_px_near(m2b, 23, 15, 221, 228, 228, 255, 12, "webplynsq br")
     // webp_alpha.webp: VP8X + ALPH + lossy VP8 — rgb within
     // tolerance, alpha channel exact (lossless alpha coding)
     [m3, e3] = webp.decodebytes(fixture("webp_alpha.webp"))

@@ -2621,7 +2621,7 @@ if command -v clang >/dev/null 2>&1; then
         grep -q ' \.\.\. ok' "$lf" || { echo "FAIL llvm l3 test $f:"; cat "$lf"; return 1; }
         echo "  llvm l3 test: $f ok"
     }
-    for f in stdlib_test float_test regexp_test util_test enc_test; do
+    for f in stdlib_test float_test regexp_test util_test enc_test image_test; do
         par "l3t-$f" l3_test "$f"
     done
     par_join "llvm l3 test" || exit 1

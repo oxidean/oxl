@@ -1,0 +1,148 @@
+package qpack
+
+import "std/errors"
+
+// The QPACK static table (RFC 9204 Appendix A): 99 entries indexed
+// 0-98. static_entry resolves a wire index; static_name_index /
+// static_exact_index are the encoder-side lookups.
+let STATIC_TABLE_SIZE = 99
+
+fn build_static_table() -> []Header {
+    t := mkslice(Header, 0)
+    t = push(t, Header{name: ":authority", value: ""})
+    t = push(t, Header{name: ":path", value: "/"})
+    t = push(t, Header{name: "age", value: "0"})
+    t = push(t, Header{name: "content-disposition", value: ""})
+    t = push(t, Header{name: "content-length", value: "0"})
+    t = push(t, Header{name: "cookie", value: ""})
+    t = push(t, Header{name: "date", value: ""})
+    t = push(t, Header{name: "etag", value: ""})
+    t = push(t, Header{name: "if-modified-since", value: ""})
+    t = push(t, Header{name: "if-none-match", value: ""})
+    t = push(t, Header{name: "last-modified", value: ""})
+    t = push(t, Header{name: "link", value: ""})
+    t = push(t, Header{name: "location", value: ""})
+    t = push(t, Header{name: "referer", value: ""})
+    t = push(t, Header{name: "set-cookie", value: ""})
+    t = push(t, Header{name: ":method", value: "CONNECT"})
+    t = push(t, Header{name: ":method", value: "DELETE"})
+    t = push(t, Header{name: ":method", value: "GET"})
+    t = push(t, Header{name: ":method", value: "HEAD"})
+    t = push(t, Header{name: ":method", value: "OPTIONS"})
+    t = push(t, Header{name: ":method", value: "POST"})
+    t = push(t, Header{name: ":method", value: "PUT"})
+    t = push(t, Header{name: ":scheme", value: "http"})
+    t = push(t, Header{name: ":scheme", value: "https"})
+    t = push(t, Header{name: ":status", value: "103"})
+    t = push(t, Header{name: ":status", value: "200"})
+    t = push(t, Header{name: ":status", value: "304"})
+    t = push(t, Header{name: ":status", value: "404"})
+    t = push(t, Header{name: ":status", value: "503"})
+    t = push(t, Header{name: "accept", value: "*/*"})
+    t = push(t, Header{name: "accept", value: "application/dns-message"})
+    t = push(t, Header{name: "accept-encoding", value: "gzip, deflate, br"})
+    t = push(t, Header{name: "accept-ranges", value: "bytes"})
+    t = push(t, Header{name: "access-control-allow-headers", value: "cache-control"})
+    t = push(t, Header{name: "access-control-allow-headers", value: "content-type"})
+    t = push(t, Header{name: "access-control-allow-origin", value: "*"})
+    t = push(t, Header{name: "cache-control", value: "max-age=0"})
+    t = push(t, Header{name: "cache-control", value: "max-age=2592000"})
+    t = push(t, Header{name: "cache-control", value: "max-age=604800"})
+    t = push(t, Header{name: "cache-control", value: "no-cache"})
+    t = push(t, Header{name: "cache-control", value: "no-store"})
+    t = push(t, Header{name: "cache-control", value: "public, max-age=31536000"})
+    t = push(t, Header{name: "content-encoding", value: "br"})
+    t = push(t, Header{name: "content-encoding", value: "gzip"})
+    t = push(t, Header{name: "content-type", value: "application/dns-message"})
+    t = push(t, Header{name: "content-type", value: "application/javascript"})
+    t = push(t, Header{name: "content-type", value: "application/json"})
+    t = push(t, Header{name: "content-type", value: "application/x-www-form-urlencoded"})
+    t = push(t, Header{name: "content-type", value: "image/gif"})
+    t = push(t, Header{name: "content-type", value: "image/jpeg"})
+    t = push(t, Header{name: "content-type", value: "image/png"})
+    t = push(t, Header{name: "content-type", value: "text/css"})
+    t = push(t, Header{name: "content-type", value: "text/html; charset=utf-8"})
+    t = push(t, Header{name: "content-type", value: "text/plain"})
+    t = push(t, Header{name: "content-type", value: "text/plain;charset=utf-8"})
+    t = push(t, Header{name: "range", value: "bytes=0-"})
+    t = push(t, Header{name: "strict-transport-security", value: "max-age=31536000"})
+    t = push(t, Header{name: "strict-transport-security", value: "max-age=31536000; includesubdomains"})
+    t = push(t, Header{name: "strict-transport-security", value: "max-age=31536000; includesubdomains; preload"})
+    t = push(t, Header{name: "vary", value: "accept-encoding"})
+    t = push(t, Header{name: "vary", value: "origin"})
+    t = push(t, Header{name: "x-content-type-options", value: "nosniff"})
+    t = push(t, Header{name: "x-xss-protection", value: "1; mode=block"})
+    t = push(t, Header{name: ":status", value: "100"})
+    t = push(t, Header{name: ":status", value: "204"})
+    t = push(t, Header{name: ":status", value: "206"})
+    t = push(t, Header{name: ":status", value: "302"})
+    t = push(t, Header{name: ":status", value: "400"})
+    t = push(t, Header{name: ":status", value: "403"})
+    t = push(t, Header{name: ":status", value: "421"})
+    t = push(t, Header{name: ":status", value: "425"})
+    t = push(t, Header{name: ":status", value: "500"})
+    t = push(t, Header{name: "accept-language", value: ""})
+    t = push(t, Header{name: "access-control-allow-credentials", value: "FALSE"})
+    t = push(t, Header{name: "access-control-allow-credentials", value: "TRUE"})
+    t = push(t, Header{name: "access-control-allow-headers", value: "*"})
+    t = push(t, Header{name: "access-control-allow-methods", value: "get"})
+    t = push(t, Header{name: "access-control-allow-methods", value: "get, post, options"})
+    t = push(t, Header{name: "access-control-allow-methods", value: "options"})
+    t = push(t, Header{name: "access-control-expose-headers", value: "content-length"})
+    t = push(t, Header{name: "access-control-request-headers", value: "content-type"})
+    t = push(t, Header{name: "access-control-request-method", value: "get"})
+    t = push(t, Header{name: "access-control-request-method", value: "post"})
+    t = push(t, Header{name: "alt-svc", value: "clear"})
+    t = push(t, Header{name: "authorization", value: ""})
+    t = push(t, Header{name: "content-security-policy", value: "script-src 'none'; object-src 'none'; base-uri 'none'"})
+    t = push(t, Header{name: "early-data", value: "1"})
+    t = push(t, Header{name: "expect-ct", value: ""})
+    t = push(t, Header{name: "forwarded", value: ""})
+    t = push(t, Header{name: "if-range", value: ""})
+    t = push(t, Header{name: "origin", value: ""})
+    t = push(t, Header{name: "purpose", value: "prefetch"})
+    t = push(t, Header{name: "server", value: ""})
+    t = push(t, Header{name: "timing-allow-origin", value: "*"})
+    t = push(t, Header{name: "upgrade-insecure-requests", value: "1"})
+    t = push(t, Header{name: "user-agent", value: ""})
+    t = push(t, Header{name: "x-forwarded-for", value: ""})
+    t = push(t, Header{name: "x-frame-options", value: "deny"})
+    t = push(t, Header{name: "x-frame-options", value: "sameorigin"})
+    return t
+}
+
+let STATIC_TABLE = build_static_table()
+
+/// static_entry returns the name+value stored at a static table index.
+fn static_entry(index: int) -> [Header, err] {
+    if index < 0 || index >= STATIC_TABLE_SIZE {
+        return Header{name: "", value: ""}, errors.new("qpack: static table index out of range")
+    }
+    return STATIC_TABLE[index], nil
+}
+
+/// static_name_index returns the first static index with this name,
+/// or -1 when the name is not present.
+fn static_name_index(name: str) -> int {
+    i := 0
+    for i < STATIC_TABLE_SIZE {
+        if STATIC_TABLE[i].name == name {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+/// static_exact_index returns the static index holding this exact
+/// name+value pair, or -1 when absent.
+fn static_exact_index(name: str, value: str) -> int {
+    i := 0
+    for i < STATIC_TABLE_SIZE {
+        if STATIC_TABLE[i].name == name && STATIC_TABLE[i].value == value {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}

@@ -1,0 +1,507 @@
+package qpack
+
+import "std/errors"
+
+// std/net/qpack — QPACK field compression for HTTP/3 (RFC 9204).
+//
+// This package implements the static-table/literal profile: the
+// dynamic table capacity is fixed at 0, so
+//   * the encoder never inserts into the dynamic table and emits only
+//     indexed-static and literal field lines, always with a zero
+//     Required Insert Count and Base, and
+//   * the decoder advertises SETTINGS_QPACK_MAX_TABLE_CAPACITY = 0 and
+//     SETTINGS_QPACK_BLOCKED_STREAMS = 0, and rejects Set Dynamic Table
+//     Capacity > 0, every dynamic-table encoder instruction, every
+//     dynamic-table field-line reference, and any encoded field section
+//     whose Required Insert Count is non-zero (it can never be
+//     satisfied, so rejecting is the bounded form of blocked-stream
+//     handling).
+//
+// Bounds (fixed conservative caps, each with a distinct error — no
+// unbounded peer-driven allocation, no panics):
+//   * encoded field section: Decoder.max_field_section bytes
+//   * decoded field list: Decoder.max_field_list, accounted as
+//     len(name)+len(value)+32 per field line
+//   * Huffman-coded strings: input/output <= MAX_STRING bytes
+//   * prefixed integers: at most 62 bits (RFC 9204 §4.1.1), longer
+//     encodings are rejected as overflow
+//   * encoder-stream backlog: MAX_PENDING_INSTRUCTIONS bytes — with
+//     capacity 0 the only instruction ever retained is a truncated Set
+//     Dynamic Table Capacity prefix, so this stays tiny
+
+/// SETTINGS_QPACK_MAX_TABLE_CAPACITY value this decoder advertises
+/// (RFC 9204 §5): the dynamic table is never used.
+let SETTING_MAX_TABLE_CAPACITY = 0
+
+/// SETTINGS_QPACK_BLOCKED_STREAMS value this decoder advertises: no
+/// field section is ever left blocked because none can reference the
+/// dynamic table.
+let SETTING_BLOCKED_STREAMS = 0
+
+// hard ceilings for caller-chosen limits — a limit above these is a
+// caller bug, rejected by new_decoder
+let MAX_FIELD_SECTION = 1048576
+
+let MAX_FIELD_LIST = 1048576
+
+// per-string decode cap; Huffman output is bounded by this too
+let MAX_STRING = 1048576
+
+// encoder-stream bytes retained while an instruction is incomplete
+let MAX_PENDING_INSTRUCTIONS = 4096
+
+// RFC 9204 §4.1.1: prefixed integers are at most 62 bits long
+let MAX_PREFIXED_INT = 4611686018427387903
+
+/// Header is one HTTP field line — the shared shape for decoded
+/// output and encoder input (same convention as std/net/http2).
+struct Header { name: str, value: str }
+
+/// Decoder carries the fixed limits and the encoder-stream backlog.
+/// There is no dynamic table state to keep — capacity is always 0.
+struct Decoder { max_field_section: int, max_field_list: int, pending: []byte }
+
+/// new_decoder returns a decoder with explicit conservative caps.
+/// max_field_section bounds the encoded byte count of one field
+/// section; max_field_list bounds the decoded list, accounted as
+/// len(name)+len(value)+32 per field line.
+fn new_decoder(max_field_section: int, max_field_list: int) -> [own Decoder, err] {
+    bad := new(Decoder{max_field_section: 0, max_field_list: 0, pending: mkslice(byte, 0)})
+    if max_field_section <= 0 || max_field_section > MAX_FIELD_SECTION {
+        return bad, errors.new("qpack: invalid field section limit")
+    }
+    if max_field_list <= 0 || max_field_list > MAX_FIELD_LIST {
+        return bad, errors.new("qpack: invalid field list limit")
+    }
+    return new(Decoder{max_field_section: max_field_section, max_field_list: max_field_list, pending: mkslice(byte, 0)}), nil
+}
+
+fn pow2(n: int) -> int {
+    out := 1
+    for n > 0 {
+        out = out * 2
+        n = n - 1
+    }
+    return out
+}
+
+struct QpackInt { value: int, next: int }
+
+/// decode_int reads a prefixed integer (RFC 9204 §4.1.1) starting at
+/// data[pos]; `prefix` is the prefix width in bits (1-8). Encodings
+/// longer than 62 bits are rejected as overflow; truncation and
+/// overflow are distinct errors.
+fn decode_int(data: []byte, pos: int, prefix: int) -> [QpackInt, err] {
+    if pos < 0 || pos >= len(data) || prefix < 1 || prefix > 8 {
+        return QpackInt{value: 0, next: pos}, errors.new("qpack: truncated prefixed integer")
+    }
+    mask := pow2(prefix) - 1
+    value := data[pos] & mask
+    next := pos + 1
+    if value < mask {
+        return QpackInt{value: value, next: next}, nil
+    }
+    shift := 0
+    for true {
+        if next >= len(data) {
+            return QpackInt{value: 0, next: next}, errors.new("qpack: truncated prefixed integer")
+        }
+        if shift > 56 {
+            // a 10th continuation byte would take the value past 62 bits
+            return QpackInt{value: 0, next: next}, errors.new("qpack: prefixed integer overflow")
+        }
+        b := data[next]
+        part := (b & 127) * pow2(shift)
+        if part > MAX_PREFIXED_INT - value {
+            return QpackInt{value: 0, next: next}, errors.new("qpack: prefixed integer overflow")
+        }
+        value = value + part
+        next = next + 1
+        if (b & 128) == 0 {
+            return QpackInt{value: value, next: next}, nil
+        }
+        shift = shift + 7
+    }
+    return QpackInt{value: 0, next: next}, errors.new("qpack: invalid prefixed integer")
+}
+
+/// encode_int emits a prefixed integer (RFC 9204 §4.1.1): `base`
+/// carries the high bits already occupied by the representation and
+/// must not overlap the `prefix`-bit field.
+fn encode_int(value: int, prefix: int, base: int) -> [[]byte, err] {
+    if value < 0 || value > MAX_PREFIXED_INT || prefix < 1 || prefix > 8 {
+        return mkslice(byte, 0), errors.new("qpack: invalid prefixed integer")
+    }
+    mask := pow2(prefix) - 1
+    if (base & mask) != 0 {
+        return mkslice(byte, 0), errors.new("qpack: invalid prefixed integer base")
+    }
+    out := mkslice(byte, 0)
+    if value < mask {
+        return push(out, base + value), nil
+    }
+    out = push(out, base + mask)
+    remaining := value - mask
+    for remaining >= 128 {
+        out = push(out, remaining % 128 + 128)
+        remaining = remaining / 128
+    }
+    out = push(out, remaining)
+    return out, nil
+}
+
+struct QpackString { value: str, next: int }
+
+/// read_string reads an N-bit prefix string literal (RFC 9204 §4.1.2):
+/// at data[pos] the top (8-N) bits belong to the enclosing
+/// representation, the next bit is the Huffman flag, and the low N-1
+/// bits start the length as a prefixed integer. Huffman input is
+/// accepted per RFC 7541 §5.2.
+fn read_string(data: []byte, pos: int, prefix_bits: int) -> [QpackString, err] {
+    bad := QpackString{value: "", next: pos}
+    if pos < 0 || pos >= len(data) || prefix_bits < 2 || prefix_bits > 8 {
+        return bad, errors.new("qpack: truncated string literal")
+    }
+    huffman := (data[pos] & pow2(prefix_bits - 1)) != 0
+    [ir, ie] = decode_int(data, pos, prefix_bits - 1)
+    if ie != nil {
+        return bad, ie
+    }
+    next := ir.next
+    if ir.value > len(data) - next {
+        return QpackString{value: "", next: next}, errors.new("qpack: truncated string literal")
+    }
+    if huffman {
+        [decoded, de] = huffman_decode(data[next:next + ir.value])
+        if de != nil {
+            return QpackString{value: "", next: next + ir.value}, de
+        }
+        return QpackString{value: decoded, next: next + ir.value}, nil
+    }
+    return QpackString{value: data[next:next + ir.value] as str, next: next + ir.value}, nil
+}
+
+/// encode_string emits a literal-only string (H bit clear, 8-bit
+/// prefix). This profile never Huffman-encodes output — the decoder
+/// still accepts Huffman input.
+fn encode_string(value: str) -> [[]byte, err] {
+    raw := value as []byte
+    [out, e] = encode_int(len(raw), 7, 0)
+    if e != nil {
+        return mkslice(byte, 0), e
+    }
+    i := 0
+    for i < len(raw) {
+        out = push(out, raw[i])
+        i = i + 1
+    }
+    return out, nil
+}
+
+fn append_bytes(dst: []byte, src: []byte) -> []byte {
+    out := dst
+    i := 0
+    for i < len(src) {
+        out = push(out, src[i])
+        i = i + 1
+    }
+    return out
+}
+
+fn valid_name(name: str) -> bool {
+    raw := name as []byte
+    if len(raw) == 0 {
+        return false
+    }
+    i := 0
+    for i < len(raw) {
+        c := raw[i]
+        if i == 0 && c == 58 {
+            i = i + 1
+        } else if c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 42 || c == 43 || c == 45 || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126 {
+            i = i + 1
+        } else {
+            return false
+        }
+    }
+    return true
+}
+
+fn valid_value(value: str) -> bool {
+    raw := value as []byte
+    i := 0
+    for i < len(raw) {
+        c := raw[i]
+        if c == 0 || c == 10 || c == 13 || c == 127 || c < 32 && c != 9 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn valid_header(header: Header) -> bool {
+    return valid_name(header.name) && valid_value(header.value)
+}
+
+/// decode_headers decodes one encoded field section (RFC 9204 §4.5).
+/// The section must be self-contained: a non-zero Required Insert
+/// Count or any dynamic-table reference is rejected because the
+/// zero-capacity profile can never satisfy it.
+fn decode_headers(d: ref Decoder, block: []byte) -> [[]Header, err] {
+    if len(block) > d.max_field_section {
+        return mkslice(Header, 0), errors.new("qpack: field section too large")
+    }
+    // field section prefix: Required Insert Count (8+) then
+    // S | Delta Base (7+) — RFC 9204 §4.5.1
+    [ric, re] = decode_int(block, 0, 8)
+    if re != nil {
+        return mkslice(Header, 0), re
+    }
+    if ric.value != 0 {
+        // with capacity 0 the table can never hold an entry, so a
+        // section needing inserts is malformed, not merely blocked —
+        // reject instead of buffering (bounded blocked-stream handling)
+        return mkslice(Header, 0), errors.new("qpack: field section requires dynamic table inserts")
+    }
+    if ric.next >= len(block) {
+        return mkslice(Header, 0), errors.new("qpack: truncated field section prefix")
+    }
+    sign := block[ric.next] & 128
+    [base, be] = decode_int(block, ric.next, 7)
+    if be != nil {
+        return mkslice(Header, 0), be
+    }
+    if sign != 0 {
+        // Base = 0 - DeltaBase - 1 < 0 — §4.5.1.2 makes a sign bit
+        // invalid whenever ReqInsertCount <= DeltaBase, which is
+        // always true at ReqInsertCount == 0
+        return mkslice(Header, 0), errors.new("qpack: invalid field section base")
+    }
+    headers := mkslice(Header, 0)
+    total := 0
+    pos := base.next
+    for pos < len(block) {
+        b := block[pos]
+        if (b & 128) != 0 {
+            // Indexed Field Line: 1 | T | Index (6+) — §4.5.2
+            [ir, e1] = decode_int(block, pos, 6)
+            if e1 != nil {
+                return mkslice(Header, 0), e1
+            }
+            if (b & 64) == 0 {
+                return mkslice(Header, 0), errors.new("qpack: dynamic table reference with zero capacity")
+            }
+            [h1, le1] = static_entry(ir.value)
+            if le1 != nil {
+                return mkslice(Header, 0), le1
+            }
+            if !valid_header(h1) {
+                return mkslice(Header, 0), errors.new("qpack: invalid decoded field line")
+            }
+            total = total + len(h1.name) + len(h1.value) + 32
+            if total > d.max_field_list {
+                return mkslice(Header, 0), errors.new("qpack: decoded field list too large")
+            }
+            headers = push(headers, h1)
+            pos = ir.next
+        } else if (b & 64) != 0 {
+            // Literal Field Line with Name Reference:
+            // 0 1 | N | T | Name Index (4+) — §4.5.4
+            [ir, e2] = decode_int(block, pos, 4)
+            if e2 != nil {
+                return mkslice(Header, 0), e2
+            }
+            if (b & 16) == 0 {
+                return mkslice(Header, 0), errors.new("qpack: dynamic table reference with zero capacity")
+            }
+            [nr, ne2] = static_entry(ir.value)
+            if ne2 != nil {
+                return mkslice(Header, 0), ne2
+            }
+            [vs, e3] = read_string(block, ir.next, 8)
+            if e3 != nil {
+                return mkslice(Header, 0), e3
+            }
+            h2 := Header{name: nr.name, value: vs.value}
+            if !valid_header(h2) {
+                return mkslice(Header, 0), errors.new("qpack: invalid decoded field line")
+            }
+            total = total + len(h2.name) + len(h2.value) + 32
+            if total > d.max_field_list {
+                return mkslice(Header, 0), errors.new("qpack: decoded field list too large")
+            }
+            headers = push(headers, h2)
+            pos = vs.next
+        } else if (b & 32) != 0 {
+            // Literal Field Line with Literal Name:
+            // 0 0 1 | N | H | NameLen (3+) — §4.5.6; the name is a
+            // 4-bit prefix string literal, the value 8-bit
+            [ns, e4] = read_string(block, pos, 4)
+            if e4 != nil {
+                return mkslice(Header, 0), e4
+            }
+            [vs2, e5] = read_string(block, ns.next, 8)
+            if e5 != nil {
+                return mkslice(Header, 0), e5
+            }
+            h3 := Header{name: ns.value, value: vs2.value}
+            if !valid_header(h3) {
+                return mkslice(Header, 0), errors.new("qpack: invalid decoded field line")
+            }
+            total = total + len(h3.name) + len(h3.value) + 32
+            if total > d.max_field_list {
+                return mkslice(Header, 0), errors.new("qpack: decoded field list too large")
+            }
+            headers = push(headers, h3)
+            pos = vs2.next
+        } else {
+            // 0001: Indexed Field Line with Post-Base Index (§4.5.3)
+            // 0000: Literal Field Line with Post-Base Name Reference
+            // (§4.5.5) — both address the dynamic table only
+            return mkslice(Header, 0), errors.new("qpack: post-base reference with zero capacity")
+        }
+    }
+    return headers, nil
+}
+
+/// encode_headers encodes a field section using static-table and
+/// literal representations only — never the dynamic table — so the
+/// prefix is always Required Insert Count = 0, Base = 0. Literal
+/// lines are emitted never-indexed (N bit set), matching the
+/// std/net/http2 encoder's conservative treatment of non-static
+/// values; output is never Huffman-coded.
+fn encode_headers(headers: []Header) -> [[]byte, err] {
+    out := mkslice(byte, 0)
+    out = push(out, 0)
+    out = push(out, 0)
+    total := 0
+    i := 0
+    for i < len(headers) {
+        h := headers[i]
+        if !valid_header(h) {
+            return mkslice(byte, 0), errors.new("qpack: invalid header field")
+        }
+        total = total + len(h.name) + len(h.value) + 32
+        if total > MAX_FIELD_LIST {
+            return mkslice(byte, 0), errors.new("qpack: header list too large")
+        }
+        exact := static_exact_index(h.name, h.value)
+        if exact >= 0 {
+            // Indexed Field Line, static: 1 | 1 | Index (6+)
+            [encoded, ee] = encode_int(exact, 6, 192)
+            if ee != nil {
+                return mkslice(byte, 0), ee
+            }
+            out = append_bytes(out, encoded)
+        } else {
+            name_index := static_name_index(h.name)
+            if name_index >= 0 {
+                // Literal Field Line with Name Reference:
+                // 0 1 | N | T | Name Index (4+) — never-indexed, static
+                [encoded, ee2] = encode_int(name_index, 4, 112)
+                if ee2 != nil {
+                    return mkslice(byte, 0), ee2
+                }
+                out = append_bytes(out, encoded)
+            } else {
+                // Literal Field Line with Literal Name:
+                // 0 0 1 | N | H | NameLen (3+) — never-indexed, H=0
+                [encoded, ee3] = encode_int(len(h.name as []byte), 3, 48)
+                if ee3 != nil {
+                    return mkslice(byte, 0), ee3
+                }
+                out = append_bytes(out, encoded)
+                out = append_bytes(out, h.name as []byte)
+            }
+            [value_bytes, ve] = encode_string(h.value)
+            if ve != nil {
+                return mkslice(byte, 0), ve
+            }
+            out = append_bytes(out, value_bytes)
+        }
+        i = i + 1
+    }
+    if len(out) > MAX_FIELD_SECTION {
+        return mkslice(byte, 0), errors.new("qpack: field section too large")
+    }
+    return out, nil
+}
+
+/// feed_encoder_stream consumes bytes from the peer's encoder stream
+/// (RFC 9204 §4.2-4.3). With zero dynamic table capacity the only
+/// instruction that can be accepted is Set Dynamic Table Capacity
+/// with value 0; every table-modifying instruction is rejected.
+/// An instruction cut short by the stream stays buffered in
+/// d.pending until the rest arrives.
+fn feed_encoder_stream(d: mut Decoder, data: []byte) -> err {
+    i := 0
+    for i < len(data) {
+        d.pending = push(d.pending, data[i])
+        i = i + 1
+    }
+    if len(d.pending) > MAX_PENDING_INSTRUCTIONS {
+        return errors.new("qpack: encoder instruction backlog too large")
+    }
+    for len(d.pending) > 0 {
+        b := d.pending[0]
+        if (b & 64) != 0 || (b & 128) != 0 {
+            // 1 T Index(6+): Insert With Name Reference, or
+            // 0 1 H NameLen(5+): Insert With Literal Name — both
+            // insert into the dynamic table (§4.3.2, §4.3.3)
+            return errors.new("qpack: dynamic table instruction with zero capacity")
+        }
+        if (b & 32) == 0 {
+            // 0 0 0 Index(5+): Duplicate — §4.3.4
+            return errors.new("qpack: dynamic table instruction with zero capacity")
+        }
+        // 0 0 1 Capacity(5+): Set Dynamic Table Capacity — §4.3.1.
+        // A non-saturated 5-bit prefix is complete in one byte;
+        // otherwise the instruction ends at the first continuation
+        // byte with a clear high bit. Anything else means wait for
+        // more stream data.
+        complete := (b & 31) != 31
+        k := 1
+        for !complete && k < len(d.pending) {
+            if (d.pending[k] & 128) == 0 {
+                complete = true
+                break
+            }
+            k = k + 1
+        }
+        if !complete {
+            if len(d.pending) > 10 {
+                // more continuation bytes than a 62-bit integer can take
+                return errors.new("qpack: prefixed integer overflow")
+            }
+            return nil
+        }
+        [cr, ce] = decode_int(d.pending, 0, 5)
+        if ce != nil {
+            return ce
+        }
+        if cr.value > SETTING_MAX_TABLE_CAPACITY {
+            return errors.new("qpack: dynamic table capacity exceeds limit")
+        }
+        d.pending = d.pending[cr.next:]
+    }
+    return nil
+}
+
+/// encode_section_acknowledgment emits a Section Acknowledgment
+/// decoder-stream instruction (RFC 9204 §4.4.1) for stream_id.
+fn encode_section_acknowledgment(stream_id: int) -> [[]byte, err] {
+    if stream_id < 0 || stream_id > MAX_PREFIXED_INT {
+        return mkslice(byte, 0), errors.new("qpack: invalid stream id")
+    }
+    return encode_int(stream_id, 7, 128)
+}
+
+/// encode_stream_cancellation emits a Stream Cancellation
+/// decoder-stream instruction (RFC 9204 §4.4.2) for stream_id.
+fn encode_stream_cancellation(stream_id: int) -> [[]byte, err] {
+    if stream_id < 0 || stream_id > MAX_PREFIXED_INT {
+        return mkslice(byte, 0), errors.new("qpack: invalid stream id")
+    }
+    return encode_int(stream_id, 6, 64)
+}

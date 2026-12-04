@@ -1,0 +1,391 @@
+package qpack
+
+// Huffman decoding for QPACK string literals (RFC 9204 §4.1.2), which
+// reuses the HPACK Huffman table (RFC 7541 Appendix B) unmodified.
+// The code table below is the same canonical table carried by
+// std/net/http2; it is duplicated here because the http2 copy is
+// package-private and this package must stand alone.
+import "std/errors"
+
+fn huffman_lengths() -> []int {
+    lengths := mkslice(int, 0)
+    lengths = push(lengths, 13)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 30)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 30)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 30)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 10)
+    lengths = push(lengths, 10)
+    lengths = push(lengths, 12)
+    lengths = push(lengths, 13)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 8)
+    lengths = push(lengths, 11)
+    lengths = push(lengths, 10)
+    lengths = push(lengths, 10)
+    lengths = push(lengths, 8)
+    lengths = push(lengths, 11)
+    lengths = push(lengths, 8)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 8)
+    lengths = push(lengths, 15)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 12)
+    lengths = push(lengths, 10)
+    lengths = push(lengths, 13)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 8)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 8)
+    lengths = push(lengths, 13)
+    lengths = push(lengths, 19)
+    lengths = push(lengths, 13)
+    lengths = push(lengths, 14)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 15)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 5)
+    lengths = push(lengths, 6)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 7)
+    lengths = push(lengths, 15)
+    lengths = push(lengths, 11)
+    lengths = push(lengths, 14)
+    lengths = push(lengths, 13)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 19)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 25)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 25)
+    lengths = push(lengths, 19)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 20)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 21)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 22)
+    lengths = push(lengths, 25)
+    lengths = push(lengths, 25)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 24)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 23)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 28)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 27)
+    lengths = push(lengths, 26)
+    lengths = push(lengths, 30)
+    return lengths
+}
+
+struct HuffmanTree { left: []int, right: []int, symbol: []int, size: int }
+
+fn huffman_tree() -> HuffmanTree {
+    cap := 8192
+    tree := HuffmanTree{left: mkslice(int, cap), right: mkslice(int, cap), symbol: mkslice(int, cap), size: 1}
+    lengths := huffman_lengths()
+    counts := mkslice(int, 31)
+    next_code := mkslice(int, 31)
+    i := 0
+    for i < len(lengths) {
+        counts[lengths[i]] = counts[lengths[i]] + 1
+        i = i + 1
+    }
+    code := 0
+    bits := 1
+    for bits <= 30 {
+        code = (code + counts[bits - 1]) * 2
+        next_code[bits] = code
+        bits = bits + 1
+    }
+    sym := 0
+    for sym < len(lengths) {
+        width := lengths[sym]
+        current := next_code[width]
+        next_code[width] = current + 1
+        divisor := pow2(width - 1)
+        node := 0
+        j := 0
+        for j < width {
+            bit := current / divisor % 2
+            divisor = divisor / 2
+            child := 0
+            if bit == 0 {
+                child = tree.left[node]
+                if child == 0 {
+                    if tree.size >= cap {
+                        tree.size = -1
+                        return tree
+                    }
+                    child = tree.size
+                    tree.size = tree.size + 1
+                    tree.left[node] = child
+                }
+            } else {
+                child = tree.right[node]
+                if child == 0 {
+                    if tree.size >= cap {
+                        tree.size = -1
+                        return tree
+                    }
+                    child = tree.size
+                    tree.size = tree.size + 1
+                    tree.right[node] = child
+                }
+            }
+            node = child
+            j = j + 1
+        }
+        tree.symbol[node] = sym + 1
+        sym = sym + 1
+    }
+    return tree
+}
+
+let HUFFMAN_TREE = huffman_tree()
+
+/// huffman_decode decodes one Huffman-coded string literal. The input
+/// is already length-bounded by the enclosing field-section cap; the
+/// decoded output is capped at MAX_STRING bytes since Huffman expansion
+/// could otherwise amplify a small input.
+fn huffman_decode(data: []byte) -> [str, err] {
+    if len(data) > MAX_STRING {
+        return "", errors.new("qpack: Huffman string too large")
+    }
+    tree := HUFFMAN_TREE
+    if tree.size <= 0 || tree.size > len(tree.left) {
+        return "", errors.new("qpack: invalid Huffman table")
+    }
+    out := mkslice(byte, 0)
+    node := 0
+    tail := 0
+    tail_len := 0
+    i := 0
+    for i < len(data) {
+        bitpos := 7
+        for bitpos >= 0 {
+            bit := data[i] / pow2(bitpos) % 2
+            child := tree.left[node]
+            if bit != 0 {
+                child = tree.right[node]
+            }
+            if child == 0 {
+                return "", errors.new("qpack: invalid Huffman code")
+            }
+            node = child
+            tail = (tail * 2 + bit) % 256
+            tail_len = tail_len + 1
+            value := tree.symbol[node]
+            if value != 0 {
+                symbol := value - 1
+                if symbol == 256 {
+                    return "", errors.new("qpack: Huffman EOS in string")
+                }
+                out = push(out, symbol)
+                if len(out) > MAX_STRING {
+                    return "", errors.new("qpack: decoded Huffman string too large")
+                }
+                node = 0
+                tail = 0
+                tail_len = 0
+            }
+            bitpos = bitpos - 1
+        }
+        i = i + 1
+    }
+    if tail_len > 7 || tail != pow2(tail_len) - 1 {
+        return "", errors.new("qpack: invalid Huffman padding")
+    }
+    return out as str, nil
+}

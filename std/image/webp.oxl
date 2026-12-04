@@ -636,8 +636,8 @@ fn (r mut wbits) wstream(w: int, h: int, level0: int) -> [[]int, err] {
 // byte holds width_bits-packed palette indices, LSB-first. The
 // packed plane is w wide; the real image is ow wide (dw*per >= ow —
 // tail padding is cropped).
-fn wpalette(pix: []int, w: int, ow: int, h: int, wbits: int, pal: []int) -> []int {
-    if wbits == 0 {
+fn wpalette(pix: []int, w: int, ow: int, h: int, wb: int, pal: []int) -> []int {
+    if wb == 0 {
         i := 0
         for i < len(pix) {
             idx := pix[i] / 256 & 255
@@ -651,7 +651,7 @@ fn wpalette(pix: []int, w: int, ow: int, h: int, wbits: int, pal: []int) -> []in
         return pix
     }
     // unbundle: the packed image is w wide, ow <= w*per real pixels
-    per := pw2(wbits)
+    per := pw2(wb)
     bpp := 8 / per
     mask := pw2(bpp) - 1
     out := mkslice(int, ow * h)

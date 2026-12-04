@@ -1,0 +1,56 @@
+package main
+
+import "std/errors"
+
+import "std/os"
+
+import "std/os/signal"
+
+import "std/os/term"
+
+import "std/time"
+
+// suspend/resume probe — run.sh runs this POSIX-only under a script(1)
+// pty with job-control bash: the probe is its own foreground group, it
+// waits for the process to actually stop (ps state T), then kill -CONTs
+// it. stdin is the pty, so suspend exercises the tcsetpgrp hand-off.
+fn main() {
+    if signal.arm("SIGCONT") != nil {
+        println("FAIL arm sigcont")
+        os.quit(1)
+    }
+    if term.isatty(term.stdin_fd()) {
+        println("stdin isatty=1")
+    } else {
+        println("stdin isatty=0")
+    }
+    println("suspending")
+    e := term.suspend(term.stdin_fd())
+    if e != nil {
+        println("FAIL suspend " + errors.msg(e))
+        os.quit(1)
+    }
+    // suspended here — execution resumes only after a SIGCONT
+    println("continued")
+    i := 0
+    saw := false
+    for i < 50 {
+        [got, te] = signal.take("SIGCONT")
+        if te == nil && got {
+            saw = true
+            break
+        }
+        time.sleep_ms(50)
+        i = i + 1
+    }
+    if !saw {
+        println("FAIL no sigcont flag")
+        os.quit(1)
+    }
+    if term.resume(term.stdin_fd()) != nil {
+        println("FAIL resume")
+        os.quit(1)
+    }
+    println("suspend/resume ok")
+    os.quit(0)
+}

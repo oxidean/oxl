@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "WI-0024",
+  "title": "std/os surfaces: environ, stat, abspath, SIGTSTP, clipboard",
+  "state": "verifying",
+  "profile": "normal",
+  "current_stage": "verification",
+  "created_at": "2026-12-02T02:04:24Z",
+  "updated_at": "2026-12-02T02:23:34Z",
+  "git_baseline": "ab9d9076789088ed1f0a70b2bc59948639936eb6"
+}

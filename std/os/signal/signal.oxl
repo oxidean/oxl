@@ -4,13 +4,17 @@ package signal
 // apps (TUIs, supervisors). arm(name) installs a flag-setting
 // handler, take(name) reads-and-clears: each delivery is observed
 // exactly once. Names are the platform signal names ("SIGINT",
-// "SIGWINCH", "SIGTERM", ...); unknown names and uncatchable signals
-// (SIGKILL/SIGSTOP) are err, not panic. Disarming restores the
-// default disposition and clears any pending flag.
+// "SIGWINCH", "SIGTERM", "SIGTSTP", "SIGCONT", ...); unknown names
+// and uncatchable signals (SIGKILL/SIGSTOP) are err, not panic.
+// Disarming restores the default disposition and clears any pending
+// flag.
 //
 // The model is observation, not handling: code that needs to DO
 // something different on SIGINT still polls take() in its loop —
 // there are no callbacks, so signal logic can't reenter the runtime.
+// raise(name) self-delivers: an armed signal lands as a flag take()
+// sees — an unarmed one takes its default disposition (SIGTSTP
+// stops the process; term.suspend wraps that for a real ctrl+z).
 import "std/errors"
 
 extern fn rt_signal_arm(name: str) -> int
@@ -18,6 +22,8 @@ extern fn rt_signal_arm(name: str) -> int
 extern fn rt_signal_disarm(name: str) -> int
 
 extern fn rt_signal_take(name: str) -> int
+
+extern fn rt_signal_raise(name: str) -> int
 
 extern fn rt_errstr(code: int) -> str
 
@@ -50,4 +56,17 @@ fn take(name: str) -> [bool, err] {
         return false, errors.new("signal take " + name + ": " + rt_errstr(-r))
     }
     return r == 1, nil
+}
+
+/// raise delivers `name` to this process — armed signals land as a
+/// flag take() observes (self-delivery lets a TUI drive a SIGTSTP
+/// suspend cycle, and lets tests prove delivery without stopping);
+/// unarmed ones take their default disposition. Windows has no
+/// self-delivery path into the console handler — it answers err.
+fn raise(name: str) -> err {
+    r := rt_signal_raise(name)
+    if r < 0 {
+        return errors.new("signal raise " + name + ": " + rt_errstr(-r))
+    }
+    return nil
 }

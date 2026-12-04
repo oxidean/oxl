@@ -15,6 +15,10 @@ extern fn rt_term_raw(fd: int) -> int
 
 extern fn rt_term_restore(fd: int, handle: int) -> int
 
+extern fn rt_term_suspend(fd: int) -> int
+
+extern fn rt_term_resume(fd: int) -> int
+
 extern fn rt_errstr(code: int) -> str
 
 /// stdin / stdout / stderr fd constants — os.File.fd isn't reachable
@@ -76,6 +80,36 @@ fn (r mut Raw) restore() -> err {
     r.handle = 0
     if rc < 0 {
         return errors.new("term restore: " + rt_errstr(-rc))
+    }
+    return nil
+}
+
+/// suspend hands the tty back to the launching shell's process group
+/// and stops this process with SIGTSTP — the ctrl+z path for a
+/// fullscreen TUI: call it after restoring cooked mode (the saved Raw
+/// handle's restore()), then re-enter raw() and repaint when it
+/// returns (the caller was continued — via the shell's `fg` or a bare
+/// SIGCONT). The SIGTSTP disposition is reset to default inside, so
+/// the stop lands even when the signal was armed for observation —
+/// re-arm afterwards if needed. fd needn't be a tty; the stop still
+/// happens. Windows answers err — there is no job control there.
+fn suspend(fd: int) -> err {
+    r := rt_term_suspend(fd)
+    if r < 0 {
+        return errors.new("term suspend: " + rt_errstr(-r))
+    }
+    return nil
+}
+
+/// resume re-claims the tty for this process's group after a SIGCONT
+/// continue — a job-control shell already re-foregrounds it on `fg`,
+/// so this is a harmless assert there but the load-bearing step under
+/// a bare `kill -CONT`. No-op success on non-tty fds. Windows answers
+/// err — there is no job control there.
+fn resume(fd: int) -> err {
+    r := rt_term_resume(fd)
+    if r < 0 {
+        return errors.new("term resume: " + rt_errstr(-r))
     }
     return nil
 }

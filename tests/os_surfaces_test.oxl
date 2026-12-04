@@ -1,0 +1,154 @@
+package main
+
+// os_surfaces_test — the s7 surfaces: environ enumeration, stat
+// metadata, lexical abspath, clipboard (capability-gated), SIGTSTP
+// raise/delivery, and the Windows unsupported-error path for
+// suspend/resume. run.sh sets OXL_SURF_ENVTEST before invoking this.
+import "std/errors"
+
+import "std/os"
+
+import "std/os/clipboard"
+
+import "std/os/signal"
+
+import "std/os/term"
+
+import "std/path/filepath"
+
+import "std/strings"
+
+import "std/testing"
+
+import "std/time"
+
+fn test_environ() {
+    env := os.environ()
+    testing.expect(len(env) > 0, "environ nonempty")
+    // the suite exports OXL_SURF_ENVTEST — the name must split from
+    // its value at the first '=' exactly
+    found := false
+    i := 0
+    for i < len(env) {
+        if env[i].name == "OXL_SURF_ENVTEST" {
+            found = true
+            testing.expect_streq(env[i].value, "marker-7x", "env value intact")
+        }
+        i = i + 1
+    }
+    testing.expect(found, "OXL_SURF_ENVTEST visible")
+    // every pair carried both slots — a '='-free name never lands
+    i = 0
+    for i < len(env) {
+        testing.expect(len(env[i].name) > 0, "name nonempty")
+        i = i + 1
+    }
+    // a '=' inside a value must not truncate it
+    i = 0
+    saw := false
+    for i < len(env) {
+        if env[i].name == "OXL_SURF_ENVEQ" {
+            saw = true
+            testing.expect_streq(env[i].value, "a=b", "value keeps embedded =")
+        }
+        i = i + 1
+    }
+    testing.expect(saw, "OXL_SURF_ENVEQ visible")
+}
+
+fn test_stat() {
+    // cwd-relative — /tmp doesn't exist for a native Windows exe; the
+    // per-run suffix keeps parallel jobs from sharing the path
+    p := "oxl-statsurf-" + itoa(time.unix_ms()) + ".txt"
+    n := os.writefile_(p, "stat me")
+    testing.expect_eq(n, 7, "write byte count")
+    [s, e] = os.stat(p)
+    testing.expect(e == nil, "stat ok")
+    if e == nil {
+        testing.expect_eq(s.size, 7, "size matches")
+        testing.expect(!s.is_dir, "not a dir")
+        testing.expect(s.mode != 0, "mode nonzero")
+        testing.expect(s.mtime_ns > 0, "mtime positive")
+    }
+    [d, de] = os.stat(".")
+    testing.expect(de == nil && d.is_dir, "stat dir is_dir")
+    [_m, me] = os.stat("oxl-no-such-file-9z8y7x")
+    testing.expect(me != nil, "missing path errs")
+    if me != nil {
+        testing.expect(strings.contains(errors.msg(me), "oxl-no-such-file-9z8y7x"), "err names path")
+    }
+    testing.expect(os.remove(p) == nil, "cleanup")
+}
+
+fn test_abspath() {
+    // the point of abspath: the path need not exist — this one cannot
+    p := "oxl-no-such-dir-9z/child.txt"
+    [a, e] = os.abspath(p)
+    testing.expect(e == nil, "abspath ok")
+    if e == nil {
+        testing.expect(filepath.isabs(a), "result absolute")
+        testing.expect(strings.endswith(a, "/oxl-no-such-dir-9z/child.txt"), "tail preserved")
+    }
+    // an absolute input cleans lexically — `..` resolves without the
+    // intermediate dir existing
+    [a2, e2] = os.abspath(os.fullpath(".") + "/sub/../leaf")
+    testing.expect(e2 == nil, "abs input ok")
+    if e2 == nil {
+        testing.expect(strings.endswith(a2, "/leaf"), "dotdot cleaned")
+        testing.expect(!strings.contains(a2, "/sub"), "sub dropped")
+    }
+    // fullpath keeps its existence contract — missing path yields ""
+    testing.expect_streq(os.fullpath(p), "", "fullpath missing -> empty")
+}
+
+fn test_clipboard() {
+    // capability-shaped: a CI box may have no clipboard tool at all —
+    // success must round-trip; failure must be an honest err, never a
+    // panic and never a false nil
+    payload := "oxl-clip-9z8y7x"
+    se := clipboard.set(payload)
+    if se == nil {
+        [got, ge] = clipboard.get()
+        testing.expect(ge == nil, "get after set ok")
+        if ge == nil {
+            testing.expect_streq(got, payload, "clipboard round-trip")
+        }
+    } else {
+        testing.expect(len(errors.msg(se)) > 0, "set failure is messaged")
+        println("clipboard: " + errors.msg(se))
+    }
+}
+
+fn test_signal_raise() {
+    if filepath.iswin() {
+        // no SIGTSTP in the console-ctrl name set, and no self-
+        // delivery path at all — both verbs answer err
+        testing.expect(signal.arm("SIGTSTP") != nil, "SIGTSTP arm errs on windows")
+        testing.expect(signal.raise("SIGINT") != nil, "raise unsupported on windows")
+        return
+    }
+    // armed signals are observed, not acted on — raise(SIGTSTP) sets
+    // the flag WITHOUT stopping the process: delivery-proof and
+    // suspend-safe in one move
+    testing.expect(signal.arm("SIGTSTP") == nil, "arm SIGTSTP ok")
+    testing.expect(signal.raise("SIGTSTP") == nil, "raise SIGTSTP ok")
+    [got, te] = signal.take("SIGTSTP")
+    testing.expect(te == nil && got, "SIGTSTP observed")
+    testing.expect(signal.disarm("SIGTSTP") == nil, "disarm ok")
+    testing.expect(signal.raise("SIGNOPE") != nil, "raise bad name errs")
+}
+
+fn test_suspend_gate() {
+    // the real suspend/resume dance runs in run.sh's POSIX probe — a
+    // unit test can't stop itself and keep going. Here only the
+    // documented platform contract is assertable.
+    if filepath.iswin() {
+        testing.expect(term.suspend(term.stdin_fd()) != nil, "suspend errs on windows")
+        testing.expect(term.resume(term.stdin_fd()) != nil, "resume errs on windows")
+    } else {
+        // POSIX: resume on a non-tty is a documented no-op success
+        testing.expect(term.resume(term.stdin_fd()) == nil, "resume non-tty no-op")
+    }
+}
+
+fn main() {}

@@ -1,0 +1,384 @@
+package quic
+
+// packet.oxl — QUIC packet framing and protection (RFC 9000 §17,
+// RFC 9001 §5.4). Parse walks coalesced datagrams into Pkt headers;
+// unprotect removes header protection, expands the packet number,
+// and AEAD-opens the payload. seal_long/seal_short produce
+// protected packets. Everything is bounded: a malformed packet
+// fails the parse or drops with an err, never panics.
+import "std/crypto/aesgcm"
+
+import "std/errors"
+
+// PT_SHORT tags a short-header packet in Pkt.ptype (long-header
+// types are the two wire bits PT_INITIAL..PT_RETRY).
+let PT_SHORT = -1
+
+// Pkt is one parsed packet header. After unprotect, pn and payload
+// are live; until then only the header fields are.
+struct Pkt {
+    form: int, // 1 long header, 0 short
+    ptype: int, // PT_* for long headers, PT_SHORT for short
+    version: int,
+    dcid: []byte,
+    scid: []byte,
+    token: []byte, // Initial token or Retry token
+    rtag: []byte, // Retry integrity tag
+    pn: int,
+    pnlen: int,
+    pn_off: int, // packet-number field offset within raw
+    pkt_len: int, // this packet's total length inside the datagram
+    raw: []byte, // the packet bytes as received
+    payload: []byte, // decrypted frame region (set by unprotect)
+}
+
+// drop_err is the fail-closed parse failure — the caller discards
+// the datagram's remaining bytes. Distinguishable from a protocol
+// violation: a malformed packet is DROPPED, never a close.
+fn drop_err(msg: str) -> err {
+    return errors.wrap("quic: dropped packet: " + msg, err_proto())
+}
+
+// ---- packet-number coding ------------------------------------------------------
+// pn_len picks the truncated packet-number width for sending — the
+// minimal number of low bytes carrying the full value.
+fn pn_len(pn: int) -> int {
+    if pn < 256 {
+        return 1
+    }
+    if pn < 65536 {
+        return 2
+    }
+    if pn < 16777216 {
+        return 3
+    }
+    return 4
+}
+
+// pn_decode expands a truncated packet number — RFC 9000 §A.3.
+// largest is the biggest pn successfully processed so far (-1 none).
+fn pn_decode(largest: int, trunc: int, nbits: int) -> int {
+    expected := largest + 1
+    win := p256(nbits / 8)
+    hwin := win / 2
+    cand := expected / win * win + trunc
+    if cand <= expected - hwin && cand < 4611686018427387904 - win {
+        return cand + win
+    }
+    if cand > expected + hwin && cand >= win {
+        return cand - win
+    }
+    return cand
+}
+
+// ---- inbound -------------------------------------------------------------------
+// next_pkt parses the packet header starting at d[off]. scid_len is
+// our source-connection-id length — short headers carry only a
+// DCID whose length the receiver must already know. The parse does
+// not touch header protection (pn stays encoded); pkt_len delimits
+// the packet inside the datagram so the caller can walk coalesced
+// packets. Errors mean the datagram is malformed — drop it.
+fn next_pkt(d: []byte, off: int, scid_len: int) -> [Pkt, err] {
+    z := Pkt{form: 0, ptype: PT_SHORT, version: 0, dcid: nil, scid: nil, token: nil, rtag: nil, pn: -1, pnlen: 0, pn_off: 0, pkt_len: 0, raw: nil, payload: nil}
+    if off >= len(d) {
+        return z, drop_err("empty")
+    }
+    b0 := d[off]
+    if b0 % 64 < 32 && b0 / 64 % 2 == 0 {
+        // fixed bit clear — a reserved-bit-greased packet; discard it
+        return z, drop_err("fixed bit clear")
+    }
+    if b0 / 128 == 0 {
+        // short header: 0b01SRKPP — DCID then packet number
+        z.form = 0
+        if len(d) - off < 1 + scid_len {
+            return z, drop_err("short header truncated")
+        }
+        z.dcid = d[off + 1:off + 1 + scid_len]
+        z.pn_off = off + 1 + scid_len
+        z.pkt_len = len(d) - off
+        z.raw = d[off:len(d)]
+        return z, nil
+    }
+    // long header: 0b11TTRRPP — version, DCID, SCID, then type body
+    z.form = 1
+    if len(d) - off < 7 {
+        return z, drop_err("long header truncated")
+    }
+    z.version = d[off + 1] * 16777216 + d[off + 2] * 65536 + d[off + 3] * 256 + d[off + 4]
+    if z.version == 0 {
+        return z, drop_err("version-negotiation packet")
+    }
+    z.ptype = b0 / 16 % 4
+    r := mkrd(d)
+    r.p = off + 5
+    dln := r.u8()
+    if dln > 20 {
+        return z, drop_err("dcid over 20 bytes")
+    }
+    z.dcid = r.bytes(dln)
+    sln := r.u8()
+    if sln > 20 {
+        return z, drop_err("scid over 20 bytes")
+    }
+    z.scid = r.bytes(sln)
+    if r.ok == 0 {
+        return z, drop_err("long header truncated")
+    }
+    if z.ptype == PT_RETRY {
+        // Retry: retry token then 16-byte integrity tag to the end
+        // of the datagram — never coalesced (RFC 9000 §17.2.5)
+        if len(d) - r.p < 16 {
+            return z, drop_err("retry truncated")
+        }
+        z.token = d[r.p:len(d) - 16]
+        z.rtag = d[len(d) - 16:len(d)]
+        z.pkt_len = len(d) - off
+        z.raw = d[off:len(d)]
+        return z, nil
+    }
+    if z.ptype == PT_INITIAL {
+        tl := r.vint()
+        z.token = r.bytes(tl)
+    }
+    ln := r.vint()
+    if r.ok == 0 {
+        return z, drop_err("initial/handshake header truncated")
+    }
+    if ln < 20 {
+        // length must cover a 4-byte packet number plus the 16-byte
+        // tag at minimum (the pn field's encoded width is masked;
+        // the floor still bounds it)
+        return z, drop_err("length under minimum")
+    }
+    z.pn_off = r.p
+    if r.p + ln > len(d) {
+        return z, drop_err("packet length overruns datagram")
+    }
+    z.pkt_len = r.p + ln - off
+    z.raw = d[off:r.p + ln]
+    return z, nil
+}
+
+// unprotect removes header protection, decodes the packet number,
+// and AEAD-opens the payload under the level's receive keyset.
+// expected is the packet-number decode hint (largest processed + 1).
+// Any failure drops the packet — a bad tag yields no plaintext.
+fn unprotect(pk: Pkt, k: QKeys, expected: int) -> [Pkt, err] {
+    if pk.pkt_len < pk.pn_off + 20 {
+        return pk, drop_err("too short for header-protection sample")
+    }
+    sample := pk.raw[pk.pn_off + 4:pk.pn_off + 20]
+    [mask, me] = hp_mask(k, sample)
+    if me != nil {
+        return pk, me
+    }
+    fb := pk.raw[0]
+    if pk.form == 1 {
+        fb = fb ^ mask[0] & 15
+    } else {
+        fb = fb ^ mask[0] & 31
+    }
+    pk.pnlen = (fb & 3) + 1
+    if pk.pn_off + pk.pnlen + 16 > pk.pkt_len {
+        return pk, drop_err("packet number overruns packet")
+    }
+    aad := dup(pk.raw[0:pk.pn_off + pk.pnlen])
+    aad[0] = fb
+    trunc := 0
+    i := 0
+    for i < pk.pnlen {
+        db := pk.raw[pk.pn_off + i] ^ mask[1 + i]
+        aad[pk.pn_off + i] = db
+        trunc = trunc * 256 + db
+        i = i + 1
+    }
+    pk.pn = pn_decode(expected, trunc, pk.pnlen * 8)
+    [pt, e] = qopen(k, pk.pn, aad, pk.raw[pk.pn_off + pk.pnlen:pk.pkt_len])
+    if e != nil {
+        return pk, drop_err("aead open failed")
+    }
+    pk.payload = pt[0:len(pt)]
+    return pk, nil
+}
+
+// ---- outbound ------------------------------------------------------------------
+// seal_long protects one long-header packet. res is the 2-bit
+// reserved-field value (greased or zero). token rides only Initial
+// packets; it must be nil for the other types.
+fn seal_long(ptype: int, ver: int, dcid: []byte, scid: []byte, token: []byte, pn: int, pnlen: int, res: int, payload: []byte, k: QKeys) -> [own []byte, err] {
+    w := mkwr()
+    w.u8(192 | ptype * 16 | (res & 3) * 4 | pnlen - 1)
+    w.u32(ver)
+    w.u8(len(dcid))
+    w.put(dcid)
+    w.u8(len(scid))
+    w.put(scid)
+    if ptype == PT_INITIAL {
+        w.vput(len(token))
+        w.put(token)
+    }
+    pl := dup(payload)
+    // the hp sample sits 4 bytes into the packet-number field, so
+    // the ciphertext must reach pn_off+20: pad the payload when a
+    // short pn encoding leaves the sample outside the packet
+    for len(pl) < 4 - pnlen {
+        pl = push(pl, 0)
+    }
+    w.vput(pnlen + len(pl) + 16)
+    pn_off := len(w.b)
+    i := pnlen - 1
+    for i >= 0 {
+        w.u8(pn / p256(i) % 256)
+        i = i - 1
+    }
+    [ct, e] = qseal(k, pn, w.b, pl)
+    if e != nil {
+        return nil, e
+    }
+    w.put(ct[0:len(ct)])
+    b := w.b
+    [mask, me] = hp_mask(k, b[pn_off + 4:pn_off + 20])
+    if me != nil {
+        return nil, me
+    }
+    b[0] = b[0] ^ mask[0] & 15
+    i = 0
+    for i < pnlen {
+        b[pn_off + i] = b[pn_off + i] ^ mask[1 + i]
+        i = i + 1
+    }
+    return new(b), nil
+}
+
+// seal_short protects one 1-RTT (short-header) packet. kp is the
+// key-phase bit, spin the latency spin bit, res the greased
+// reserved bits.
+fn seal_short(dcid: []byte, pn: int, pnlen: int, res: int, kp: int, spin: int, payload: []byte, k: QKeys) -> [own []byte, err] {
+    w := mkwr()
+    w.u8(64 | (spin & 1) * 32 | (res & 3) * 8 | (kp & 1) * 4 | pnlen - 1)
+    w.put(dcid)
+    pl := dup(payload)
+    for len(pl) < 4 - pnlen {
+        pl = push(pl, 0)
+    }
+    pn_off := len(w.b)
+    i := pnlen - 1
+    for i >= 0 {
+        w.u8(pn / p256(i) % 256)
+        i = i - 1
+    }
+    [ct, e] = qseal(k, pn, w.b, pl)
+    if e != nil {
+        return nil, e
+    }
+    w.put(ct[0:len(ct)])
+    b := w.b
+    [mask, me] = hp_mask(k, b[pn_off + 4:pn_off + 20])
+    if me != nil {
+        return nil, me
+    }
+    b[0] = b[0] ^ mask[0] & 31
+    i = 0
+    for i < pnlen {
+        b[pn_off + i] = b[pn_off + i] ^ mask[1 + i]
+        i = i + 1
+    }
+    return new(b), nil
+}
+
+// ---- version negotiation (RFC 9000 §6, RFC 9368) --------------------------------
+// vn_versions decodes the supported-version list from a version-0
+// long-header packet — the shape is fixed (header, cids, then a
+// sequence of 4-byte versions) so a malformed one simply decodes
+// empty. Returns nil when the datagram is not VN form.
+fn vn_versions(d: []byte) -> []int {
+    if len(d) < 7 || d[0] / 128 == 0 {
+        return nil
+    }
+    ver := d[1] * 16777216 + d[2] * 65536 + d[3] * 256 + d[4]
+    if ver != 0 {
+        return nil
+    }
+    r := mkrd(d)
+    r.p = 5
+    dl := r.u8()
+    r.bytes(dl)
+    sl := r.u8()
+    r.bytes(sl)
+    if r.ok == 0 {
+        return nil
+    }
+    left := len(d) - r.p
+    if left % 4 != 0 {
+        return nil
+    }
+    out := mkslice(int, 0)
+    for r.p + 4 <= len(d) {
+        out = push(out, r.u32())
+    }
+    return out
+}
+
+// ---- retry integrity (RFC 9001 §5.8) --------------------------------------------
+// retry_tag computes the fixed-key Retry integrity tag over the
+// pseudo-packet odcid || retry-packet-without-tag.
+fn retry_tag(odcid: []byte, retry_no_tag: []byte) -> [own []byte, err] {
+    // pseudo-packet = u8(odcid_len) || odcid || retry-minus-tag
+    // (RFC 9001 §5.8 figure 8 — the length byte leads the ODCID)
+    w := mkwr()
+    w.u8(len(odcid))
+    w.put(odcid)
+    w.put(retry_no_tag)
+    return aesgcm.seal(unhex("be0c690b9f66575a1d766b54e368c84e"), unhex("461599d35d632bf2239825bb"), w.b, bzeros(0))
+}
+
+// build_retry produces a complete Retry packet — the test's scripted
+// server uses it; the client only ever consumes Retry.
+fn build_retry(ver: int, dcid: []byte, scid: []byte, token: []byte, odcid: []byte) -> [own []byte, err] {
+    w := mkwr()
+    // 0b1111xxxx — the type bits name Retry; the four low bits are
+    // unused (any value is legal — the RFC 9001 §A.4 sample uses 0x0f)
+    w.u8(255)
+    w.u32(ver)
+    w.u8(len(dcid))
+    w.put(dcid)
+    w.u8(len(scid))
+    w.put(scid)
+    w.put(token)
+    [t, e] = retry_tag(odcid, w.b)
+    if e != nil {
+        return nil, e
+    }
+    w.put(t[0:len(t)])
+    return new(w.b), nil
+}
+
+// retry_valid verifies an inbound Retry's integrity tag against the
+// client's original destination connection id.
+fn retry_valid(odcid: []byte, pk: Pkt) -> bool {
+    [t, e] = retry_tag(odcid, pk.raw[0:len(pk.raw) - 16])
+    if e != nil {
+        return false
+    }
+    return bequal(t[0:len(t)], pk.rtag)
+}
+
+// ---- stateless reset (RFC 9000 §10.3) ------------------------------------------
+// is_stateless_reset checks a failed-AEAD datagram's tail against
+// the known reset tokens. A reset is a plausible-looking 1-RTT
+// packet at least 21 bytes whose last 16 bytes are the token.
+fn is_stateless_reset(d: []byte, tokens: [][]byte) -> bool {
+    if len(d) < 21 {
+        return false
+    }
+    tail := d[len(d) - 16:len(d)]
+    i := 0
+    for i < len(tokens) {
+        if bequal(tail, tokens[i]) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}

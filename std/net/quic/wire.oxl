@@ -229,8 +229,8 @@ fn (w mut wr) vput(v: int) {
 // tls.dup, kept local so the quic package never reaches across the
 // seam for plumbing.
 fn dup(b: []byte) -> []byte {
-    if b == nil {
-        return nil
+    if len(b) == 0 {
+        return mkslice(byte, 0)
     }
     out := mkslice(byte, len(b))
     i := 0
@@ -279,4 +279,34 @@ fn bzeros(n: int) -> []byte {
 // failure, never a partial decode.
 fn rd_fail(msg: str) -> err {
     return errors.wrap("quic: " + msg, err_proto())
+}
+
+// unhex decodes a compile-time hex constant — a bad literal is a bug,
+// so failure asserts rather than errors (same convention as tls's).
+fn unhex(s: str) -> []byte {
+    out := mkslice(byte, len(s) / 2)
+    i := 0
+    for i < len(out) {
+        hi := hnib(byteat(s, i * 2))
+        lo := hnib(byteat(s, i * 2 + 1))
+        if hi < 0 || lo < 0 {
+            assert(false)
+        }
+        out[i] = hi * 16 + lo
+        i = i + 1
+    }
+    return out
+}
+
+fn hnib(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
 }

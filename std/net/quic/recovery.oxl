@@ -1,0 +1,501 @@
+package quic
+
+// recovery.oxl — loss detection and NewReno congestion control
+// (RFC 9002). One packet-number space per level tracks which
+// packets are in flight (SentPkt records what must be requeued on
+// loss), which inbound numbers are ack-owed, and the space's loss
+// timer. The connection-level book keeps the RTT estimator, the
+// bytes-in-flight counter, the congestion window, and the PTO
+// backoff.
+//
+// Everything is bounded: sent tracking caps at CAP_SENT_PKTS per
+// space, the inbound ack set at CAP_ACK_RANGES ranges (oldest
+// ranges fold together), and PTO backoff at CAP_PTO_COUNT.
+// Time is always an explicit now-ms parameter — the adapter owns
+// the clock.
+
+// ---- tunables (RFC 9002 §A.2) ---------------------------------------------------
+let K_PKT_THRESH = 3 // packets out of order before loss
+
+let K_GRANULARITY = 1 // ms
+
+let K_INITIAL_RTT = 333 // ms
+
+let K_INIT_CWND = 12000 // 10 * max datagram size
+
+let K_MIN_CWND = 2400 // 2 * max datagram size
+
+// ---- sent-packet record -------------------------------------------------------
+// A SentPkt captures everything needed to requeue its contents
+// after loss: crypto ranges [off,len], stream ranges
+// [sid,off,len,fin] flattened four-to-an-entry, and any other
+// retransmittable frames the conn layer chooses to keep.
+struct SentPkt {
+    pn: int,
+    t: int, // send time ms
+    size: int,
+    eliciting: int, // counts toward PTO/RTT
+    in_flight: int, // counts toward bytes_in_flight
+    crypto: [][]int,
+    streams: [][]int,
+    frames: []Frame,
+}
+
+fn mk_sent(pn: int, t: int, size: int, eliciting: int, in_flight: int) -> SentPkt {
+    return SentPkt{pn: pn, t: t, size: size, eliciting: eliciting, in_flight: in_flight, crypto: mkslice([]int, 0), streams: mkslice([]int, 0), frames: mkslice(Frame, 0)}
+}
+
+// ---- packet-number space ------------------------------------------------------
+struct PSpace {
+    next_pn: int, // next pn to send
+    largest_acked: int, // -1 = none
+    largest_rx: int, // largest inbound pn (-1 = none)
+    largest_rx_t: int, // when largest_rx arrived (ack delay)
+    rx_ranges: [][]int, // received pns [lo,hi] closed, ascending
+    ack_pending: int, // ack-eliciting packets since last ACK
+    sent: []SentPkt,
+    loss_time: int, // -1 = no loss timer
+    in_flight_here: int, // bytes in flight in THIS space
+}
+
+fn mkspace() -> PSpace {
+    return PSpace{next_pn: 0, largest_acked: -1, largest_rx: -1, largest_rx_t: 0, rx_ranges: mkslice([]int, 0), ack_pending: 0, sent: mkslice(SentPkt, 0), loss_time: -1, in_flight_here: 0}
+}
+
+// ---- connection-level recovery state -----------------------------------------
+struct Recov {
+    sp: []PSpace,
+    latest_rtt: int,
+    smoothed_rtt: int,
+    rttvar: int,
+    min_rtt: int,
+    first_rtt_t: int, // timestamp of the first RTT sample (-1)
+    bytes_in_flight: int,
+    cwnd: int,
+    ssthresh: int,
+    recovery_start: int, // -1 = not in recovery
+    pto_count: int,
+    last_eliciting: int, // send time of latest ack-eliciting pkt
+    max_ack_delay: int, // peer's transport parameter (ms)
+    handshake_confirmed: int,
+}
+
+fn recov_new(max_ack_delay: int) -> Recov {
+    sp := mkslice(PSpace, SP_COUNT)
+    i := 0
+    for i < SP_COUNT {
+        sp[i] = mkspace()
+        i = i + 1
+    }
+    return Recov{sp: sp, latest_rtt: 0, smoothed_rtt: K_INITIAL_RTT, rttvar: K_INITIAL_RTT / 2, min_rtt: 0, first_rtt_t: -1, bytes_in_flight: 0, cwnd: K_INIT_CWND, ssthresh: 2147483647, recovery_start: -1, pto_count: 0, last_eliciting: 0, max_ack_delay: max_ack_delay, handshake_confirmed: 0}
+}
+
+// ---- inbound packet numbers (ack generation) ----------------------------------
+// sp_recv records an inbound packet number. Ranges are stored
+// closed [lo,hi] — the smallest range folds into its neighbor past
+// CAP_ACK_RANGES so the set stays bounded (an ack-eliciting burst
+// can stretch but never break the cap).
+fn sp_recv(r: Recov, spi: int, pn: int, eliciting: int, now: int) -> Recov {
+    s := r.sp[spi]
+    if pn > s.largest_rx {
+        s.largest_rx = pn
+        s.largest_rx_t = now
+    }
+    s.rx_ranges = rlist_add(s.rx_ranges, pn, pn + 1)
+    for len(s.rx_ranges) > CAP_ACK_RANGES {
+        // fold the two oldest ranges together
+        lo := s.rx_ranges[0][0]
+        hi := s.rx_ranges[1][1]
+        rest := s.rx_ranges[2:len(s.rx_ranges)]
+        s.rx_ranges = push(mkslice([]int, 0), rpair(lo, hi))
+        i := 0
+        for i < len(rest) {
+            s.rx_ranges = push(s.rx_ranges, rest[i])
+            i = i + 1
+        }
+    }
+    if eliciting != 0 {
+        s.ack_pending = 1
+    }
+    r.sp[spi] = s
+    return r
+}
+
+// sp_seen reports whether pn was already recorded (duplicate
+// suppression for coalesced/protected replays).
+fn sp_seen(r: Recov, spi: int, pn: int) -> bool {
+    return rlist_covers(r.sp[spi].rx_ranges, pn, pn + 1)
+}
+
+// sp_ack_frame builds the owed ACK frame (or a PADDING frame when
+// nothing is owed). Delay is encoded in 2^ack_delay_exponent units —
+// we advertise the default exponent 3 (8 units per ms).
+fn sp_ack_frame(r: Recov, spi: int, now: int) -> Frame {
+    s := r.sp[spi]
+    if s.ack_pending == 0 || s.largest_rx < 0 {
+        return mkframe(F_PADDING)
+    }
+    f := mkframe(F_ACK)
+    f.a = s.largest_rx
+    delay := now - s.largest_rx_t
+    if delay < 0 {
+        delay = 0
+    }
+    f.b = delay * 8 // exponent 3: units of 2^-3 ms — delay*8/ms
+    // convert the closed [lo,hi] rx set into descending [hi,lo] acks
+    f.aranges = mkslice([]int, 0)
+    i := len(s.rx_ranges) - 1
+    for i >= 0 {
+        f.aranges = push(f.aranges, arpair(s.rx_ranges[i][1] - 1, s.rx_ranges[i][0]))
+        i = i - 1
+    }
+    return f
+}
+
+// sp_ack_sent clears the owed-ack flag after an ACK frame leaves.
+fn sp_ack_sent(r: Recov, spi: int) -> Recov {
+    s := r.sp[spi]
+    s.ack_pending = 0
+    r.sp[spi] = s
+    return r
+}
+
+// ---- send accounting ------------------------------------------------------------
+// sp_take_pn allocates the space's next packet number.
+fn sp_take_pn(r: Recov, spi: int) -> Recov {
+    s := r.sp[spi]
+    s.next_pn = s.next_pn + 1
+    r.sp[spi] = s
+    return r
+}
+
+// sp_track records a sent packet. eliciting/in_flight drive the
+// congestion and PTO machinery per RFC 9002 §2.
+fn sp_track(r: Recov, spi: int, p: SentPkt) -> [Recov, err] {
+    s := r.sp[spi]
+    if len(s.sent) >= CAP_SENT_PKTS {
+        return r, errors.wrap("quic: sent-packet tracking exceeded", err_cap())
+    }
+    s.sent = push(s.sent, p)
+    if p.in_flight != 0 {
+        s.in_flight_here = s.in_flight_here + p.size
+        r.bytes_in_flight = r.bytes_in_flight + p.size
+    }
+    if p.eliciting != 0 {
+        r.last_eliciting = p.t
+        r.sp[spi] = s
+        return r, nil
+    }
+    r.sp[spi] = s
+    return r, nil
+}
+
+// ---- ack processing -------------------------------------------------------------
+// AckResult carries the outcome of one inbound ACK frame: the
+// updated book, the packets newly acknowledged (for retransmission-
+// buffer cleanup), and the packets newly declared lost (for
+// requeue).
+struct AckResult { r: Recov, acked: []SentPkt, lost: []SentPkt }
+
+// sp_on_ack processes one ACK frame's ranges for the space. It
+// walks the sent list once: matching entries move to acked (and
+// leave the flight count), unmatched entries are re-evaluated for
+// loss by packet- and time-threshold. The largest-acked frame's
+// RTT sample updates the estimator.
+fn sp_on_ack(r: Recov, spi: int, aranges: [][]int, delay_ms: int, now: int) -> AckResult {
+    res := AckResult{r: r, acked: mkslice(SentPkt, 0), lost: mkslice(SentPkt, 0)}
+    // the frame's [hi,lo] pairs fold into a [lo,hi) range set the
+    // covers-check can use
+    set := mkslice([]int, 0)
+    i := 0
+    for i < len(aranges) {
+        set = push(set, rpair(aranges[i][1], aranges[i][0] + 1))
+        i = i + 1
+    }
+    s := r.sp[spi]
+    keep := mkslice(SentPkt, 0)
+    largest_new := -1
+    i = 0
+    for i < len(s.sent) {
+        p := s.sent[i]
+        if rlist_covers(set, p.pn, p.pn + 1) {
+            res.acked = push(res.acked, p)
+            if p.pn > largest_new {
+                largest_new = p.pn
+            }
+            if p.in_flight != 0 {
+                s.in_flight_here = s.in_flight_here - p.size
+                res.r.bytes_in_flight = res.r.bytes_in_flight - p.size
+            }
+        } else {
+            keep = push(keep, p)
+        }
+        i = i + 1
+    }
+    s.sent = keep
+    if largest_new >= 0 {
+        if largest_new > s.largest_acked {
+            s.largest_acked = largest_new
+        }
+    }
+    r.sp[spi] = s
+    // RTT sample from the largest newly-acked packet
+    i = 0
+    for i < len(res.acked) {
+        if res.acked[i].pn == largest_new && res.acked[i].eliciting != 0 {
+            res.r = rtt_sample(res.r, now - res.acked[i].t, delay_ms)
+        }
+        i = i + 1
+    }
+    // congestion response to newly-acked in-flight bytes
+    res.r = cc_on_acked(res.r, res.acked, now)
+    // loss detection on the survivors
+    res = sp_detect_loss(res, spi, now)
+    res.r.pto_count = 0
+    return res
+}
+
+// rtt_sample folds one sample into the estimator (RFC 9002 §5.3).
+// ack_delay applies only when the sample exceeds min_rtt + the
+// peer's declared delay budget.
+fn rtt_sample(r: Recov, sample: int, delay_ms: int) -> Recov {
+    r.latest_rtt = sample
+    if r.first_rtt_t < 0 {
+        r.min_rtt = sample
+        r.smoothed_rtt = sample
+        r.rttvar = sample / 2
+        r.first_rtt_t = 0
+        return r
+    }
+    if sample < r.min_rtt {
+        r.min_rtt = sample
+    }
+    adj := sample
+    if adj - delay_ms > r.min_rtt {
+        adj = adj - delay_ms
+    }
+    delta := r.smoothed_rtt - adj
+    if delta < 0 {
+        delta = 0 - delta
+    }
+    r.rttvar = (3 * r.rttvar + delta) / 4
+    r.smoothed_rtt = (7 * r.smoothed_rtt + adj) / 8
+    return r
+}
+
+// ---- loss detection -------------------------------------------------------------
+// sp_detect_loss applies packet- and time-threshold loss to a
+// space's outstanding sent list (RFC 9002 §6.1). The loss timer is
+// set to the earliest still-alive candidate's expiry.
+fn sp_detect_loss(res: AckResult, spi: int, now: int) -> AckResult {
+    s := res.r.sp[spi]
+    s.loss_time = -1
+    if s.largest_acked < 0 {
+        res.r.sp[spi] = s
+        return res
+    }
+    delay := res.r.latest_rtt
+    if res.r.smoothed_rtt > delay {
+        delay = res.r.smoothed_rtt
+    }
+    delay = delay * 9 / 8 // kTimeThreshold
+    if delay < 1 {
+        delay = 1
+    }
+    keep := mkslice(SentPkt, 0)
+    i := 0
+    for i < len(s.sent) {
+        p := s.sent[i]
+        lost := 0
+        if p.pn <= s.largest_acked - K_PKT_THRESH {
+            lost = 1
+        }
+        if p.t <= now - delay {
+            lost = 1
+        }
+        if lost != 0 {
+            res.lost = push(res.lost, p)
+            if p.in_flight != 0 {
+                s.in_flight_here = s.in_flight_here - p.size
+                res.r.bytes_in_flight = res.r.bytes_in_flight - p.size
+            }
+        } else {
+            if p.in_flight != 0 && p.t + delay > now {
+                cand := p.t + delay
+                if s.loss_time < 0 || cand < s.loss_time {
+                    s.loss_time = cand
+                }
+            }
+            keep = push(keep, p)
+        }
+        i = i + 1
+    }
+    s.sent = keep
+    res.r.sp[spi] = s
+    if len(res.lost) > 0 {
+        res.r = cc_on_lost(res.r, res.lost, now)
+    }
+    return res
+}
+
+// ---- congestion control (NewReno, RFC 9002 §7) -----------------------------------
+fn cc_on_acked(r: Recov, acked: []SentPkt, now: int) -> Recov {
+    i := 0
+    for i < len(acked) {
+        p := acked[i]
+        if p.in_flight == 0 {
+            i = i + 1
+            continue
+        }
+        if p.t < r.recovery_start {
+            i = i + 1
+            continue
+        }
+        if r.cwnd < r.ssthresh {
+            // slow start: full increase per acked byte
+            r.cwnd = r.cwnd + p.size
+        } else {
+            // congestion avoidance: ~1 MSS per RTT
+            r.cwnd = r.cwnd + 1200 * p.size / r.cwnd
+        }
+        i = i + 1
+    }
+    return r
+}
+
+// cc_on_lost enters recovery on first loss: ssthresh halves the
+// window, the window collapses to it. Persistent congestion (the
+// whole span between first and last lost send exceeds the PTO)
+// floors the window instead (RFC 9002 §7.6).
+fn cc_on_lost(r: Recov, lost: []SentPkt, now: int) -> Recov {
+    first_t := -1
+    last_t := -1
+    i := 0
+    for i < len(lost) {
+        if first_t < 0 || lost[i].t < first_t {
+            first_t = lost[i].t
+        }
+        if lost[i].t > last_t {
+            last_t = lost[i].t
+        }
+        i = i + 1
+    }
+    if first_t < 0 {
+        return r
+    }
+    if last_t >= r.recovery_start {
+        r.ssthresh = r.cwnd / 2
+        if r.ssthresh < K_MIN_CWND {
+            r.ssthresh = K_MIN_CWND
+        }
+        r.cwnd = r.ssthresh
+        r.recovery_start = now
+    }
+    // persistent congestion: span larger than the PTO interval
+    pto := r.smoothed_rtt + 4 * r.rttvar
+    if pto < K_GRANULARITY {
+        pto = K_GRANULARITY
+    }
+    pto = pto + r.max_ack_delay
+    pto = pto * pow2(r.pto_count)
+    if last_t - first_t > pto {
+        r.cwnd = K_MIN_CWND
+    }
+    return r
+}
+
+// pow2 is 2^n — the language has no shifts.
+fn pow2(n: int) -> int {
+    v := 1
+    i := 0
+    for i < n {
+        v = v * 2
+        i = i + 1
+    }
+    return v
+}
+
+// ---- timers ----------------------------------------------------------------------
+// loss_deadline is the soonest outstanding loss timer (-1 none).
+fn loss_deadline(r: Recov) -> int {
+    d := -1
+    i := 0
+    for i < SP_COUNT {
+        if r.sp[i].loss_time >= 0 && (d < 0 || r.sp[i].loss_time < d) {
+            d = r.sp[i].loss_time
+        }
+        i = i + 1
+    }
+    return d
+}
+
+// pto_deadline is when the probe timer fires (-1 when nothing is
+// in flight and the handshake needs no probe).
+fn pto_deadline(r: Recov, handshake_keys_held: int) -> int {
+    if r.bytes_in_flight == 0 {
+        // with nothing in flight the PTO only matters before the
+        // handshake confirms (anti-deadlock probes)
+        if r.handshake_confirmed != 0 {
+            return -1
+        }
+        if handshake_keys_held == 0 {
+            return -1
+        }
+    }
+    base := r.smoothed_rtt + 4 * r.rttvar
+    if base < K_GRANULARITY {
+        base = K_GRANULARITY
+    }
+    if r.handshake_confirmed != 0 {
+        base = base + r.max_ack_delay
+    }
+    backoff := pow2(r.pto_count)
+    if r.pto_count > CAP_PTO_COUNT {
+        backoff = pow2(CAP_PTO_COUNT)
+    }
+    d := r.last_eliciting + base * backoff
+    // during the handshake phase the timer anchors to the earliest
+    // live space's last eliciting packet instead
+    if r.handshake_confirmed == 0 {
+        e := -1
+        i := 0
+        for i < SP_COUNT - 1 {
+            j := len(r.sp[i].sent) - 1
+            for j >= 0 {
+                if r.sp[i].sent[j].eliciting != 0 && (e < 0 || r.sp[i].sent[j].t < e) {
+                    e = r.sp[i].sent[j].t
+                }
+                j = j - 1
+            }
+            i = i + 1
+        }
+        if e >= 0 && e + base * backoff < d {
+            d = e + base * backoff
+        }
+    }
+    return d
+}
+
+// on_pto fires the probe timeout: backoff doubles (capped).
+fn on_pto(r: Recov) -> Recov {
+    if r.pto_count < CAP_PTO_COUNT + 2 {
+        r.pto_count = r.pto_count + 1
+    }
+    return r
+}
+
+// sp_discard drops a space's outstanding state when its keys retire
+// (Initial and Handshake discard — RFC 9002 §6.4 / RFC 9001 §4.9.1).
+fn sp_discard(r: Recov, spi: int) -> Recov {
+    s := r.sp[spi]
+    s.sent = mkslice(SentPkt, 0)
+    s.in_flight_here = 0
+    s.loss_time = -1
+    s.rx_ranges = mkslice([]int, 0)
+    s.ack_pending = 0
+    s.largest_acked = -1
+    s.largest_rx = -1
+    r.sp[spi] = s
+    r.pto_count = 0
+    return r
+}

@@ -84,18 +84,18 @@ fn next_pkt(d: []byte, off: int, scid_len: int) -> [Pkt, err] {
         return z, drop_err("empty")
     }
     b0 := d[off]
-    if b0 % 64 < 32 && b0 / 64 % 2 == 0 {
-        // fixed bit clear — a reserved-bit-greased packet; discard it
-        return z, drop_err("fixed bit clear")
-    }
     if b0 / 128 == 0 {
         // short header: 0b01SRKPP — DCID then packet number
+        if b0 / 64 % 2 == 0 {
+            // fixed bit clear — a reserved-bit-greased packet
+            return z, drop_err("fixed bit clear")
+        }
         z.form = 0
         if len(d) - off < 1 + scid_len {
             return z, drop_err("short header truncated")
         }
         z.dcid = d[off + 1:off + 1 + scid_len]
-        z.pn_off = off + 1 + scid_len
+        z.pn_off = 1 + scid_len // offset within raw (raw starts at off)
         z.pkt_len = len(d) - off
         z.raw = d[off:len(d)]
         return z, nil
@@ -107,7 +107,16 @@ fn next_pkt(d: []byte, off: int, scid_len: int) -> [Pkt, err] {
     }
     z.version = d[off + 1] * 16777216 + d[off + 2] * 65536 + d[off + 3] * 256 + d[off + 4]
     if z.version == 0 {
-        return z, drop_err("version-negotiation packet")
+        // version negotiation (RFC 9000 §6, RFC 9368): the rest of
+        // the datagram is the supported-version list — no type or
+        // length fields, and the first byte's low bits are arbitrary
+        // so the fixed bit does not apply
+        z.pkt_len = len(d) - off
+        z.raw = d[off:len(d)]
+        return z, nil
+    }
+    if b0 / 64 % 2 == 0 {
+        return z, drop_err("fixed bit clear")
     }
     z.ptype = b0 / 16 % 4
     r := mkrd(d)
@@ -145,13 +154,13 @@ fn next_pkt(d: []byte, off: int, scid_len: int) -> [Pkt, err] {
     if r.ok == 0 {
         return z, drop_err("initial/handshake header truncated")
     }
-    if ln < 20 {
-        // length must cover a 4-byte packet number plus the 16-byte
-        // tag at minimum (the pn field's encoded width is masked;
-        // the floor still bounds it)
+    if ln < 17 {
+        // length must cover the packet number plus the 16-byte tag
+        // — the floor is a 1-byte pn (the field's encoded width is
+        // masked at parse; the floor still bounds it)
         return z, drop_err("length under minimum")
     }
-    z.pn_off = r.p
+    z.pn_off = r.p - off // offset within raw (raw starts at off)
     if r.p + ln > len(d) {
         return z, drop_err("packet length overruns datagram")
     }

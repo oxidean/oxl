@@ -3612,7 +3612,7 @@ fn jgenall(g: mut G) -> str {
                         // only plain fns have a callable o_f_ entry —
                         // methods need a receiver, externs have no body,
                         // generics exist only as instantiations
-                        if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" {
+                        if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" && (len(g.only) == 0 || it_pkg(g, i) == g.only) {
                             qn := check.qname(g.its[i].mod, name)
                             cn := cname(qn)
                             sid := itoa(id)
@@ -3796,7 +3796,7 @@ fn jgenall(g: mut G) -> str {
 
 // emit_js is the library entry mirroring emit() — same CkRes in,
 // one ES-module text out.
-fn emit_js(r: own check.CkRes, testm: int) -> str {
+fn emit_js(r: own check.CkRes, testm: int, only: str) -> str {
     g := new(G)
     g.ck = r.ck
     g.its = r.items
@@ -3857,6 +3857,7 @@ fn emit_js(r: own check.CkRes, testm: int) -> str {
     g.inframe = 0
     g.maink = 0
     g.testm = testm
+    g.only = only
     g.units = mkslice(GUnit, 0)
     g.dpos = collections.map_new()
     g.dchain = mkslice(int, 0)

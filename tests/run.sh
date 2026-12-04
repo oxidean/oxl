@@ -4877,4 +4877,146 @@ else
     echo "  test-mem: no RSS sample on this platform — assert skipped"
 fi
 
+echo "== test driver flags (s13) =="
+# #247 — `oxl test --only-tests <pkg>` compiles each dir arg's full
+# closure but emits+runs only the named package's tests (the driver's
+# replacement for CI's "delete every sibling *_test.oxl" hack — the
+# fn-level filter drops imported packages' test_ fns from the binary
+# via G1 reachability); `--emit-only` stages the emitted source and
+# skips cc+exec so compile and run legs split.
+tfws="$scratch/tfws"
+mkdir -p "$tfws/dep" "$tfws/ta" "$tfws/tb"
+printf 'module tfw\n\noxl 0.3\n' > "$tfws/oxl.mod"
+cat > "$tfws/dep/dep.oxl" <<'EOF'
+package dep
+
+fn dep_ok() -> int {
+    return 7
+}
+EOF
+cat > "$tfws/dep/dep_test.oxl" <<'EOF'
+package dep
+
+import "std/testing"
+
+fn test_dep_helper() {
+    testing.expect(dep_ok() == 7, "dep helper")
+}
+EOF
+cat > "$tfws/ta/ta.oxl" <<'EOF'
+package ta
+
+import "tfw/dep"
+import "std/testing"
+
+fn test_ta_one() {
+    testing.expect(dep.dep_ok() == 7, "ta one")
+}
+EOF
+cat > "$tfws/ta/ta_test.oxl" <<'EOF'
+package ta
+
+import "std/testing"
+
+fn test_ta_two() {
+    testing.expect(2 > 1, "ta two")
+}
+EOF
+cat > "$tfws/tb/tb.oxl" <<'EOF'
+package tb
+
+import "tfw/dep"
+import "std/testing"
+
+fn test_tb_one() {
+    testing.expect(dep.dep_ok() == 7, "tb one")
+}
+EOF
+# baseline: the fan-out runs every package's tests, and an imported
+# package's *_test.oxl fns ride its dependents' runners
+out=$("$OXL" test "$tfws/ta" "$tfws/tb") || { printf '%s\n' "$out" >&2; echo "FAIL s13 baseline"; exit 1; }
+for t in test_ta_one test_ta_two test_tb_one test_dep_helper; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL s13 baseline: missing $t: $out"; exit 1; }
+done
+# --only-tests tb: ta's binary is never built and tb's runner filters
+# dep's test fn out — only tb's tests run
+out=$("$OXL" test "$tfws/ta" "$tfws/tb" --only-tests tb) || { printf '%s\n' "$out" >&2; echo "FAIL s13 only-tests"; exit 1; }
+grep -q "test_tb_one ... ok" <<<"$out" || { echo "FAIL s13 only-tests: missing test_tb_one: $out"; exit 1; }
+for t in test_ta_one test_ta_two test_dep_helper; do
+    grep -q "$t" <<<"$out" && { echo "FAIL s13 only-tests: $t ran: $out"; exit 1; }
+done
+# --only-tests ta on the single-package leg: ta's tests run, the
+# imported dep's test fn does not
+out=$("$OXL" test "$tfws/ta" --only-tests ta) || { printf '%s\n' "$out" >&2; echo "FAIL s13 only-tests single"; exit 1; }
+for t in test_ta_one test_ta_two; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL s13 only-tests single: missing $t: $out"; exit 1; }
+done
+grep -q "test_dep_helper" <<<"$out" && { echo "FAIL s13 only-tests single: dep test ran: $out"; exit 1; }
+# the = spelling parses the same way
+out=$("$OXL" test "$tfws/ta" "$tfws/tb" --only-tests=tb) || { printf '%s\n' "$out" >&2; echo "FAIL s13 only-tests="; exit 1; }
+grep -q "test_tb_one ... ok" <<<"$out" || { echo "FAIL s13 only-tests=: missing test_tb_one: $out"; exit 1; }
+grep -q "test_ta_one" <<<"$out" && { echo "FAIL s13 only-tests=: ta ran: $out"; exit 1; }
+# a flag matching no test package is a usage error, not a silent pass
+rc=0
+"$OXL" test "$tfws/ta" --only-tests nope >"$scratch/s13-nomatch.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 only-tests: unmatched flag passed"; exit 1; }
+grep -q "matches no package" "$scratch/s13-nomatch.out" \
+    || { echo "FAIL s13 only-tests: unmatched diag: $(cat "$scratch/s13-nomatch.out")"; exit 1; }
+rc=0
+"$OXL" test "$tfws/ta" --only-tests >"$scratch/s13-noval.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 only-tests: valueless flag passed"; exit 1; }
+rc=0
+"$OXL" build "$tfws/ta" --emit-only >"$scratch/s13-misuse.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 emit-only: build accepted the flag"; exit 1; }
+# --emit-only -o: the emitted C + runtime files stage at the spelled
+# path, no test runs; --only-tests composes (dep's test fn is absent
+# from the staged source)
+out=$("$OXL" test "$tfws/ta" --emit-only --only-tests ta -o "$scratch/ta_emit.c") \
+    || { printf '%s\n' "$out" >&2; echo "FAIL s13 emit-only -o"; exit 1; }
+emit_out=$(sed -n 's/^emitted \(.*\)$/\1/p' <<<"$out")
+[ -n "$emit_out" ] || { echo "FAIL s13 emit-only: no emitted line: $out"; exit 1; }
+# the driver prints the resolved path; normalize both spellings so a
+# POSIX $scratch and a resolved C:/ path compare equal on windows
+exp_emit=$(cygpath -m "$scratch/ta_emit.c" 2>/dev/null || printf '%s' "$scratch/ta_emit.c")
+got_emit=$(cygpath -m "$emit_out" 2>/dev/null || printf '%s' "$emit_out")
+[ "$got_emit" = "$exp_emit" ] || { echo "FAIL s13 emit-only: emitted $emit_out"; exit 1; }
+grep -q ' \.\.\. ' <<<"$out" && { echo "FAIL s13 emit-only: a test ran: $out"; exit 1; }
+[ -s "$scratch/ta_emit.c" ] || { echo "FAIL s13 emit-only: missing out.c"; exit 1; }
+[ -s "$scratch/rt.h" ] && [ -s "$scratch/rt.c" ] \
+    || { echo "FAIL s13 emit-only: runtime files not staged"; exit 1; }
+grep -q "o_f_test_ta_one" "$scratch/ta_emit.c" || { echo "FAIL s13 emit-only: ta test not emitted"; exit 1; }
+grep -q "test_dep_helper" "$scratch/ta_emit.c" \
+    && { echo "FAIL s13 emit-only: dep test emitted under --only-tests"; exit 1; }
+# --emit-only with no -o stages into a kept scratch dir and prints it
+out=$("$OXL" test "$tfws/tb" --emit-only) || { printf '%s\n' "$out" >&2; echo "FAIL s13 emit-only default"; exit 1; }
+staged=$(sed -n 's/^emitted \(.*\)$/\1/p' <<<"$out")
+[ -n "$staged" ] && [ -s "$staged" ] || { echo "FAIL s13 emit-only default: $out"; exit 1; }
+grep -q ' \.\.\. ' <<<"$out" && { echo "FAIL s13 emit-only default: a test ran: $out"; exit 1; }
+rm -rf "$(dirname "$staged")"
+# --emit-only -o with a multi-package fan-out is a usage error
+rc=0
+"$OXL" test "$tfws/ta" "$tfws/tb" --emit-only -o "$scratch/x.c" >"$scratch/s13-multi.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 emit-only: multi-package -o passed"; exit 1; }
+# -o basename colliding with a staged runtime file is a usage error —
+# the artifact would silently overwrite or be overwritten by rt.h/rt.c
+rc=0
+"$OXL" test "$tfws/ta" --emit-only -o "$scratch/rt.c" >"$scratch/s13-rtcol.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 emit-only: -o rt.c passed"; exit 1; }
+grep -q "collides with a staged runtime file" "$scratch/s13-rtcol.out" \
+    || { echo "FAIL s13 emit-only: rt.c diag: $(cat "$scratch/s13-rtcol.out")"; exit 1; }
+rc=0
+"$OXL" test "$tfws/ta" --emit-only -o "$scratch/rt.mjs" >"$scratch/s13-rtcol2.out" 2>&1 || rc=$?
+[ "$rc" != 0 ] || { echo "FAIL s13 emit-only: -o rt.mjs passed"; exit 1; }
+grep -q "collides with a staged runtime file" "$scratch/s13-rtcol2.out" \
+    || { echo "FAIL s13 emit-only: rt.mjs diag: $(cat "$scratch/s13-rtcol2.out")"; exit 1; }
+# --target llvm --emit-only stages .ll + rt.h/rt.c without invoking clang —
+# no toolchain gate stands between emit and the staged artifact
+rc=0
+"$OXL" test "$tfws/ta" --target llvm --emit-only -o "$scratch/llout/ta_emit.ll" >"$scratch/s13-ll.out" 2>&1 || rc=$?
+[ "$rc" = 0 ] || { echo "FAIL s13 emit-only llvm: $rc $(cat "$scratch/s13-ll.out")"; exit 1; }
+[ -s "$scratch/llout/ta_emit.ll" ] && [ -s "$scratch/llout/rt.h" ] && [ -s "$scratch/llout/rt.c" ] \
+    || { echo "FAIL s13 emit-only llvm: staged artifacts: $(ls "$scratch/llout" 2>/dev/null)"; exit 1; }
+head -1 "$scratch/llout/ta_emit.ll" | grep -q 'target\|;\|^!' \
+    || { echo "FAIL s13 emit-only llvm: not ll text"; exit 1; }
+
 echo "ALL TESTS PASSED"

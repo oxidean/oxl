@@ -7440,7 +7440,7 @@ fn lout_band(g: mut G, band: int) -> []str {
 // fnv wraps, vtabs, drops, and oxl_main. Every emitted artifact then
 // goes through the shared G1 mark — the module prints only what a
 // live root chain spells (lout_band's filter, spec §8).
-fn emit_llvm(r: own check.CkRes, testm: int, abiov: int) -> str {
+fn emit_llvm(r: own check.CkRes, testm: int, abiov: int, only: str) -> str {
     g := new(G)
     g.ck = r.ck
     g.its = r.items
@@ -7505,6 +7505,7 @@ fn emit_llvm(r: own check.CkRes, testm: int, abiov: int) -> str {
     g.inframe = 0
     g.maink = 0
     g.testm = testm
+    g.only = only
     g.drop_tys = mkslice(str, 0)
     g.drop_word = 0
     g.drop_slice = 0
@@ -7749,7 +7750,7 @@ fn emit_llvm(r: own check.CkRes, testm: int, abiov: int) -> str {
             if check.nk(g.its[i].node) == 24 {
                 match g.its[i].node {
                     parser.Node.Fn{ex, name, recv, typarams} => {
-                        if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" {
+                        if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" && (len(g.only) == 0 || it_pkg(g, i) == g.only) {
                             qn := check.qname(g.its[i].mod, name)
                             cn := cname(qn)
                             // run the test on a spawned task — a trap

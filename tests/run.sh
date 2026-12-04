@@ -549,6 +549,36 @@ printf '%s\n' "$out" >&2
 for t in test_grpc_frame_decode_and_limits test_grpc_metadata_and_target_validation test_grpc_goaway_maps_unprocessed_stream_unavailable test_grpc_send_respects_peer_window_and_maps_deadlines; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL gRPC wire unit: $out"; exit 1; }
 done
+out=$("$TB/tests__quic_varint_test$EXE") || { echo "FAIL QUIC varint: $out"; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_quic_varint_rfc_vectors test_quic_varint_boundaries test_quic_varint_encode test_quic_reader_bounded; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC varint: $out"; exit 1; }
+done
+out=$("$TB/tests__quic_frame_test$EXE") || { echo "FAIL QUIC frame/stream: $out"; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_frame_roundtrips test_frame_negative test_crypto_send_queue test_crypto_recv_reassembly test_streams test_stream_final_size_negative; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC frame/stream: $out"; exit 1; }
+done
+out=$("$TB/tests__quic_protection_test$EXE") || { echo "FAIL QUIC protection: $out"; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_quic_initial_key_vectors test_quic_client_initial_vector test_quic_server_initial_vector test_quic_retry_vector test_quic_chacha_short_vector test_quic_pn_decode test_quic_protection_negative; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC protection: $out"; exit 1; }
+done
+out=$("$TB/tests__quic_recovery_test$EXE") || { echo "FAIL QUIC recovery: $out"; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_ack_generation test_ack_and_rtt test_loss_packet_threshold test_loss_time_threshold test_pto_backoff test_space_discard test_persistent_congestion; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC recovery: $out"; exit 1; }
+done
+out=$("$TB/tests__quic_tparams_test$EXE") || { echo "FAIL QUIC tparams: $out"; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_tp_client_roundtrip test_tp_validate_happy test_tp_validate_missing_scid test_tp_validate_scid_mismatch test_tp_validate_retry_coupling test_tp_validate_ranges test_tp_parse_malformed test_tp_versions_echo; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC tparams: $out"; exit 1; }
+done
+out=$("$TB/tests__quic_conn_test$EXE") || { echo "FAIL QUIC conn: $out"; exit 1; }
+printf '%s\n' "$out" >&2
+for t in test_conn_handshake_replay; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC conn: $out"; exit 1; }
+done
 if command -v node >/dev/null 2>&1; then
     h2_port=$((30000 + RANDOM % 15000))
     h2_tls_port=$((h2_port + 1))

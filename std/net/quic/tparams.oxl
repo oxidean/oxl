@@ -1,0 +1,248 @@
+package quic
+
+// tparams.oxl — typed transport parameters (RFC 9000 §18.2) over
+// the tls.Qtp container codec. The client encodes its
+// advertisements into cfg.quic_tp for ClientHello; the server's
+// EncryptedExtensions carries its set back, decoded and validated
+// here: initial_source_connection_id always, and after a Retry
+// both original_destination_connection_id and
+// retry_source_connection_id — a missing or mismatched one is a
+// TRANSPORT_PARAMETER connection error, not a soft fallback.
+import "std/errors"
+
+import "std/net/tls"
+
+// transport parameter ids (RFC 9000 §18.2)
+let TP_ODCID = 0 // original_destination_connection_id
+
+let TP_MAX_IDLE = 1
+
+let TP_RESET_TOK = 2 // stateless_reset_token
+
+let TP_MAX_UDP = 3
+
+let TP_MAX_DATA = 4
+
+let TP_SD_BIDI_LOCAL = 5
+
+let TP_SD_BIDI_REMOTE = 6
+
+let TP_SD_UNI = 7
+
+let TP_MS_BIDI = 8
+
+let TP_MS_UNI = 9
+
+let TP_ACK_EXP = 10
+
+let TP_MAX_ACK_DELAY = 11
+
+let TP_MIGRATION_OFF = 12
+
+let TP_PREF_ADDR = 13
+
+let TP_ACT_CID_LIM = 14
+
+let TP_INITIAL_SCID = 15
+
+let TP_RETRY_SCID = 16
+
+let TP_VERSIONS = 17 // RFC 9368 version_information
+
+// PeerTP is the server's decoded parameter set — fields default to
+// their RFC-defined defaults, has_* marks wire presence.
+struct PeerTP {
+    scid: []byte, // initial_source_connection_id (required)
+    odcid: []byte, // original_destination_connection_id
+    retry_scid: []byte,
+    reset_tok: []byte, // stateless_reset_token (16 bytes)
+    max_idle: int,
+    max_udp: int,
+    ack_exp: int,
+    max_ack_delay: int,
+    act_cid_lim: int,
+    max_data: int,
+    sd_bidi_local: int,
+    sd_bidi_remote: int,
+    sd_uni: int,
+    ms_bidi: int,
+    ms_uni: int,
+    mig_off: int,
+    has_scid: int,
+    has_odcid: int,
+    has_retry_scid: int,
+    has_vers: int,
+    vers_chosen: int,
+    vers_other: []int,
+}
+
+fn peer_tp_zero() -> PeerTP {
+    return PeerTP{scid: nil, odcid: nil, retry_scid: nil, reset_tok: nil, max_idle: 0, max_udp: 65527, ack_exp: 3, max_ack_delay: 25, act_cid_lim: 2, max_data: 0, sd_bidi_local: 0, sd_bidi_remote: 0, sd_uni: 0, ms_bidi: 0, ms_uni: 0, mig_off: 0, has_scid: 0, has_odcid: 0, has_retry_scid: 0, has_vers: 0, vers_chosen: 0, vers_other: mkslice(int, 0)}
+}
+
+// tpv decodes a varint-valued parameter (empty = 0).
+fn tpv(v: []byte) -> int {
+    if len(v) == 0 {
+        return 0
+    }
+    q := tls.qvarint_get(v, 0)
+    return q.v
+}
+
+// tp_err wraps a validation failure — the conn maps it to
+// E_TRANSPORT_PARAMETER.
+fn tp_err(msg: str) -> err {
+    return errors.wrap("quic: transport parameter: " + msg, err_proto())
+}
+
+// tp_parse decodes the peer's quic_transport_parameters payload.
+// Malformed container input (duplicate ids, truncation) was already
+// rejected by tls.qtp_decode in the driver; this pass applies the
+// typed reads and presence rules.
+fn tp_parse(raw: []byte) -> [PeerTP, err] {
+    p := peer_tp_zero()
+    [list, e] = tls.qtp_decode(raw)
+    if e != nil {
+        return p, errors.wrap("quic: transport parameter decode", e)
+    }
+    i := 0
+    for i < len(list) {
+        q := list[i]
+        if q.id == TP_ODCID {
+            p.odcid = q.val
+            p.has_odcid = 1
+        } else if q.id == TP_MAX_IDLE {
+            p.max_idle = tpv(q.val)
+        } else if q.id == TP_RESET_TOK {
+            if len(q.val) != 16 {
+                return p, tp_err("stateless_reset_token not 16 bytes")
+            }
+            p.reset_tok = q.val
+        } else if q.id == TP_MAX_UDP {
+            p.max_udp = tpv(q.val)
+        } else if q.id == TP_MAX_DATA {
+            p.max_data = tpv(q.val)
+        } else if q.id == TP_SD_BIDI_LOCAL {
+            p.sd_bidi_local = tpv(q.val)
+        } else if q.id == TP_SD_BIDI_REMOTE {
+            p.sd_bidi_remote = tpv(q.val)
+        } else if q.id == TP_SD_UNI {
+            p.sd_uni = tpv(q.val)
+        } else if q.id == TP_MS_BIDI {
+            p.ms_bidi = tpv(q.val)
+        } else if q.id == TP_MS_UNI {
+            p.ms_uni = tpv(q.val)
+        } else if q.id == TP_ACK_EXP {
+            p.ack_exp = tpv(q.val)
+        } else if q.id == TP_MAX_ACK_DELAY {
+            p.max_ack_delay = tpv(q.val)
+        } else if q.id == TP_MIGRATION_OFF {
+            p.mig_off = 1
+        } else if q.id == TP_PREF_ADDR {
+            // accepted but ignored — we never migrate
+        } else if q.id == TP_ACT_CID_LIM {
+            p.act_cid_lim = tpv(q.val)
+        } else if q.id == TP_INITIAL_SCID {
+            p.scid = q.val
+            p.has_scid = 1
+        } else if q.id == TP_RETRY_SCID {
+            p.retry_scid = q.val
+            p.has_retry_scid = 1
+        } else if q.id == TP_VERSIONS {
+            if len(q.val) < 4 || len(q.val) % 4 != 0 {
+                return p, tp_err("version_information malformed")
+            }
+            p.has_vers = 1
+            r := mkrd(q.val)
+            p.vers_chosen = r.u32()
+            for r.left() >= 4 {
+                p.vers_other = push(p.vers_other, r.u32())
+            }
+        } else if q.id % 31 == 0 && q.id > 31 {
+            // grease — RFC 9000 §18.1 reserves id*31+31... the
+            // reserved space is 31*N; any other unknown id is also
+            // legal to ignore per §18
+        }
+        i = i + 1
+    }
+    return p, nil
+}
+
+// tp_validate applies the RFC 9000 §7.3/§7.4 requirements after a
+// server's parameter set lands: initial_source_connection_id must
+// be present and match the SCID the server used on its packets;
+// after a Retry both original_destination_connection_id (matching
+// what we first sent) and retry_source_connection_id (matching the
+// Retry's SCID) are mandatory. Version negotiation is checked too
+// when the server echoes version_information.
+fn tp_validate(p: PeerTP, server_scid: []byte, odcid: []byte, retry_scid: []byte, ver: int) -> err {
+    if p.has_scid == 0 {
+        return tp_err("missing initial_source_connection_id")
+    }
+    if !bequal(p.scid, server_scid) {
+        return tp_err("initial_source_connection_id mismatch")
+    }
+    if p.act_cid_lim < 2 {
+        return tp_err("active_connection_id_limit under 2")
+    }
+    if p.max_udp < 1200 || p.max_udp > 65527 {
+        return tp_err("max_udp_payload_size out of range")
+    }
+    if p.ack_exp > 20 {
+        return tp_err("ack_delay_exponent over 20")
+    }
+    if p.max_ack_delay > 16383 {
+        return tp_err("max_ack_delay over 2^14")
+    }
+    if len(retry_scid) > 0 {
+        if p.has_odcid == 0 {
+            return tp_err("missing original_destination_connection_id")
+        }
+        if !bequal(p.odcid, odcid) {
+            return tp_err("original_destination_connection_id mismatch")
+        }
+        if p.has_retry_scid == 0 {
+            return tp_err("missing retry_source_connection_id")
+        }
+        if !bequal(p.retry_scid, retry_scid) {
+            return tp_err("retry_source_connection_id mismatch")
+        }
+    }
+    if p.has_vers != 0 && p.vers_chosen != ver {
+        return tp_err("version_information chosen mismatch")
+    }
+    return nil
+}
+
+// ---- outbound ------------------------------------------------------------------
+// tpv_wrap encodes one varint-valued parameter.
+fn tpv_wrap(id: int, v: int) -> tls.Qtp {
+    w := mkwr()
+    w.vput(v)
+    return tls.Qtp{id: id, val: w.b}
+}
+
+// tp_client builds the client's parameter list for cfg.quic_tp:
+// our SCID, idle/flow-control advertisements, ack-delay exponent 3
+// (the encoding sp_ack_frame uses), active cid limit, migration
+// disabled, and RFC 9368 version_information listing v1.
+fn tp_client(scid: []byte, max_idle: int, max_data: int, sd_bidi: int, sd_uni: int, ms_bidi: int, ms_uni: int) -> []tls.Qtp {
+    out := mkslice(tls.Qtp, 0)
+    out = push(out, tls.Qtp{id: TP_INITIAL_SCID, val: dup(scid)})
+    out = push(out, tpv_wrap(TP_MAX_IDLE, max_idle))
+    out = push(out, tpv_wrap(TP_MAX_UDP, MAX_DGRAM))
+    out = push(out, tpv_wrap(TP_MAX_DATA, max_data))
+    out = push(out, tpv_wrap(TP_SD_BIDI_LOCAL, sd_bidi))
+    out = push(out, tpv_wrap(TP_SD_BIDI_REMOTE, sd_bidi))
+    out = push(out, tpv_wrap(TP_SD_UNI, sd_uni))
+    out = push(out, tpv_wrap(TP_MS_BIDI, ms_bidi))
+    out = push(out, tpv_wrap(TP_MS_UNI, ms_uni))
+    out = push(out, tpv_wrap(TP_ACK_EXP, 3))
+    out = push(out, tpv_wrap(TP_MAX_ACK_DELAY, 25))
+    out = push(out, tpv_wrap(TP_ACT_CID_LIM, CAP_PEER_CIDS))
+    out = push(out, tls.Qtp{id: TP_MIGRATION_OFF, val: mkslice(byte, 0)})
+    vw := mkwr()
+    vw.u32(QV1)
+    out = push(out, tls.Qtp{id: TP_VERSIONS, val: vw.b})
+    return out
+}

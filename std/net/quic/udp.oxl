@@ -1,0 +1,198 @@
+package quic
+
+// udp.oxl — Conn: a QConn bound to a net.UDPConn — the public
+// client surface. The adapter owns the socket and the clock:
+// pump() services timers and flushes staged datagrams, poll()
+// bounds a receive wait by the earliest protocol deadline. Stream
+// operations delegate to the state machine; PacketConn internals
+// never cross the boundary (per the WI-0024 contract).
+import "std/errors"
+
+import "std/net"
+
+import "std/net/tls"
+
+/// Conn is a QUIC client connection over a connected UDP socket.
+/// Zero value is unusable — dial_udp builds it.
+struct Conn {
+    u: net.UDPConn,
+    q: QConn,
+    buf: []byte, // receive scratch — one datagram per read
+}
+
+/// dial_udp opens a connected UDP socket to host:port and starts
+/// the QUIC+TLS 1.3 handshake — the ClientHello flight is emitted
+/// and flushed before return. Drive the handshake with poll()/
+/// pump() until established() (or failed()); alpn() reports the
+/// negotiated protocol after EVQ_CONN.
+fn dial_udp(host: str, port: int, cfg: tls.Config) -> [Conn, err] {
+    z := Conn{u: net.badudp(), q: badconn(), buf: nil}
+    [u, ue] = net.dial_udp(host, port)
+    if ue != nil {
+        return z, ue
+    }
+    [q, qe] = dial(cfg, 8)
+    if qe != nil {
+        u.close()
+        return z, qe
+    }
+    z = Conn{u: u, q: q, buf: mkslice(byte, MAX_DGRAM)}
+    z.q = drive(z.q, now_ms())
+    fe := z.flush()
+    if fe != nil {
+        u.close()
+        z.u = net.badudp()
+        return z, fe
+    }
+    return z, nil
+}
+
+// badconn is a dead conn for dial_udp's error returns — its state
+// is QS_CLOSED so every accessor reports terminal.
+fn badconn() -> QConn {
+    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    return q
+}
+
+// flush writes every staged datagram — partial failures stop the
+// drain; outq retains what could not be sent.
+fn (c mut Conn) flush() -> err {
+    for len(c.q.outq) > 0 {
+        dg := out_peek(c.q)
+        [n, we] = c.u.write(dg)
+        if we != nil {
+            return errors.wrap("quic: udp write", we)
+        }
+        if n != len(dg) {
+            return errors.new("quic: udp write: short datagram")
+        }
+        c.q = out_next(c.q)
+    }
+    return nil
+}
+
+/// pump services timers and flushes staged datagrams — call it
+/// after a poll() deadline expires and after any stream op.
+fn (c mut Conn) pump() -> err {
+    c.q = drive(c.q, now_ms())
+    return c.flush()
+}
+
+/// poll waits up to tmo_ms for an inbound datagram, feeds it to
+/// the state machine, then pumps. The wait is additionally bounded
+/// by the earliest protocol deadline (loss/PTO/drain/idle), so a
+/// nil return can mean "timer tick" as well as "packet handled" —
+/// an expired wait is not an error. Socket failures and protocol
+/// fatals surface via failed()/closed()/next_event().
+fn (c mut Conn) poll(tmo_ms: int) -> err {
+    now := now_ms()
+    budget := tmo_ms
+    dl := next_deadline(c.q, now)
+    if dl >= 0 {
+        rem := dl - now
+        if rem < 0 {
+            rem = 0
+        }
+        if rem < budget {
+            budget = rem
+        }
+    }
+    de := c.u.set_recv_deadline_ms(budget)
+    if de != nil {
+        return de
+    }
+    [n, re] = c.u.read(c.buf)
+    if re != nil {
+        if !net.is_timeout(re) {
+            return errors.wrap("quic: udp read", re)
+        }
+    } else if n > 0 {
+        // dup: the state machine may retain payload slices in
+        // reassembly buffers — they must not alias the scratch buf
+        c.q = feed(c.q, dup(c.buf[0:n]), now)
+    }
+    c.q = drive(c.q, now_ms())
+    return c.flush()
+}
+
+/// next_event pops the oldest consumer event — kind 0 means none
+/// pending. EVQ_CONN marks establishment (alpn() live), EVQ_STREAM
+/// carries inbound bytes on sid, EVQ_FIN its FIN, EVQ_CLOSE the
+/// peer's CONNECTION_CLOSE, EVQ_FAIL a local fatal.
+fn (c mut Conn) next_event() -> QEv {
+    ev := next_event(c.q)
+    c.q = pop_event(c.q)
+    return ev
+}
+
+/// open_stream opens a bidirectional (uni=0) or unidirectional
+/// stream and returns its id. Honors the peer's advertised stream
+/// caps — over-limit returns a stream error.
+fn (c mut Conn) open_stream(uni: int) -> [int, err] {
+    [op, e] = open_stream(c.q, uni)
+    c.q = op.q
+    if e != nil {
+        return -1, e
+    }
+    return op.sid, nil
+}
+
+/// write_stream queues app bytes on sid — fin=1 half-closes the
+/// send side. Bounded by the stream send cap.
+fn (c mut Conn) write_stream(sid: int, data: []byte, fin: int) -> err {
+    [q2, e] = write_stream(c.q, sid, data, fin)
+    c.q = q2
+    return e
+}
+
+/// read_stream drains sid's contiguous inbound bytes — fin is set
+/// when the consumed range includes the stream's final size.
+fn (c mut Conn) read_stream(sid: int) -> SRead {
+    r := read_stream(c.q, sid)
+    c.q = stream_read_apply(c.q, r)
+    return r
+}
+
+/// established reports handshake completion — after the EVQ_CONN
+/// event the peer's transport parameters and ALPN are live.
+fn (c ref Conn) established() -> bool {
+    return established(c.q)
+}
+
+/// alpn reports the negotiated ALPN string ("" before EVQ_CONN or
+/// when the server offered none).
+fn (c ref Conn) alpn() -> str {
+    return alpn_of(c.q)
+}
+
+/// failed reports a locally-detected fatal condition — err_msg
+/// carries the cause; the connection drains then reports closed().
+fn (c ref Conn) failed() -> bool {
+    return len(c.q.err_msg) > 0
+}
+
+/// err_msg is the fatal cause ("" unless failed()).
+fn (c ref Conn) err_msg() -> str {
+    return c.q.err_msg
+}
+
+/// closed reports terminal state — a drained close or a fatal.
+fn (c ref Conn) closed() -> bool {
+    return c.q.state == QS_CLOSED
+}
+
+/// close begins a clean shutdown — CONNECTION_CLOSE is sent and
+/// the connection drains per RFC 9000 §10.2; poll() keeps it
+/// moving until closed().
+fn (c mut Conn) close(code: int, reason: str) -> err {
+    c.q = qclose(c.q, code, reason, now_ms())
+    c.q = drive(c.q, now_ms())
+    return c.flush()
+}
+
+/// shutdown closes the socket — after a drained close, or for an
+/// abortive teardown that skips the drain.
+fn (c mut Conn) shutdown() -> err {
+    c.q = stop_drv(c.q)
+    return c.u.close()
+}

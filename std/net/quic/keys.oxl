@@ -138,3 +138,8 @@ fn hp_mask(k: QKeys, sample: []byte) -> [own []byte, err] {
     a.encrypt_block(out, sample)
     return new(out), nil
 }
+
+// mkqkeys is the uninstalled keyset — suite 0 arms no protection.
+fn mkqkeys() -> QKeys {
+    return QKeys{suite: 0, secret: nil, key: nil, iv: nil, hp: nil}
+}

@@ -1,0 +1,1109 @@
+package quic
+
+// uconn.oxl — QConn: the client-side connection state machine. It
+// owns no socket — feed() consumes one UDP datagram, drive()
+// services the TLS driver and timers and stages outbound datagrams
+// in outq; the adapter (udp.oxl) shuttles bytes and the clock.
+// Every protocol-fatal path funnels through fail(), which emits a
+// CONNECTION_CLOSE in the highest armed level and drains — the
+// peer sees a clean close, the consumer sees one EVQ_FAIL event.
+import "std/crypto/rand"
+
+import "std/errors"
+
+import "std/net/tls"
+
+// ---- connection states ------------------------------------------------------------
+let QS_FLIGHT = 1 // handshake in flight
+
+let QS_ESTAB = 2 // handshake confirmed, 1-RTT live
+
+let QS_CLOSING = 3 // CONNECTION_CLOSE sent — drain then dead
+
+let QS_DRAIN = 4 // peer's CONNECTION_CLOSE received
+
+let QS_CLOSED = 5 // terminal
+
+// consumer event kinds
+let EVQ_CONN = 1 // established — alpn/peer params live
+
+let EVQ_STREAM = 2 // sid carries new contiguous data (drain via stream_read)
+
+let EVQ_FIN = 3 // sid's FIN was consumed by the app
+
+let EVQ_CLOSE = 4 // peer CONNECTION_CLOSE — code/reason on the conn
+
+let EVQ_FAIL = 5 // local fatal — connection is dead
+
+let EVQ_TOKEN = 6 // NEW_TOKEN resumption token retained
+
+struct QEv { kind: int, sid: int }
+
+// ---- the connection -----------------------------------------------------------------
+struct QConn {
+    d: own tls.HDrive, // the TLS 1.3 driver (nil only in hand-built test conns)
+    cfg: tls.Config, // retained for a possible Retry restart
+    // connection identity
+    dcid: []byte, // peer CID — packets' DCID field
+    scid: []byte, // our CID — packets' SCID field
+    odcid: []byte, // first DCID — Retry validation anchor
+    retry_scid: []byte, // the Retry's SCID (empty = no retry)
+    peer_scid: []byte, // server SCID from its packets — tp check
+    token: []byte,
+    version: int,
+    state: int,
+    // packet protection: tx/rx keysets per space (suite==0 uninstalled)
+    ktx: []QKeys,
+    krx: []QKeys,
+    kphase: int, // current app key phase bit
+    // CRYPTO plumbing per space
+    cs: []CSend,
+    cr: []CRecv,
+    recov: Recov,
+    streams: Streams,
+    pending: []Frame, // retransmittable app-level frames owed
+    outq: [][]byte, // staged datagrams for the adapter
+    events: []QEv, // consumer events (capped)
+    peer: PeerTP,
+    rst_toks: [][]byte, // stateless-reset tokens known for our CIDs
+    peer_cids: [][]byte, // server-issued cids by sequence index
+    peer_toks: [][]byte, // their reset tokens
+    new_tok: []byte, // NEW_TOKEN resumption token retained
+    // bookkeeping
+    tp_required: int, // require peer transport parameters (1 strict)
+    hs_done: int, // HANDSHAKE_DONE received
+    i_disc: int, // initial keys retired
+    h_disc: int, // handshake keys retired
+    probe_init: int, // PTO owes an Initial probe
+    probe_hs: int, // PTO owes a Handshake probe
+    drain_until: int,
+    close_code: int,
+    close_frame: int,
+    close_reason: []byte,
+    app_close: int,
+    last_rx: int,
+    last_tx: int,
+    idle_ms: int,
+    err_msg: str,
+    m_s: [][]int, // stream retransmit marks for the packet in build
+    m_f: []Frame, // retransmittable frames for the packet in build
+}
+
+// ---- dial -----------------------------------------------------------------------------
+// dial starts a QUIC client connection: scid_len-byte local CID
+// (clamped to 0..20), fresh 8-byte initial DCID, client transport
+// parameters folded into cfg.quic_tp, the TLS driver spawned, and
+// Initial keys derived from the DCID. The first drive() emits the
+// ClientHello-carrying datagram.
+fn dial(cfg: tls.Config, scid_len: int) -> [QConn, err] {
+    return dialx(cfg, scid_len, 1)
+}
+
+// dialx is dial with the transport-parameter offer switch — a
+// production dial always offers them (set_tp=1); the scripted-
+// fixture test replays a pre-QUIC TLS capture whose transcript
+// predates the extension, so it dials with set_tp=0 AND relaxes
+// tp_required. Real peer tps are always validated when they land.
+fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
+    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    if scid_len < 0 || scid_len > 20 {
+        return z, errors.wrap("quic: scid length out of range", err_proto())
+    }
+    [scid, e] = rand.bytes(scid_len)
+    if e != nil {
+        return z, e
+    }
+    z.scid = scid[0:len(scid)]
+    [dcid, e2] = rand.bytes(8)
+    if e2 != nil {
+        return z, e2
+    }
+    z.dcid = dcid[0:len(dcid)]
+    z.odcid = dup(z.dcid)
+    // advertise our receive-side budgets
+    if set_tp != 0 {
+        tpenc := tls.qtp_encode(tp_client(z.scid, z.idle_ms, 1048576, 262144, 262144, 100, 3))
+        cfg.quic_tp = tpenc[0:len(tpenc)]
+    }
+    z.cfg = cfg
+    [hd, e3] = tls.hs13_new(cfg)
+    if e3 != nil {
+        return z, errors.wrap("quic: tls driver", e3)
+    }
+    z.d = hd
+    // streams: send limits unknown until the peer's tp lands — open
+    // with the receive advertisements we just encoded
+    z.streams = streams_new(0, 1048576, 0, 262144, 0, 0)
+    z.streams.our_max_bidi = 100
+    z.streams.our_max_uni = 3
+    // Initial keys: AES-128-GCM over the DCID-derived secret
+    [ik, e4] = tls.quic_initial_secrets(z.dcid)
+    if e4 != nil {
+        return z, e4
+    }
+    z.ktx = mkslice(QKeys, SP_COUNT)
+    z.krx = mkslice(QKeys, SP_COUNT)
+    [k1, e5] = initial_derive(ik.client)
+    if e5 != nil {
+        return z, e5
+    }
+    [k2, e6] = initial_derive(ik.server)
+    if e6 != nil {
+        return z, e6
+    }
+    z.ktx[SP_INITIAL] = k1
+    z.krx[SP_INITIAL] = k2
+    z.cs = mkslice(CSend, SP_COUNT)
+    z.cr = mkslice(CRecv, SP_COUNT)
+    i := 0
+    for i < SP_COUNT {
+        z.cs[i] = csend_new()
+        z.cr[i] = crecv_new()
+        i = i + 1
+    }
+    z.state = QS_FLIGHT
+    return z, nil
+}
+
+// ---- events and datagram out ----------------------------------------------------------
+// next_event pops the oldest consumer event (kind==0 when empty).
+fn next_event(q: QConn) -> QEv {
+    if len(q.events) == 0 {
+        return QEv{kind: 0, sid: 0}
+    }
+    ev := q.events[0]
+    return ev
+}
+
+// pop_event is next_event plus removal — value-out like the rest.
+fn pop_event(q: QConn) -> QConn {
+    if len(q.events) > 0 {
+        q.events = q.events[1:len(q.events)]
+    }
+    return q
+}
+
+// qevent appends a consumer event, bounded by CAP_EVENTS.
+fn qevent(q: QConn, kind: int, sid: int) -> QConn {
+    if len(q.events) < CAP_EVENTS {
+        q.events = push(q.events, QEv{kind: kind, sid: sid})
+    }
+    return q
+}
+
+// out_next pops the oldest staged datagram (empty when none).
+fn out_next(q: QConn) -> QConn {
+    if len(q.outq) > 0 {
+        q.outq = q.outq[1:len(q.outq)]
+    }
+    return q
+}
+
+fn out_peek(q: QConn) -> []byte {
+    if len(q.outq) == 0 {
+        return nil
+    }
+    return q.outq[0]
+}
+
+// stop_drv kills the TLS driver task once the conn no longer
+// consumes its events — every terminal path (fail, peer close,
+// drain expiry, idle timeout) must run it, else the parked task
+// pins the runtime's shutdown join forever.
+fn stop_drv(q: QConn) -> QConn {
+    if q.d != nil {
+        q.d.close()
+    }
+    return q
+}
+
+// ---- failure --------------------------------------------------------------------------
+// fail latches a connection-fatal condition: queue the close, drain,
+// surface one EVQ_FAIL.
+fn fail(q: QConn, code: int, ftype: int, msg: str, now: int) -> QConn {
+    if q.state == QS_CLOSED || q.state == QS_DRAIN || q.state == QS_CLOSING {
+        return q
+    }
+    q.state = QS_CLOSING
+    q.close_code = code
+    q.close_frame = ftype
+    q.err_msg = msg
+    // drain period: three PTOs (RFC 9000 §10.2)
+    base := q.recov.smoothed_rtt + 4 * q.recov.rttvar + q.recov.max_ack_delay
+    if base < 1 {
+        base = 1
+    }
+    q.drain_until = now + 3 * base
+    q = qevent(q, EVQ_FAIL, 0)
+    return stop_drv(q)
+}
+
+// ---- inbound ----------------------------------------------------------------------------
+// feed consumes one UDP datagram. Malformed packets drop silently
+// (that's the wire's job); only a protocol violation fails the
+// connection. Returns the updated conn — errors are surfaced via
+// the event queue / state, not this return.
+fn feed(q: QConn, d: []byte, now: int) -> QConn {
+    if q.state == QS_DRAIN || q.state == QS_CLOSED {
+        return q // draining: discard silently
+    }
+    off := 0
+    for off < len(d) {
+        [pk, e] = next_pkt(d, off, len(q.scid))
+        off = off + 1
+        if e != nil {
+            // unparseable trailing bytes end the walk
+            return q
+        }
+        off = off + pk.pkt_len - 1
+        q = feed_pkt(q, pk, d, now)
+        if q.state == QS_DRAIN || q.state == QS_CLOSED {
+            return q
+        }
+    }
+    return q
+}
+
+// feed_pkt dispatches one parsed packet header.
+fn feed_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
+    // version negotiation — version 0 never parses as a packet
+    if pk.form == 1 && pk.version == 0 {
+        vs := vn_versions(dg)
+        if !has_version(vs, QV1) {
+            q = fail(q, E_PROTOCOL_VIOLATION, 0, "no mutually supported version", now)
+        }
+        return q
+    }
+    if pk.form == 1 && pk.version != q.version {
+        return q // unsupported version — drop
+    }
+    if pk.form == 1 && pk.ptype == PT_RETRY {
+        return feed_retry(q, pk, now)
+    }
+    // DCID must be one of ours (we issued exactly one)
+    if len(pk.dcid) != len(q.scid) || !bequal(pk.dcid, q.scid) {
+        // not addressed to us — drop (could be a stale or reset packet)
+        if is_stateless_reset(dg, q.rst_toks) {
+            q = fail(q, E_NO_ERROR, 0, "stateless reset", now)
+        }
+        return q
+    }
+    if pk.ptype == PT_INITIAL || pk.ptype == PT_HANDSHAKE {
+        spi := pk.ptype
+        if pk.ptype == PT_HANDSHAKE {
+            spi = SP_HANDSHAKE
+        }
+        if len(q.peer_scid) == 0 && len(pk.scid) > 0 {
+            q.peer_scid = dup(pk.scid)
+        }
+        return open_space_pkt(q, pk, spi, now)
+    }
+    if pk.ptype == PT_SHORT {
+        return open_app_pkt(q, pk, dg, now)
+    }
+    // 0-RTT addressed to a client is meaningless — drop
+    return q
+}
+
+// feed_retry validates and applies a Retry packet: at most one
+// Retry is honored (RFC 9000 §17.2.5.2), the integrity tag must
+// verify against the ORIGINAL DCID, and the handshake restarts
+// with the server's chosen SCID as the new DCID.
+fn feed_retry(q: QConn, pk: Pkt, now: int) -> QConn {
+    if len(q.retry_scid) > 0 || q.state != QS_FLIGHT {
+        return q // second retry or post-handshake — drop
+    }
+    if !retry_valid(q.odcid, pk) {
+        return q // forged retry — drop silently
+    }
+    q.retry_scid = dup(pk.scid)
+    q.dcid = dup(pk.scid)
+    q.token = dup(pk.token)
+    // re-derive Initial keys under the new DCID and requeue all
+    // queued CRYPTO bytes for retransmission
+    [ik, e] = tls.quic_initial_secrets(q.dcid)
+    if e != nil {
+        return fail(q, E_INTERNAL, 0, "retry secrets", now)
+    }
+    [k1, e1] = initial_derive(ik.client)
+    [k2, e2] = initial_derive(ik.server)
+    if e1 != nil || e2 != nil {
+        return fail(q, E_INTERNAL, 0, "retry keys", now)
+    }
+    q.ktx[SP_INITIAL] = k1
+    q.krx[SP_INITIAL] = k2
+    s := q.cs[SP_INITIAL]
+    hi := s.tx_base + len(s.tx)
+    [s2, le] = csend_lost(s, 0, hi)
+    if le != nil {
+        return fail(q, E_INTERNAL, 0, "retry resend", now)
+    }
+    q.cs[SP_INITIAL] = s2
+    q.recov = sp_discard(q.recov, SP_INITIAL)
+    return q
+}
+
+// open_space_pkt unprotects an Initial or Handshake packet and
+// feeds its frames to dispatch.
+fn open_space_pkt(q: QConn, pk: Pkt, spi: int, now: int) -> QConn {
+    if q.krx[spi].suite == 0 {
+        return q // keys not armed (or already retired) — drop
+    }
+    [pk2, e] = unprotect(pk, q.krx[spi], q.recov.sp[spi].largest_rx)
+    if e != nil {
+        return q // bad tag — drop
+    }
+    if spi == SP_HANDSHAKE && q.i_disc == 0 {
+        // first valid handshake packet retires Initial keys
+        // (RFC 9001 §4.9.1)
+        q.i_disc = 1
+        q.recov = sp_discard(q.recov, SP_INITIAL)
+        q.ktx[SP_INITIAL] = mkqkeys()
+        q.krx[SP_INITIAL] = mkqkeys()
+    }
+    q.last_rx = now
+    eliciting := pk_has_eliciting(pk2.payload)
+    q.recov = sp_recv(q.recov, spi, pk2.pn, eliciting, now)
+    return dispatch(q, pk2.payload, spi, now)
+}
+
+// open_app_pkt unprotects a short-header packet at 1-RTT, handling
+// the key-phase toggle (RFC 9001 §6): a packet under the other
+// phase's keyset means the peer initiated a key update.
+fn open_app_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
+    if q.krx[SP_APP].suite == 0 {
+        if is_stateless_reset(dg, q.rst_toks) {
+            q = fail(q, E_NO_ERROR, 0, "stateless reset", now)
+        }
+        return q
+    }
+    [pk2, e] = unprotect(pk, q.krx[SP_APP], q.recov.sp[SP_APP].largest_rx)
+    if e != nil {
+        // try the next phase — a peer-initiated key update
+        [nsk, ke] = ku_next(q.krx[SP_APP])
+        if ke != nil {
+            return q
+        }
+        [nk, de] = derive_keys(q.krx[SP_APP].suite, nsk[0:len(nsk)])
+        if de != nil {
+            return q
+        }
+        [pk3, e3] = unprotect(pk, nk, q.recov.sp[SP_APP].largest_rx)
+        if e3 != nil {
+            if is_stateless_reset(dg, q.rst_toks) {
+                q = fail(q, E_NO_ERROR, 0, "stateless reset", now)
+            }
+            return q
+        }
+        // peer initiated the update — follow both directions
+        q.krx[SP_APP] = nk
+        [wsk, _w] = ku_next(q.ktx[SP_APP])
+        [wk, _w2] = derive_keys(q.ktx[SP_APP].suite, wsk[0:len(wsk)])
+        q.ktx[SP_APP] = wk
+        q.kphase = 1 - q.kphase
+        pk2 = pk3
+    }
+    q.last_rx = now
+    eliciting := pk_has_eliciting(pk2.payload)
+    q.recov = sp_recv(q.recov, SP_APP, pk2.pn, eliciting, now)
+    return dispatch(q, pk2.payload, SP_APP, now)
+}
+
+// pk_has_eliciting reports whether a payload carries anything but
+// ACK/PADDING/CONNECTION_CLOSE (RFC 9002 §2 — those three do not
+// elicit acknowledgment).
+fn pk_has_eliciting(pl: []byte) -> int {
+    r := mkrd(pl)
+    for r.left() > 0 {
+        [nx, e] = frame_next(r)
+        r = nx.r
+        if e != nil {
+            return 0
+        }
+        t := nx.f.typ
+        if t != F_ACK && t != F_ACK_ECN && t != F_PADDING && t != F_CLOSE && t != F_CLOSE_APP {
+            return 1
+        }
+    }
+    return 0
+}
+
+// has_version scans a VN version list.
+fn has_version(vs: []int, v: int) -> bool {
+    i := 0
+    for i < len(vs) {
+        if vs[i] == v {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// ---- frame dispatch -------------------------------------------------------------
+// dispatch walks a decrypted payload's frames. A malformed frame
+// is a connection error; per-frame semantics apply stream/flow
+// rules, ack/loss accounting, and the close path.
+fn dispatch(q: QConn, pl: []byte, spi: int, now: int) -> QConn {
+    r := mkrd(pl)
+    for r.left() > 0 {
+        [nx, e] = frame_next(r)
+        r = nx.r
+        if e != nil {
+            return fail(q, E_FRAME_ENCODING, 0, "malformed frame", now)
+        }
+        q = frame_do(q, nx.f, spi, now)
+        if q.state == QS_DRAIN || q.state == QS_CLOSED || q.state == QS_CLOSING {
+            return q
+        }
+    }
+    return q
+}
+
+// frame_do applies one frame.
+fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
+    if f.typ == F_ACK || f.typ == F_ACK_ECN {
+        res := sp_on_ack(q.recov, spi, f.aranges, f.b / 8, now)
+        q.recov = res.r
+        return requeue_lost(q, spi, res.lost)
+    }
+    if f.typ == F_CRYPTO {
+        [cr2, e] = crecv_push(q.cr[spi], f.off, f.data)
+        if e != nil {
+            return fail(q, E_CRYPTO_BUFFER_EXCEEDED, 0, "crypto buffer", now)
+        }
+        q.cr[spi] = cr2
+        return q
+    }
+    if f.typ >= F_STREAM_BASE && f.typ < F_STREAM_BASE + 8 {
+        [st2, e] = stream_push(q.streams, f.sid, f.off, f.data, f.fin)
+        if e != nil {
+            return fail(q, E_FINAL_SIZE, 0, "stream final size", now)
+        }
+        q.streams = st2
+        return qevent(q, EVQ_STREAM, f.sid)
+    }
+    if f.typ == F_MAX_DATA {
+        if f.a > q.streams.max_data_send {
+            q.streams.max_data_send = f.a
+        }
+        return q
+    }
+    if f.typ == F_MAX_STREAM_DATA {
+        i := streams_find(q.streams, f.sid)
+        if i >= 0 && f.a > q.streams.ss[i].max_send {
+            q.streams.ss[i].max_send = f.a
+        }
+        return q
+    }
+    if f.typ == F_MAX_STREAMS_BIDI {
+        if f.a > q.streams.max_open_bidi {
+            q.streams.max_open_bidi = f.a
+        }
+        return q
+    }
+    if f.typ == F_MAX_STREAMS_UNI {
+        if f.a > q.streams.max_open_uni {
+            q.streams.max_open_uni = f.a
+        }
+        return q
+    }
+    if f.typ == F_RESET_STREAM {
+        [g, e] = streams_get(q.streams, f.sid, 1)
+        if e != nil {
+            return fail(q, E_STREAM_STATE, 0, "reset unknown stream", now)
+        }
+        q.streams = g.st
+        s := q.streams.ss[g.i]
+        s.rst_recv = 1
+        s.rst_code = f.a
+        if s.rx_fin < 0 {
+            s.rx_fin = f.b
+        } else if s.rx_fin != f.b {
+            return fail(q, E_FINAL_SIZE, 0, "reset final mismatch", now)
+        }
+        q.streams.ss[g.i] = s
+        return qevent(q, EVQ_STREAM, f.sid)
+    }
+    if f.typ == F_STOP_SENDING {
+        [g2, _e2] = streams_get(q.streams, f.sid, 1)
+        q.streams = g2.st
+        return q
+    }
+    if f.typ == F_NEW_CONNECTION_ID {
+        if len(q.peer_cids) >= CAP_PEER_CIDS && f.a >= len(q.peer_cids) {
+            return fail(q, E_CONNECTION_ID_LIMIT, 0, "cid limit", now)
+        }
+        for len(q.peer_cids) <= f.a {
+            q.peer_cids = push(q.peer_cids, bzeros(0))
+            q.peer_toks = push(q.peer_toks, bzeros(0))
+        }
+        q.peer_cids[f.a] = dup(f.data)
+        q.peer_toks[f.a] = dup(f.tok)
+        q.rst_toks = push(q.rst_toks, dup(f.tok))
+        return q
+    }
+    if f.typ == F_RETIRE_CONNECTION_ID {
+        return q // we issued one cid; nothing to do
+    }
+    if f.typ == F_PATH_CHALLENGE {
+        pr := mkframe(F_PATH_RESPONSE)
+        pr.data = dup(f.data)
+        q.pending = push(q.pending, pr)
+        return q
+    }
+    if f.typ == F_PATH_RESPONSE {
+        return q // client never challenges
+    }
+    if f.typ == F_NEW_TOKEN {
+        if len(f.data) <= CAP_TOKEN {
+            q.new_tok = dup(f.data)
+            q = qevent(q, EVQ_TOKEN, 0)
+        }
+        return q
+    }
+    if f.typ == F_HANDSHAKE_DONE {
+        q.hs_done = 1
+        q.recov.handshake_confirmed = 1
+        if q.h_disc == 0 {
+            q.h_disc = 1
+            q.recov = sp_discard(q.recov, SP_HANDSHAKE)
+            q.ktx[SP_HANDSHAKE] = mkqkeys()
+            q.krx[SP_HANDSHAKE] = mkqkeys()
+        }
+        return q
+    }
+    if f.typ == F_CLOSE || f.typ == F_CLOSE_APP {
+        q.state = QS_DRAIN
+        q.close_code = f.a
+        q.close_frame = f.b
+        q.close_reason = dup(f.data)
+        if f.typ == F_CLOSE_APP {
+            q.app_close = 1
+        }
+        base := q.recov.smoothed_rtt + 4 * q.recov.rttvar + q.recov.max_ack_delay
+        if base < 1 {
+            base = 1
+        }
+        q.drain_until = now + 3 * base
+        return stop_drv(qevent(q, EVQ_CLOSE, 0))
+    }
+    return q // PING, PADDING, limits/blockeds we already honor
+}
+
+// requeue_lost hands a space's lost sent-packets back to the send
+// queues — CRYPTO and STREAM ranges re-mark for retransmission,
+// other frames requeue verbatim, PING/PADDING vanish.
+fn requeue_lost(q: QConn, spi: int, lost: []SentPkt) -> QConn {
+    i := 0
+    for i < len(lost) {
+        p := lost[i]
+        j := 0
+        for j < len(p.crypto) {
+            [cs2, e] = csend_lost(q.cs[spi], p.crypto[j][0], p.crypto[j][1])
+            if e == nil {
+                q.cs[spi] = cs2
+            }
+            j = j + 1
+        }
+        j = 0
+        for j < len(p.streams) {
+            q.streams = stream_lost(q.streams, p.streams[j][0], p.streams[j][1], p.streams[j][2])
+            j = j + 1
+        }
+        j = 0
+        for j < len(p.frames) {
+            t := p.frames[j].typ
+            if t == F_PING || t == F_PADDING {
+                j = j + 1
+                continue
+            }
+            q.pending = push(q.pending, p.frames[j])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return q
+}
+
+// ---- driver event intake ----------------------------------------------------------
+// drive services everything that can advance without new inbound
+// bytes: driver events, crypto plumbing to the driver, timers, and
+// the outbound build. now is ms.
+fn drive(q: QConn, now: int) -> QConn {
+    if q.state == QS_CLOSED {
+        return q
+    }
+    if q.d == nil {
+        return q // hand-built test conn — no driver
+    }
+    q = pump_crypto(q, now)
+    // drain the driver's event stream
+    for true {
+        ev := q.d.next()
+        if ev == nil {
+            break
+        }
+        q = drive_ev(q, ev, now)
+    }
+    // timer: loss deadlines
+    i := 0
+    for i < SP_COUNT {
+        if q.recov.sp[i].loss_time >= 0 && q.recov.sp[i].loss_time <= now {
+            res := AckResult{r: q.recov, acked: mkslice(SentPkt, 0), lost: mkslice(SentPkt, 0)}
+            res = sp_detect_loss(res, i, now)
+            q.recov = res.r
+            q = requeue_lost(q, i, res.lost)
+        }
+        i = i + 1
+    }
+    // timer: PTO
+    pd := pto_deadline(q.recov, hsk_armed(q))
+    if pd >= 0 && pd <= now {
+        q.recov = on_pto(q.recov)
+        // probes: Initial before handshake keys, then handshake,
+        // always app when armed — mark them owed
+        if q.recov.handshake_confirmed == 0 {
+            if q.ktx[SP_INITIAL].suite != 0 {
+                q.probe_init = 1
+            }
+            if q.ktx[SP_HANDSHAKE].suite != 0 {
+                q.probe_hs = 1
+            }
+        } else {
+            q.probe_init = 1 // reuse flag for an app-space ping
+        }
+    }
+    // idle timeout
+    if q.peer.max_idle > 0 && now - q.last_rx > q.peer.max_idle && q.last_rx > 0 {
+        q.state = QS_CLOSED
+        return stop_drv(qevent(q, EVQ_FAIL, 0))
+    }
+    if q.idle_ms > 0 && q.state == QS_ESTAB && now - q.last_rx > q.idle_ms && q.last_rx > 0 {
+        q.state = QS_CLOSED
+        return stop_drv(qevent(q, EVQ_FAIL, 0))
+    }
+    // drain deadline
+    if (q.state == QS_DRAIN || q.state == QS_CLOSING) && q.drain_until >= 0 && now >= q.drain_until {
+        q.state = QS_CLOSED
+        return stop_drv(q)
+    }
+    return build_out(q, now)
+}
+
+// drive_wait is drive with a real-time budget: block up to tmo
+// milliseconds for the NEXT driver event, then run the standard
+// drive. The driver task is asynchronous — a poll-first model
+// needs this edge for "wait for the handshake to advance".
+fn drive_wait(q: QConn, now: int, tmo: int) -> QConn {
+    // pump first (inside drive) — only THEN is a driver wait
+    // meaningful: the events we wait for come from processing the
+    // bytes just handed over
+    q = pump_crypto(q, now)
+    if q.d != nil {
+        ev := q.d.next_wait(tmo)
+        if ev != nil {
+            q = drive_ev(q, ev, now)
+        }
+    }
+    return drive(q, now)
+}
+
+// drive_ev handles one TLS driver event.
+fn drive_ev(q: QConn, ev: own tls.DEvent, now: int) -> QConn {
+    if ev.kind == tls.EV_FLIGHT {
+        [cs2, e] = csend_queue(q.cs[ev.lev], ev.data)
+        if e != nil {
+            return fail(q, E_INTERNAL, 0, "crypto queue", now)
+        }
+        q.cs[ev.lev] = cs2
+        return q
+    }
+    if ev.kind == tls.EV_KEYSET {
+        [k, e] = derive_keys(ev.suite, ev.data)
+        if e != nil {
+            return fail(q, E_INTERNAL, 0, "keyset derive", now)
+        }
+        if ev.dir == tls.DIR_WRITE {
+            q.ktx[ev.lev] = k
+        } else {
+            q.krx[ev.lev] = k
+        }
+        return q
+    }
+    if ev.kind == tls.EV_DONE {
+        q.peer = peer_tp_zero()
+        raw := q.d.peer_transport_params()
+        if len(raw) == 0 {
+            if q.tp_required != 0 {
+                return fail(q, E_TRANSPORT_PARAMETER, 0, "peer transport parameters absent", now)
+            }
+        } else {
+            [p, e] = tp_parse(raw)
+            if e != nil {
+                return fail(q, E_TRANSPORT_PARAMETER, 0, "peer transport parameters", now)
+            }
+            ve := tp_validate(p, q.peer_scid, q.odcid, q.retry_scid, q.version)
+            if ve != nil {
+                return fail(q, E_TRANSPORT_PARAMETER, 0, errors.msg(ve), now)
+            }
+            q.peer = p
+            // apply the peer's send-side grants
+            q.streams.max_data_send = p.max_data
+            q.streams.def_send = p.sd_bidi_local
+            q.streams.max_open_bidi = p.ms_bidi
+            q.streams.max_open_uni = p.ms_uni
+            if len(p.reset_tok) == 16 {
+                q.rst_toks = push(q.rst_toks, dup(p.reset_tok))
+            }
+            q.recov.max_ack_delay = p.max_ack_delay
+            q.recov.handshake_confirmed = 0
+        }
+        q.state = QS_ESTAB
+        return qevent(q, EVQ_CONN, 0)
+    }
+    if ev.kind == tls.EV_ALERT {
+        return fail(q, E_CRYPTO_BASE + ev.alert, 0, "tls alert", now)
+    }
+    if ev.kind == tls.EV_ERR {
+        return fail(q, E_CRYPTO_BASE, 0, ev.msg, now)
+    }
+    return q
+}
+
+// ---- outbound datagrams --------------------------------------------------------------
+// build_out assembles packets for every space with work owed and
+// seals them into outq — bounded by CAP_OUTQ.
+fn build_out(q: QConn, now: int) -> QConn {
+    for len(q.outq) < CAP_OUTQ {
+        spi := -1
+        // highest space with owed work wins
+        if q.ktx[SP_APP].suite != 0 && space_owes(q, SP_APP) {
+            spi = SP_APP
+        } else if q.ktx[SP_HANDSHAKE].suite != 0 && space_owes(q, SP_HANDSHAKE) {
+            spi = SP_HANDSHAKE
+        } else if q.ktx[SP_INITIAL].suite != 0 && space_owes(q, SP_INITIAL) {
+            spi = SP_INITIAL
+        }
+        if spi < 0 {
+            return q
+        }
+        q = send_space(q, spi, now)
+    }
+    return q
+}
+
+// space_owes reports whether a space has anything to emit: an ack
+// owed, crypto queued, a probe, pending frames (app), stream bytes
+// (app), or a close to send.
+fn space_owes(q: QConn, spi: int) -> bool {
+    if q.state == QS_CLOSING {
+        return q.ktx[spi].suite != 0
+    }
+    if q.recov.sp[spi].ack_pending != 0 {
+        return true
+    }
+    if !csend_empty(q.cs[spi]) {
+        return true
+    }
+    if spi == SP_INITIAL && q.probe_init != 0 {
+        return true
+    }
+    if spi == SP_HANDSHAKE && q.probe_hs != 0 {
+        return true
+    }
+    if spi == SP_APP {
+        if len(q.pending) > 0 {
+            return true
+        }
+        i := 0
+        for i < len(q.streams.ss) {
+            s := q.streams.ss[i]
+            if len(s.tx) - (s.sent_hi - s.tx_base) > 0 || len(s.lost) > 0 {
+                if s.max_send > s.sent_hi || len(s.lost) > 0 {
+                    return true
+                }
+            }
+            if s.fin_q != 0 && s.fin_sent == 0 && s.fin_off <= s.max_send {
+                return true
+            }
+            i = i + 1
+        }
+        if q.probe_init != 0 && q.state == QS_ESTAB {
+            return true
+        }
+    }
+    return false
+}
+
+// send_space builds, seals, and tracks one packet for the space.
+// The Initial datagram pads to MIN_DGRAM.
+fn send_space(q: QConn, spi: int, now: int) -> QConn {
+    w := mkwr()
+    // frames allowed at this level: ACK + CRYPTO everywhere; stream,
+    // limits, and misc app frames only at 1-RTT (RFC 9000 §12.5 table)
+    af := sp_ack_frame(q.recov, spi, now)
+    if af.typ == F_ACK {
+        frame_put(w, af)
+        q.recov = sp_ack_sent(q.recov, spi)
+    }
+    cp := csend_next(q.cs[spi], 1100 - len(w.b))
+    crypto_lo := cp.off
+    crypto_hi := cp.off
+    if cp.off >= 0 {
+        cf := mkframe(F_CRYPTO)
+        cf.off = cp.off
+        cf.data = cp.data
+        frame_put(w, cf)
+        q.cs[spi] = cp.s
+        crypto_hi = cp.off + len(cp.data)
+    }
+    eliciting := 0
+    if cp.off >= 0 {
+        eliciting = 1
+    }
+    // probes / pings
+    if spi == SP_INITIAL && q.probe_init != 0 || spi == SP_HANDSHAKE && q.probe_hs != 0 {
+        frame_put(w, mkframe(F_PING))
+        eliciting = 1
+        if spi == SP_INITIAL {
+            q.probe_init = 0
+        } else {
+            q.probe_hs = 0
+        }
+    }
+    srec := mk_sent(0, now, 0, eliciting, 1)
+    if crypto_lo >= 0 {
+        srec.crypto = push(srec.crypto, rpair(crypto_lo, crypto_hi))
+    }
+    if spi == SP_APP {
+        q = fill_app(q, w, now)
+    }
+    if q.state == QS_CLOSING && spi == highest_armed(q) {
+        cf2 := mkframe(F_CLOSE)
+        cf2.a = q.close_code
+        cf2.b = q.close_frame
+        cf2.data = mkslice(byte, 0)
+        frame_put(w, cf2)
+    }
+    payload := w.b
+    padto := 0
+    if spi == SP_INITIAL {
+        padto = MIN_DGRAM
+    }
+    pn := q.recov.sp[spi].next_pn
+    q.recov = sp_take_pn(q.recov, spi)
+    [dg, e] = seal_pkt(q, spi, pn, payload, padto)
+    if e != nil {
+        return fail(q, E_INTERNAL, 0, "seal", now)
+    }
+    srec.pn = pn
+    srec.size = len(dg)
+    srec.t = now
+    srec.streams = q.m_s
+    srec.frames = q.m_f
+    q.m_s = mkslice([]int, 0)
+    q.m_f = mkslice(Frame, 0)
+    [r2, te] = sp_track(q.recov, spi, srec)
+    if te != nil {
+        return fail(q, E_INTERNAL, 0, "sent tracking", now)
+    }
+    q.recov = r2
+    q.outq = push(q.outq, dg[0:len(dg)])
+    q.last_tx = now
+    return q
+}
+
+// highest_armed picks the level the CONNECTION_CLOSE goes out on —
+// the highest keyset currently installed.
+fn highest_armed(q: QConn) -> int {
+    if q.ktx[SP_APP].suite != 0 {
+        return SP_APP
+    }
+    if q.ktx[SP_HANDSHAKE].suite != 0 {
+        return SP_HANDSHAKE
+    }
+    return SP_INITIAL
+}
+
+// ---- app-space frame filling --------------------------------------------------------
+// Marks recorded on the conn for the in-flight send — stream_marks
+// are [sid,off,len] triples the lost-requeue needs, frame_marks the
+// retransmittable control frames emitted.
+fn fill_app(q: QConn, w: mut wr, now: int) -> QConn {
+    room := 1100 - len(w.b)
+    // retransmittable misc frames first
+    for len(q.pending) > 0 && room > 64 {
+        f := q.pending[0]
+        q.pending = q.pending[1:len(q.pending)]
+        frame_put(w, f)
+        room = 1100 - len(w.b)
+    }
+    // then stream data
+    i := 0
+    for i < len(q.streams.ss) && room > 32 {
+        sp := stream_pick(q.streams, i, room - 16)
+        q.streams = sp.st
+        if sp.off < 0 {
+            i = i + 1
+            continue
+        }
+        sf := mkstreamf(q.streams.ss[i].id, sp.off, sp.data, sp.fin)
+        frame_put(w, sf)
+        m := mkslice(int, 4)
+        m[0] = sf.sid
+        m[1] = sp.off
+        m[2] = len(sp.data)
+        m[3] = sp.fin
+        q.m_s = push(q.m_s, m)
+        room = 1100 - len(w.b)
+        i = i + 1
+    }
+    if q.probe_init != 0 && q.state == QS_ESTAB {
+        frame_put(w, mkframe(F_PING))
+        q.probe_init = 0
+    }
+    return q
+}
+
+// seal_pkt protects a payload into a complete packet at the level.
+// Long headers at Initial carry the token; Handshake none; app is
+// short-header with the current phase bit. padto forces PADDING so
+// the datagram reaches the floor.
+fn seal_pkt(q: QConn, spi: int, pn: int, payload: []byte, padto: int) -> [own []byte, err] {
+    pl := dup(payload)
+    for padto > 0 && len(pl) + 20 < padto {
+        pl = push(pl, 0)
+    }
+    pnlen := pn_len(pn)
+    if spi == SP_APP {
+        return seal_short(q.dcid, pn, pnlen, 0, q.kphase, 0, pl, q.ktx[SP_APP])
+    }
+    tok := mkslice(byte, 0)
+    if spi == SP_INITIAL {
+        tok = q.token
+    }
+    ptype := PT_INITIAL
+    if spi == SP_HANDSHAKE {
+        ptype = PT_HANDSHAKE
+    }
+    return seal_long(ptype, q.version, q.dcid, q.scid, tok, pn, pnlen, 0, pl, q.ktx[spi])
+}
+
+// ---- consumer-facing stream ops ------------------------------------------------------
+// open_stream creates a client stream (uni!=0 → unidirectional).
+// QOpened is open_stream's product — the updated conn and the new
+// stream id (the conn travels inside because multi-return is
+// [T, err]-only).
+struct QOpened { q: QConn, sid: int }
+
+fn open_stream(q: QConn, uni: int) -> [QOpened, err] {
+    o := QOpened{q: q, sid: -1}
+    [so, e] = streams_open(q.streams, uni)
+    if e != nil {
+        return o, e
+    }
+    o.q.streams = so.st
+    o.sid = so.id
+    return o, nil
+}
+
+// write_stream queues app bytes (fin==1 closes the send side).
+fn write_stream(q: QConn, sid: int, data: []byte, fin: int) -> [QConn, err] {
+    [st2, e] = stream_queue(q.streams, sid, data, fin)
+    if e != nil {
+        return q, e
+    }
+    q.streams = st2
+    return q, nil
+}
+
+// read_stream drains a stream's contiguous bytes (fin flag set
+// when the FIN is consumed).
+fn read_stream(q: QConn, sid: int) -> SRead {
+    return stream_read(q.streams, sid)
+}
+
+// stream_read_back applies read_stream's table update — the conn
+// owns the streams table.
+fn stream_read_apply(q: QConn, r: SRead) -> QConn {
+    q.streams = r.st
+    if r.fin != 0 {
+        q = qevent(q, EVQ_FIN, 0)
+    }
+    return q
+}
+
+// close begins a clean shutdown — CONNECTION_CLOSE at the highest
+// armed level, then drain. code is the transport error code.
+fn qclose(q: QConn, code: int, reason: str, now: int) -> QConn {
+    if q.state == QS_CLOSED {
+        return q
+    }
+    q.close_reason = mkslice(byte, 0)
+    return fail(q, code, 0, reason, now)
+}
+
+// next_deadline is the earliest timer the adapter must honor —
+// loss timers, PTO, drain, idle — in now-ms (-1 = none).
+fn next_deadline(q: QConn, now: int) -> int {
+    d := -1
+    ld := loss_deadline(q.recov)
+    if ld >= 0 && (d < 0 || ld < d) {
+        d = ld
+    }
+    pd := pto_deadline(q.recov, hsk_armed(q))
+    if pd >= 0 && (d < 0 || pd < d) {
+        d = pd
+    }
+    if q.drain_until >= 0 && (d < 0 || q.drain_until < d) {
+        d = q.drain_until
+    }
+    if q.idle_ms > 0 && q.last_rx > 0 && (d < 0 || q.last_rx + q.idle_ms < d) {
+        d = q.last_rx + q.idle_ms
+    }
+    return d
+}
+
+// established reports the handshake is complete.
+fn established(q: QConn) -> bool {
+    return q.state == QS_ESTAB
+}
+
+// alpn_of returns the negotiated ALPN ("" = none) after EVQ_CONN.
+fn alpn_of(q: QConn) -> str {
+    if q.d == nil {
+        return ""
+    }
+    return q.d.negotiated_alpn()
+}
+
+// hsk_armed reports the handshake-space send keyset is installed
+// (the PTO anti-deadlock hint pto_deadline takes).
+fn hsk_armed(q: QConn) -> int {
+    if q.ktx[SP_HANDSHAKE].suite != 0 {
+        return 1
+    }
+    return 0
+}
+
+// pump_crypto hands every space's contiguous CRYPTO prefix to the
+// driver — the one ordering requirement the drive loop has.
+fn pump_crypto(q: QConn, now: int) -> QConn {
+    if q.d == nil {
+        return q
+    }
+    i := 0
+    for i < SP_COUNT {
+        rd2 := crecv_read(q.cr[i])
+        q.cr[i] = rd2.c
+        if len(rd2.data) > 0 {
+            fe := q.d.feed(i, rd2.data)
+            if fe != nil {
+                return fail(q, E_CRYPTO_BASE, 0, errors.msg(fe), now)
+            }
+        }
+        i = i + 1
+    }
+    return q
+}

@@ -30,7 +30,8 @@ package quic
 //	recovery.oxl sent-packet tracking, ACK range sets, loss/PTO
 //	             timers, NewReno congestion (RFC 9002)
 //	tparams.oxl  transport-parameter encode/decode/validate (§18)
-//	conn.oxl     QConn — the client state machine over the TLS driver
+//	uconn.oxl    QConn — the client state machine over the TLS driver
+//	             (uconn so the file sorts after the types it embeds)
 //	udp.oxl      Conn — QConn bound to a UDPConn (public API)
 //
 // Bounded everything (IN-0009): every parser, reassembly buffer, ACK

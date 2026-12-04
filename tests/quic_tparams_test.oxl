@@ -1,0 +1,187 @@
+package main
+
+// QUIC transport-parameter test — tp_client encode → qtp wire →
+// tp_parse round-trip, plus tp_validate's RFC 9000 §7.3/§7.4
+// requirements (initial_source_connection_id presence+match,
+// retry-parameter coupling, range checks) and malformed-input
+// rejection. Deterministic vectors, no socket.
+import "std/encoding/hex"
+
+import "std/net/quic"
+
+import "std/net/tls"
+
+import "std/testing"
+
+fn hx(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "hx")
+    return b[0:len(b)]
+}
+
+fn enc_params(list: []tls.Qtp) -> []byte {
+    b := tls.qtp_encode(list)
+    return b[0:len(b)]
+}
+
+fn srv_params(scid: []byte) -> []tls.Qtp {
+    out := mkslice(tls.Qtp, 0)
+    out = push(out, tls.Qtp{id: quic.TP_INITIAL_SCID, val: scid})
+    out = push(out, tpv_wrap_helper(quic.TP_MAX_DATA, 1048576))
+    out = push(out, tpv_wrap_helper(quic.TP_MS_BIDI, 100))
+    out = push(out, tpv_wrap_helper(quic.TP_MS_UNI, 3))
+    out = push(out, tpv_wrap_helper(quic.TP_MAX_ACK_DELAY, 25))
+    out = push(out, tpv_wrap_helper(quic.TP_ACT_CID_LIM, 8))
+    out = push(out, tls.Qtp{id: quic.TP_MIGRATION_OFF, val: mkslice(byte, 0)})
+    return out
+}
+
+fn tpv_wrap_helper(id: int, v: int) -> tls.Qtp {
+    // mirror of quic's tpv_wrap — varint-valued parameter
+    w := quic.mkwr()
+    w.vput(v)
+    return tls.Qtp{id: id, val: w.b}
+}
+
+fn test_tp_client_roundtrip() {
+    scid := hx("0102030405060708")
+    list := quic.tp_client(scid, 30000, 1048576, 262144, 65536, 100, 3)
+    raw := enc_params(list)
+    [p, e] = quic.tp_parse(raw)
+    testing.expect(e == nil, "parse client tp")
+    testing.expect(p.has_scid == 1, "scid present")
+    testing.expect_eq(len(p.scid), 8, "scid len")
+    testing.expect_eq(p.scid[0], 1, "scid byte0")
+    testing.expect_eq(p.max_idle, 30000, "max_idle")
+    testing.expect_eq(p.max_data, 1048576, "max_data")
+    testing.expect_eq(p.sd_bidi_local, 262144, "sd_bidi_local")
+    testing.expect_eq(p.sd_uni, 65536, "sd_uni")
+    testing.expect_eq(p.ms_bidi, 100, "ms_bidi")
+    testing.expect_eq(p.ms_uni, 3, "ms_uni")
+    testing.expect_eq(p.max_udp, quic.MAX_DGRAM, "max_udp")
+    testing.expect_eq(p.ack_exp, 3, "ack_exp")
+    testing.expect_eq(p.max_ack_delay, 25, "max_ack_delay")
+    testing.expect(p.act_cid_lim >= 2, "act_cid_lim >=2")
+    testing.expect_eq(p.mig_off, 1, "migration off")
+    testing.expect(p.has_vers == 1, "vers present")
+    testing.expect_eq(p.vers_chosen, quic.QV1, "vers chosen v1")
+}
+
+fn test_tp_validate_happy() {
+    scid := hx("0a0b0c0d")
+    raw := enc_params(srv_params(scid))
+    [p, e] = quic.tp_parse(raw)
+    testing.expect(e == nil, "parse server tp")
+    ve := quic.tp_validate(p, scid, hx("99"), mkslice(byte, 0), quic.QV1)
+    testing.expect(ve == nil, "validate happy")
+}
+
+fn test_tp_validate_missing_scid() {
+    out := mkslice(tls.Qtp, 0)
+    out = push(out, tpv_wrap_helper(quic.TP_MAX_DATA, 1000))
+    out = push(out, tpv_wrap_helper(quic.TP_ACT_CID_LIM, 8))
+    raw := enc_params(out)
+    [p, e] = quic.tp_parse(raw)
+    testing.expect(e == nil, "parse no-scid")
+    ve := quic.tp_validate(p, hx("01"), hx("02"), mkslice(byte, 0), quic.QV1)
+    testing.expect(ve != nil, "missing scid rejected")
+}
+
+fn test_tp_validate_scid_mismatch() {
+    scid := hx("0a0b0c0d")
+    raw := enc_params(srv_params(scid))
+    [p, e] = quic.tp_parse(raw)
+    testing.expect(e == nil, "parse mismatch")
+    ve := quic.tp_validate(p, hx("deadbeef"), hx("02"), mkslice(byte, 0), quic.QV1)
+    testing.expect(ve != nil, "scid mismatch rejected")
+}
+
+fn test_tp_validate_retry_coupling() {
+    scid := hx("0a0b0c0d")
+    retry_scid := hx("11223344")
+    // retry present → odcid + retry_scid both mandatory
+    raw := enc_params(srv_params(scid))
+    [p, e] = quic.tp_parse(raw)
+    testing.expect(e == nil, "parse retry base")
+    ve := quic.tp_validate(p, scid, hx("99"), retry_scid, quic.QV1)
+    testing.expect(ve != nil, "retry without odcid rejected")
+
+    // add odcid but not retry_scid — still incomplete
+    out := srv_params(scid)
+    out = push(out, tls.Qtp{id: quic.TP_ODCID, val: hx("99")})
+    raw2 := enc_params(out)
+    [p2, e2] = quic.tp_parse(raw2)
+    testing.expect(e2 == nil, "parse retry+odcid")
+    ve2 := quic.tp_validate(p2, scid, hx("99"), retry_scid, quic.QV1)
+    testing.expect(ve2 != nil, "retry without retry_scid rejected")
+
+    // complete set validates
+    out = push(out, tls.Qtp{id: quic.TP_RETRY_SCID, val: retry_scid})
+    raw3 := enc_params(out)
+    [p3, e3] = quic.tp_parse(raw3)
+    testing.expect(e3 == nil, "parse retry full")
+    ve3 := quic.tp_validate(p3, scid, hx("99"), retry_scid, quic.QV1)
+    testing.expect(ve3 == nil, "retry coupling satisfied")
+
+    // wrong odcid is a mismatch, not a pass
+    out2 := srv_params(scid)
+    out2 = push(out2, tls.Qtp{id: quic.TP_ODCID, val: hx("88")})
+    out2 = push(out2, tls.Qtp{id: quic.TP_RETRY_SCID, val: retry_scid})
+    raw4 := enc_params(out2)
+    [p4, e4] = quic.tp_parse(raw4)
+    testing.expect(e4 == nil, "parse retry wrong odcid")
+    ve4 := quic.tp_validate(p4, scid, hx("99"), retry_scid, quic.QV1)
+    testing.expect(ve4 != nil, "odcid mismatch rejected")
+}
+
+fn test_tp_validate_ranges() {
+    scid := hx("0a")
+    // active_connection_id_limit < 2 violates §18.2
+    out := mkslice(tls.Qtp, 0)
+    out = push(out, tls.Qtp{id: quic.TP_INITIAL_SCID, val: scid})
+    out = push(out, tpv_wrap_helper(quic.TP_ACT_CID_LIM, 1))
+    [p, e] = quic.tp_parse(enc_params(out))
+    testing.expect(e == nil, "parse cid lim")
+    testing.expect(quic.tp_validate(p, scid, hx("00"), mkslice(byte, 0), quic.QV1) != nil, "cid lim <2 rejected")
+
+    // ack_delay_exponent > 20 violates §18.2
+    out2 := mkslice(tls.Qtp, 0)
+    out2 = push(out2, tls.Qtp{id: quic.TP_INITIAL_SCID, val: scid})
+    out2 = push(out2, tpv_wrap_helper(quic.TP_ACK_EXP, 21))
+    [p2, e2] = quic.tp_parse(enc_params(out2))
+    testing.expect(e2 == nil, "parse ack exp")
+    testing.expect(quic.tp_validate(p2, scid, hx("00"), mkslice(byte, 0), quic.QV1) != nil, "ack exp >20 rejected")
+}
+
+fn test_tp_parse_malformed() {
+    // container truncation is rejected by qtp_decode
+    [_p, e] = quic.tp_parse(hx("ff"))
+    testing.expect(e != nil, "truncated container rejected")
+
+    // stateless_reset_token must be exactly 16 bytes
+    out := mkslice(tls.Qtp, 0)
+    out = push(out, tls.Qtp{id: quic.TP_RESET_TOK, val: hx("aabb")})
+    [_p2, e2] = quic.tp_parse(enc_params(out))
+    testing.expect(e2 != nil, "short reset token rejected")
+
+    // version_information must be non-empty multiples of 4
+    out3 := mkslice(tls.Qtp, 0)
+    out3 = push(out3, tls.Qtp{id: quic.TP_VERSIONS, val: hx("0000")})
+    [_p3, e3] = quic.tp_parse(enc_params(out3))
+    testing.expect(e3 != nil, "malformed versions rejected")
+}
+
+fn test_tp_versions_echo() {
+    // a peer echoing a different chosen version fails validation
+    scid := hx("0a0b")
+    out := srv_params(scid)
+    w := quic.mkwr()
+    w.u32(777)
+    out = push(out, tls.Qtp{id: quic.TP_VERSIONS, val: w.b})
+    [p, e] = quic.tp_parse(enc_params(out))
+    testing.expect(e == nil, "parse vers echo")
+    ve := quic.tp_validate(p, scid, hx("00"), mkslice(byte, 0), quic.QV1)
+    testing.expect(ve != nil, "foreign chosen version rejected")
+}
+
+fn main() {}

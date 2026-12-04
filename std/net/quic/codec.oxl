@@ -1,6 +1,6 @@
 package quic
 
-// wire.oxl — bounded byte reader/writer and the RFC 9000 §16
+// codec.oxl — bounded byte reader/writer and the RFC 9000 §16
 // variable-length integer codec. Every read bounds-checks through
 // the `ok` latch (same idiom as std/net/tls/wire.oxl): malformed peer
 // input surfaces as a decode failure, never a bounds panic.
@@ -309,4 +309,71 @@ fn hnib(c: int) -> int {
         return c - 55
     }
     return -1
+}
+
+// ---- offset range sets ---------------------------------------------------------
+// A range is a two-element [lo,hi) half-open pair in absolute stream
+// or packet-number space; a range list is ascending and merged (no
+// gaps below CAPs — insert is O(n) over already-bounded lists).
+fn rpair(lo: int, hi: int) -> []int {
+    p := mkslice(int, 2)
+    p[0] = lo
+    p[1] = hi
+    return p
+}
+
+// rlist_add merges [lo,hi) into the sorted list — overlapping and
+// adjacent ranges coalesce, so the list stays minimal.
+fn rlist_add(rs: [][]int, lo: int, hi: int) -> [][]int {
+    if hi <= lo {
+        return rs
+    }
+    out := mkslice([]int, 0)
+    i := 0
+    for i < len(rs) && rs[i][1] < lo {
+        out = push(out, rs[i])
+        i = i + 1
+    }
+    for i < len(rs) && rs[i][0] <= hi {
+        if rs[i][0] < lo {
+            lo = rs[i][0]
+        }
+        if rs[i][1] > hi {
+            hi = rs[i][1]
+        }
+        i = i + 1
+    }
+    out = push(out, rpair(lo, hi))
+    for i < len(rs) {
+        out = push(out, rs[i])
+        i = i + 1
+    }
+    return out
+}
+
+// rlist_covers reports whether [lo,hi) sits entirely inside the set.
+fn rlist_covers(rs: [][]int, lo: int, hi: int) -> bool {
+    i := 0
+    for i < len(rs) {
+        if rs[i][0] <= lo && rs[i][1] >= hi {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// idup copies an int slice (dup's []int sibling — the have-mask and
+// range records use it).
+fn idup(b: []int) -> []int {
+    if len(b) == 0 {
+        return mkslice(int, 0)
+    }
+    out := mkslice(int, len(b))
+    i := 0
+    for i < len(b) {
+        out[i] = b[i]
+        i = i + 1
+    }
+    return out
 }

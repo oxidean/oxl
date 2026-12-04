@@ -1,0 +1,394 @@
+package quic
+
+// frame.oxl — the bounded RFC 9000 §19 frame codec. Parse is one
+// bounded reader pass: any truncation or semantic violation trips
+// the latch and surfaces as a single FRAME_ENCODING error, never a
+// partial decode. Encode mirrors it on wr. Unknown frame types are
+// a protocol violation (RFC 9000 §12.4) — never silently skipped.
+//
+// Frame fields are generic; which carry meaning is fixed per type:
+//   ACK/ACK_ECN    a=largest acked, b=ack delay, aranges=[[hi,lo]...]
+//                  (descending), e0/e1/ecn=ECN counters (type 3 only)
+//   RESET_STREAM   sid, a=app error code, b=final size
+//   STOP_SENDING   sid, a=app error code
+//   CRYPTO         off, data
+//   NEW_TOKEN      data=token
+//   STREAM         sid, off, data, fin; typ keeps 8..15 (OFF|LEN|FIN)
+//   MAX_DATA       a=maximum
+//   MAX_STREAM_DATA sid, a=maximum
+//   MAX_STREAMS_*  a=maximum stream count
+//   DATA_BLOCKED   a=limit
+//   STREAM_DATA_BLOCKED sid, a=limit
+//   STREAMS_BLOCKED_* a=limit
+//   NEW_CONNECTION_ID a=seq, b=retire_prior_to, data=cid, tok=reset
+//   RETIRE_CONNECTION_ID a=seq
+//   PATH_CHALLENGE/PATH_RESPONSE data=8 bytes
+//   CLOSE          a=error code, b=offending frame type, data=reason
+//   CLOSE_APP      a=error code, data=reason
+struct Frame {
+    typ: int,
+    sid: int,
+    off: int,
+    data: []byte,
+    fin: int,
+    a: int,
+    b: int,
+    c: int,
+    aranges: [][]int,
+    e0: int,
+    e1: int,
+    ecn: int,
+    tok: []byte,
+}
+
+fn mkframe(t: int) -> Frame {
+    return Frame{typ: t, sid: 0, off: 0, data: nil, fin: 0, a: 0, b: 0, c: 0, aranges: nil, e0: 0, e1: 0, ecn: 0, tok: nil}
+}
+
+// FNext is frame_next's product: the advanced reader plus the
+// decoded frame.
+struct FNext { r: rd, f: Frame }
+
+// AParse is ack_parse's product.
+struct AParse { r: rd, f: Frame }
+
+// frame_err is the codec failure — maps to E_FRAME_ENCODING at the
+// connection layer.
+fn frame_err(msg: str) -> err {
+    return errors.wrap("quic: frame encoding: " + msg, err_proto())
+}
+
+// ---- parse ------------------------------------------------------------------
+// frame_next decodes one frame at r's position and returns the
+// advanced reader. PADDING is folded — the returned frame is the
+// first non-padding frame; reaching the end on pure padding yields
+// a nil error and a PADDING frame so the caller can distinguish
+// "consumed cleanly" from a failure.
+fn frame_next(r: rd) -> [FNext, err] {
+    f := mkframe(F_PADDING)
+    for r.left() > 0 {
+        t := r.vint()
+        if r.ok == 0 {
+            return FNext{r: r, f: f}, frame_err("type truncated")
+        }
+        if t == F_PADDING {
+            continue
+        }
+        if t == F_PING || t == F_HANDSHAKE_DONE {
+            f.typ = t
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_ACK || t == F_ACK_ECN {
+            [ap, e] = ack_parse(r, t)
+            if e != nil {
+                return FNext{r: r, f: f}, e
+            }
+            return FNext{r: ap.r, f: ap.f}, nil
+        }
+        if t == F_RESET_STREAM {
+            f.typ = t
+            f.sid = r.vint()
+            f.a = r.vint()
+            f.b = r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("reset_stream truncated")
+            }
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_STOP_SENDING {
+            f.typ = t
+            f.sid = r.vint()
+            f.a = r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("stop_sending truncated")
+            }
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_CRYPTO {
+            f.typ = t
+            f.off = r.vint()
+            ln := r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("crypto truncated")
+            }
+            if r.left() < ln {
+                return FNext{r: r, f: f}, frame_err("crypto data truncated")
+            }
+            f.data = r.bytes(ln)
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_NEW_TOKEN {
+            f.typ = t
+            ln := r.vint()
+            if r.ok == 0 || ln > CAP_TOKEN {
+                return FNext{r: r, f: f}, frame_err("new_token truncated")
+            }
+            if r.left() < ln {
+                return FNext{r: r, f: f}, frame_err("new_token data truncated")
+            }
+            f.data = r.bytes(ln)
+            return FNext{r: r, f: f}, nil
+        }
+        if t >= F_STREAM_BASE && t < F_STREAM_BASE + 8 {
+            f.typ = t
+            f.sid = r.vint()
+            if t % 8 / 4 == 1 {
+                f.off = r.vint()
+            }
+            ln := r.left()
+            if t % 4 / 2 == 1 {
+                ln = r.vint()
+            }
+            f.fin = t % 2
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("stream truncated")
+            }
+            if r.left() < ln {
+                return FNext{r: r, f: f}, frame_err("stream data truncated")
+            }
+            f.data = r.bytes(ln)
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_MAX_DATA || t == F_MAX_STREAMS_BIDI || t == F_MAX_STREAMS_UNI || t == F_DATA_BLOCKED || t == F_STREAMS_BLOCKED_BIDI || t == F_STREAMS_BLOCKED_UNI || t == F_RETIRE_CONNECTION_ID {
+            f.typ = t
+            f.a = r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("varint frame truncated")
+            }
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_MAX_STREAM_DATA || t == F_STREAM_DATA_BLOCKED {
+            f.typ = t
+            f.sid = r.vint()
+            f.a = r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("stream-limit frame truncated")
+            }
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_NEW_CONNECTION_ID {
+            f.typ = t
+            f.a = r.vint()
+            f.b = r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("new_connection_id truncated")
+            }
+            if f.b > f.a {
+                return FNext{r: r, f: f}, frame_err("retire_prior_to over sequence")
+            }
+            cl := r.u8()
+            if cl < 1 || cl > 20 || r.left() < cl + 16 {
+                return FNext{r: r, f: f}, frame_err("new_connection_id cid invalid")
+            }
+            f.data = r.bytes(cl)
+            f.tok = r.bytes(16)
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("new_connection_id truncated")
+            }
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_PATH_CHALLENGE || t == F_PATH_RESPONSE {
+            f.typ = t
+            if r.left() < 8 {
+                return FNext{r: r, f: f}, frame_err("path frame truncated")
+            }
+            f.data = r.bytes(8)
+            return FNext{r: r, f: f}, nil
+        }
+        if t == F_CLOSE || t == F_CLOSE_APP {
+            f.typ = t
+            f.a = r.vint()
+            if t == F_CLOSE {
+                f.b = r.vint()
+            }
+            ln := r.vint()
+            if r.ok == 0 {
+                return FNext{r: r, f: f}, frame_err("close truncated")
+            }
+            if ln > CAP_REASON {
+                return FNext{r: r, f: f}, frame_err("close reason over cap")
+            }
+            if r.left() < ln {
+                return FNext{r: r, f: f}, frame_err("close reason truncated")
+            }
+            f.data = r.bytes(ln)
+            return FNext{r: r, f: f}, nil
+        }
+        // an unassigned frame type is a protocol violation — the
+        // packet is dropped, no position to recover
+        return FNext{r: r, f: f}, frame_err("unknown frame type")
+    }
+    return FNext{r: r, f: f}, nil
+}
+
+// ack_parse decodes the ACK body (type already consumed) and
+// returns the advanced reader. Ranges come out as [hi,lo] pairs in
+// descending order — the same shape ack_put consumes — so a parsed
+// ACK re-encodes byte-identically.
+fn ack_parse(r: rd, t: int) -> [AParse, err] {
+    f := mkframe(t)
+    f.a = r.vint()
+    f.b = r.vint()
+    n := r.vint()
+    first := r.vint()
+    if r.ok == 0 {
+        return AParse{r: r, f: f}, frame_err("ack truncated")
+    }
+    if n > CAP_ACK_DECODE {
+        return AParse{r: r, f: f}, frame_err("ack range count over cap")
+    }
+    if first > f.a {
+        return AParse{r: r, f: f}, frame_err("ack first range over largest")
+    }
+    lo := f.a - first
+    f.aranges = push(mkslice([]int, 0), arpair(f.a, lo))
+    hi_prev := lo
+    i := 0
+    for i < n {
+        gap := r.vint()
+        rlen := r.vint()
+        if r.ok == 0 {
+            return AParse{r: r, f: f}, frame_err("ack ranges truncated")
+        }
+        if gap + 2 > hi_prev {
+            return AParse{r: r, f: f}, frame_err("ack range underflow")
+        }
+        hi := hi_prev - gap - 2
+        if rlen > hi {
+            return AParse{r: r, f: f}, frame_err("ack range underflow")
+        }
+        lo = hi - rlen
+        f.aranges = push(f.aranges, arpair(hi, lo))
+        hi_prev = lo
+        i = i + 1
+    }
+    if t == F_ACK_ECN {
+        f.e0 = r.vint()
+        f.e1 = r.vint()
+        f.ecn = r.vint()
+        if r.ok == 0 {
+            return AParse{r: r, f: f}, frame_err("ack ecn truncated")
+        }
+    }
+    return AParse{r: r, f: f}, nil
+}
+
+// arpair makes the two-element [hi,lo] ACK-range record (note the
+// order — codec.oxl's rpair is [lo,hi) for offset range sets).
+fn arpair(hi: int, lo: int) -> []int {
+    p := mkslice(int, 2)
+    p[0] = hi
+    p[1] = lo
+    return p
+}
+
+// ---- encode -------------------------------------------------------------------
+// frame_put encodes f. STREAM frames keep the OFF/LEN/FIN meaning
+// in their fields — build them with mkstreamf, which sets the type
+// bits from the fields.
+fn frame_put(w: mut wr, f: Frame) {
+    if f.typ == F_PADDING {
+        w.vput(0)
+        return
+    }
+    if f.typ >= F_STREAM_BASE && f.typ < F_STREAM_BASE + 8 {
+        t := F_STREAM_BASE
+        if f.off > 0 {
+            t = t + 4
+        }
+        t = t + 2 // LEN always set — the codec never length-implies
+        t = t + f.fin
+        w.vput(t)
+        w.vput(f.sid)
+        if f.off > 0 {
+            w.vput(f.off)
+        }
+        w.vput(len(f.data))
+        w.put(f.data)
+        return
+    }
+    w.vput(f.typ)
+    if f.typ == F_ACK || f.typ == F_ACK_ECN {
+        ack_put(w, f)
+    } else if f.typ == F_RESET_STREAM {
+        w.vput(f.sid)
+        w.vput(f.a)
+        w.vput(f.b)
+    } else if f.typ == F_STOP_SENDING {
+        w.vput(f.sid)
+        w.vput(f.a)
+    } else if f.typ == F_CRYPTO {
+        w.vput(f.off)
+        w.vput(len(f.data))
+        w.put(f.data)
+    } else if f.typ == F_NEW_TOKEN {
+        w.vput(len(f.data))
+        w.put(f.data)
+    } else if f.typ == F_MAX_DATA || f.typ == F_MAX_STREAMS_BIDI || f.typ == F_MAX_STREAMS_UNI || f.typ == F_DATA_BLOCKED || f.typ == F_STREAMS_BLOCKED_BIDI || f.typ == F_STREAMS_BLOCKED_UNI || f.typ == F_RETIRE_CONNECTION_ID {
+        w.vput(f.a)
+    } else if f.typ == F_MAX_STREAM_DATA || f.typ == F_STREAM_DATA_BLOCKED {
+        w.vput(f.sid)
+        w.vput(f.a)
+    } else if f.typ == F_NEW_CONNECTION_ID {
+        w.vput(f.a)
+        w.vput(f.b)
+        w.u8(len(f.data))
+        w.put(f.data)
+        w.put(f.tok)
+    } else if f.typ == F_PATH_CHALLENGE || f.typ == F_PATH_RESPONSE {
+        w.put(f.data[0:8])
+    } else if f.typ == F_CLOSE || f.typ == F_CLOSE_APP {
+        w.vput(f.a)
+        if f.typ == F_CLOSE {
+            w.vput(f.b)
+        }
+        w.vput(len(f.data))
+        w.put(f.data)
+    }
+    // PING, HANDSHAKE_DONE carry no body
+}
+
+// mkstreamf builds a STREAM frame — sid, offset, payload, fin.
+fn mkstreamf(sid: int, off: int, data: []byte, fin: int) -> Frame {
+    f := mkframe(F_STREAM_BASE)
+    f.sid = sid
+    f.off = off
+    f.data = data
+    f.fin = fin
+    return f
+}
+
+// ack_put encodes the ACK body: largest, delay, range count, first
+// range, then gap/length pairs from the descending [hi,lo] list.
+fn ack_put(w: mut wr, f: Frame) {
+    w.vput(f.a)
+    w.vput(f.b)
+    n := len(f.aranges) - 1
+    if n < 0 {
+        n = 0
+    }
+    w.vput(n)
+    first := 0
+    if len(f.aranges) > 0 {
+        first = f.aranges[0][0] - f.aranges[0][1]
+    }
+    w.vput(first)
+    prev_lo := 0
+    if len(f.aranges) > 0 {
+        prev_lo = f.aranges[0][1]
+    }
+    i := 1
+    for i < len(f.aranges) {
+        hi := f.aranges[i][0]
+        lo := f.aranges[i][1]
+        w.vput(prev_lo - hi - 2)
+        w.vput(hi - lo)
+        prev_lo = lo
+        i = i + 1
+    }
+    if f.typ == F_ACK_ECN {
+        w.vput(f.e0)
+        w.vput(f.e1)
+        w.vput(f.ecn)
+    }
+}

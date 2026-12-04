@@ -16,7 +16,9 @@ package quic
 // Files:
 //
 //	quic.oxl     errors, safety caps, shared constants
-//	wire.oxl     bounded byte reader / writer, RFC 9000 varints
+//	codec.oxl    bounded byte reader / writer, RFC 9000 varints
+//	             (named codec.oxl: struct fields need complete types,
+//	             so the base reader/writer must sort before frame.oxl)
 //	keys.oxl     packet-protection key derivation, AEAD, header
 //	             protection, key update (RFC 9001 §5/§6)
 //	packet.oxl   long/short header build+parse, protect/unprotect,

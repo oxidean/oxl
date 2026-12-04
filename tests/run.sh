@@ -539,6 +539,18 @@ printf '%s\n' "$out" >&2
 for t in test_http2_hpack_rfc_request_vector test_http2_hpack_rejects_bounds_and_indexes test_http2_hpack_rfc_huffman test_http2_hpack_encode_request; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL http2 HPACK: $out"; exit 1; }
 done
+# QPACK (RFC 9204) static/literal profile — pure-Oxl vectors and
+# malformed-input negatives; runs on every platform
+out=$("$TB/tests__qpack_test$EXE")
+printf '%s\n' "$out" >&2
+for t in test_qpack_rfc_b1_literal_name_reference test_qpack_static_indexed_lines test_qpack_static_index_multibyte test_qpack_literal_field_line test_qpack_huffman_value test_qpack_empty_section test_qpack_encode_request_roundtrip test_qpack_encode_response_roundtrip test_qpack_encoder_stream_capacity test_qpack_decoder_stream_instructions; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL qpack: $out"; exit 1; }
+done
+out=$("$TB/tests__qpack_negative_test$EXE")
+printf '%s\n' "$out" >&2
+for t in test_qpack_rejects_dynamic_table_references test_qpack_rejects_blocked_sections test_qpack_rejects_malformed_integers test_qpack_rejects_bad_static_indexes test_qpack_rejects_truncated_strings test_qpack_rejects_bad_huffman test_qpack_rejects_oversized_sections test_qpack_rejects_invalid_field_lines test_qpack_rejects_encoder_stream_instructions; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL qpack negative: $out"; exit 1; }
+done
 out=$("$TB/tests__http2_conn_test$EXE")
 printf '%s\n' "$out" >&2
 for t in test_http2_connection_streams_and_trailers test_http2_connection_multiplexes_stream_ids test_http2_peer_max_concurrent_streams test_http2_cancel_reclaims_receive_credit_and_slot test_http2_reset_reclaims_receive_credit_and_slot test_http2_send_body_handles_goaway_for_accepted_stream test_http2_send_body_rejects_goaway_excluded_stream test_http2_goaway_last_stream_is_monotonic test_http2_pending_event_limit test_http2_enable_push_setting test_http2_connection_control_frames test_http2_rst_after_close_is_ignored test_http2_dial_rejects_nonpositive_timeout test_http2_control_frame_flood test_http2_continuation_sequence_enforced test_http2_send_stream_data_resumes_on_window_update test_http2_send_stream_data_stops_on_reset test_http2_send_body_waits_for_conn_window test_http2_continuation_reassembles_header_block test_http2_continuation_block_is_bounded test_http2_readable_and_poll_read test_http2_data_exceeding_recv_window_rejected; do

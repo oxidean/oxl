@@ -1,0 +1,157 @@
+package main
+
+import "std/net/qpack"
+
+import "std/encoding/hex"
+
+import "std/testing"
+
+fn expect_rejected(d: ref qpack.Decoder, block_hex: str, msg: str) {
+    [block, be] = hex.decode(block_hex)
+    testing.expect(be == nil, msg + ": vector hex")
+    [_, e] = qpack.decode_headers(d, block)
+    testing.expect(e != nil, msg)
+}
+
+fn new_neg_decoder() -> [own qpack.Decoder, err] {
+    return qpack.new_decoder(1048576, 1048576)
+}
+
+fn test_qpack_rejects_dynamic_table_references() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // indexed field line T=0: 80 = 1 | T=0 | index 0
+    expect_rejected(d, "000080", "indexed dynamic table reference")
+    // literal field line with name reference T=0: 40 = 01 N=0 T=0 idx 0
+    expect_rejected(d, "000040", "literal dynamic name reference")
+    // never-indexed variant of the same: 60 = 01 N=1 T=0 idx 0
+    expect_rejected(d, "000060", "never-indexed dynamic name reference")
+    // indexed field line with post-base index: 10 = 0001 idx 0
+    expect_rejected(d, "000010", "post-base indexed reference")
+    // literal field line with post-base name ref: 00 = 0000 N=0 idx 0
+    expect_rejected(d, "000000", "post-base name reference")
+    // never-indexed post-base name ref: 08 = 0000 N=1 idx 0
+    expect_rejected(d, "000008", "never-indexed post-base name reference")
+}
+
+fn test_qpack_rejects_blocked_sections() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // Required Insert Count 1 — can never be satisfied at capacity 0
+    expect_rejected(d, "0100c1", "non-zero required insert count")
+    // the RFC 9204 B.2 field section on stream 4: RIC=2, Base=0,
+    // two post-base indexed lines
+    expect_rejected(d, "03811011", "RFC B.2 blocked section")
+    // huge RIC via 8-bit prefix continuations — still rejected, bounded
+    expect_rejected(d, "ff8080808080808080010000", "wrapped required insert count")
+    // sign bit S=1 with RIC=0 yields a negative Base — always invalid
+    expect_rejected(d, "0080", "negative base")
+}
+
+fn test_qpack_rejects_malformed_integers() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // field section prefix cut short inside the RIC integer
+    expect_rejected(d, "ff", "truncated required insert count")
+    // prefix declares RIC then runs out before the Base byte
+    expect_rejected(d, "00", "truncated field section prefix")
+    // indexed line with an index continuation that never ends
+    expect_rejected(d, "0000ff8080", "truncated indexed field line")
+    // ten continuation bytes exceed the 62-bit integer bound
+    expect_rejected(d, "ffffffffffffffffffff7f0000", "overflowing required insert count")
+    // same overflow in a field-line position
+    expect_rejected(d, "0000ffffffffffffffffffff7f", "overflowing field line index")
+}
+
+fn test_qpack_rejects_bad_static_indexes() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // static index 99 is past the 0-98 table: ff 24 = 63 + 36
+    expect_rejected(d, "0000ff24", "static index 99 out of range")
+    // literal name-ref with index 99: 5f 54 = 15 + 84, then value len 0
+    expect_rejected(d, "00005f5400", "name-ref index 99 out of range")
+}
+
+fn test_qpack_rejects_truncated_strings() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // value length 11 declared, no bytes follow
+    expect_rejected(d, "0000510b", "truncated literal value")
+    // value length 11 declared, only 4 bytes follow
+    expect_rejected(d, "0000510b2f696e64", "short literal value")
+    // literal name: 2b = 001 N=0 H=0 namelen 11, nothing follows
+    expect_rejected(d, "00002b", "truncated literal name")
+    // name ends but the value string header never arrives
+    expect_rejected(d, "000026637573746f6d", "truncated value string header")
+    // length continuation runs off the end of the section
+    expect_rejected(d, "000050ff", "truncated value length")
+}
+
+fn test_qpack_rejects_bad_huffman() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // H=1 len 4: 30 one-bits form the EOS symbol — must not appear
+    expect_rejected(d, "00005084ffffffff", "Huffman EOS symbol")
+    // H=1 len 1: 8 one-bits is not valid padding (>7 trailing bits)
+    expect_rejected(d, "00005081ff", "Huffman overlong padding")
+    // padding bits that are not all ones
+    expect_rejected(d, "0000508cf1e3c2e5f23a6ba0ab90f400", "Huffman zero padding")
+}
+
+fn test_qpack_rejects_oversized_sections() {
+    // encoded block longer than the decoder's section cap
+    [d, de] = qpack.new_decoder(4, 1048576)
+    testing.expect(de == nil, "create tight-section decoder")
+    expect_rejected(d, "0000d1d7c1d9", "field section over cap")
+    // decoded list accounting over the decoder's list cap:
+    // 4 indexed lines * (name+value+32) exceeds 128
+    [d2, de2] = qpack.new_decoder(1048576, 128)
+    testing.expect(de2 == nil, "create tight-list decoder")
+    expect_rejected(d2, "0000d1d7c1d9", "field list over cap")
+    // invalid limit combinations are rejected up front
+    [_, e1] = qpack.new_decoder(0, 1048576)
+    testing.expect(e1 != nil, "reject zero section limit")
+    [_, e2] = qpack.new_decoder(1048576, 0)
+    testing.expect(e2 != nil, "reject zero list limit")
+    [_, e3] = qpack.new_decoder(2000000, 1048576)
+    testing.expect(e3 != nil, "reject limit over ceiling")
+    [_, e4] = qpack.new_decoder(-1, 1048576)
+    testing.expect(e4 != nil, "reject negative limit")
+}
+
+fn test_qpack_rejects_invalid_field_lines() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create decoder")
+    // literal name with uppercase bytes is not a field name
+    expect_rejected(d, "00002355500178", "uppercase field name")
+    // empty literal name
+    expect_rejected(d, "0000200178", "empty field name")
+    // CR in a field value
+    expect_rejected(d, "00002178020d0a", "control bytes in value")
+}
+
+fn test_qpack_rejects_encoder_stream_instructions() {
+    [d, de] = new_neg_decoder()
+    testing.expect(de == nil, "create instruction decoder")
+    // RFC 9204 B.2 encoder stream: insert with static name reference
+    [ins1, h1] = hex.decode("c00f7777772e6578616d706c652e636f6d")
+    testing.expect(h1 == nil, "insert name-ref vector")
+    [d1, dd1] = new_neg_decoder()
+    testing.expect(dd1 == nil, "create decoder 1")
+    testing.expect(qpack.feed_encoder_stream(d1, ins1) != nil, "reject insert with name reference")
+    // RFC 9204 B.3: insert with literal name (custom-key=custom-value)
+    [ins2, h2] = hex.decode("4a637573746f6d2d6b65790c637573746f6d2d76616c7565")
+    testing.expect(h2 == nil, "insert literal-name vector")
+    [d2, dd2] = new_neg_decoder()
+    testing.expect(dd2 == nil, "create decoder 2")
+    testing.expect(qpack.feed_encoder_stream(d2, ins2) != nil, "reject insert with literal name")
+    // RFC 9204 B.4: 02 = Duplicate relative index 2
+    [ins3, h3] = hex.decode("02")
+    testing.expect(h3 == nil, "duplicate vector")
+    [d3, dd3] = new_neg_decoder()
+    testing.expect(dd3 == nil, "create decoder 3")
+    testing.expect(qpack.feed_encoder_stream(d3, ins3) != nil, "reject duplicate instruction")
+    // a rejected instruction is a connection error — pending stays
+    // rejected rather than being silently resynchronized
+    testing.expect(qpack.feed_encoder_stream(d3, ins3) != nil, "rejection is stable")
+}

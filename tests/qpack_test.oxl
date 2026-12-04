@@ -1,0 +1,204 @@
+package main
+
+import "std/net/qpack"
+
+import "std/encoding/hex"
+
+import "std/testing"
+
+fn new_test_decoder() -> [own qpack.Decoder, err] {
+    return qpack.new_decoder(1048576, 1048576)
+}
+
+fn expect_header(h: qpack.Header, name: str, value: str, msg: str) {
+    testing.expect(h.name == name && h.value == value, msg)
+}
+
+fn test_qpack_rfc_b1_literal_name_reference() {
+    // RFC 9204 Appendix B.1: field section on stream 0
+    [block, be] = hex.decode("0000510b2f696e6465782e68746d6c")
+    testing.expect(be == nil, "decode RFC 9204 B.1 vector")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create QPACK decoder")
+    [headers, e] = qpack.decode_headers(d, block)
+    testing.expect(e == nil, "decode literal field line with static name reference")
+    testing.expect(len(headers) == 1, "B.1 field count")
+    expect_header(headers[0], ":path", "/index.html", "B.1 field")
+}
+
+fn test_qpack_static_indexed_lines() {
+    // indexed field lines into the static table:
+    // d1 = 1|T=1|17 (:method GET), d7 = 1|T=1|23 (:scheme https),
+    // c1 = 1|T=1|1 (:path /), d9 = 1|T=1|25 (:status 200)
+    [block, be] = hex.decode("0000d1d7c1d9")
+    testing.expect(be == nil, "decode static indexed vector")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create static decoder")
+    [headers, e] = qpack.decode_headers(d, block)
+    testing.expect(e == nil, "decode static indexed lines")
+    testing.expect(len(headers) == 4, "indexed field count")
+    expect_header(headers[0], ":method", "GET", "indexed :method")
+    expect_header(headers[1], ":scheme", "https", "indexed :scheme")
+    expect_header(headers[2], ":path", "/", "indexed :path")
+    expect_header(headers[3], ":status", "200", "indexed :status")
+}
+
+fn test_qpack_static_index_multibyte() {
+    // index 98 (x-frame-options: sameorigin) exceeds the 6-bit
+    // prefix: ff 23 = 63 + 35 — exercises prefix continuation
+    [block, be] = hex.decode("0000ff23")
+    testing.expect(be == nil, "decode multibyte index vector")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create multibyte decoder")
+    [headers, e] = qpack.decode_headers(d, block)
+    testing.expect(e == nil && len(headers) == 1, "decode continuation index")
+    expect_header(headers[0], "x-frame-options", "sameorigin", "index 98")
+}
+
+fn test_qpack_literal_field_line() {
+    // literal name "custom", value "x":
+    // 26 = 001 N=0 H=0 namelen 6, "custom", 01 = valuelen 1, "x"
+    // 36 = 001 N=1 ... same with the never-indexed bit set
+    [block, be] = hex.decode("000026637573746f6d0178")
+    testing.expect(be == nil, "decode literal name vector")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create literal decoder")
+    [headers, e] = qpack.decode_headers(d, block)
+    testing.expect(e == nil && len(headers) == 1, "decode literal name line")
+    expect_header(headers[0], "custom", "x", "literal name/value")
+    [block2, be2] = hex.decode("000036637573746f6d0178")
+    testing.expect(be2 == nil, "decode never-indexed literal vector")
+    [headers2, e2] = qpack.decode_headers(d, block2)
+    testing.expect(e2 == nil && len(headers2) == 1, "decode never-indexed line")
+    expect_header(headers2[0], "custom", "x", "never-indexed literal")
+}
+
+fn test_qpack_huffman_value() {
+    // RFC 7541 §C.4.1 Huffman coding of "www.example.com" as the
+    // value of :authority (static index 0): 50 = 01 N=0 T=1 idx 0,
+    // 8c = H=1 len 12
+    [block, be] = hex.decode("0000508cf1e3c2e5f23a6ba0ab90f4ff")
+    testing.expect(be == nil, "decode Huffman vector")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create Huffman decoder")
+    [headers, e] = qpack.decode_headers(d, block)
+    testing.expect(e == nil && len(headers) == 1, "decode Huffman value")
+    expect_header(headers[0], ":authority", "www.example.com", "Huffman value")
+}
+
+fn test_qpack_empty_section() {
+    // a bare prefix with no field lines is a legal empty section
+    [block, be] = hex.decode("0000")
+    testing.expect(be == nil, "decode empty section vector")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create empty decoder")
+    [headers, e] = qpack.decode_headers(d, block)
+    testing.expect(e == nil && len(headers) == 0, "empty field section")
+}
+
+fn test_qpack_encode_request_roundtrip() {
+    headers := mkslice(qpack.Header, 0)
+    headers = push(headers, qpack.Header{name: ":method", value: "GET"})
+    headers = push(headers, qpack.Header{name: ":scheme", value: "https"})
+    headers = push(headers, qpack.Header{name: ":path", value: "/"})
+    headers = push(headers, qpack.Header{name: ":authority", value: "www.example.com"})
+    headers = push(headers, qpack.Header{name: "accept-encoding", value: "gzip, deflate, br"})
+    headers = push(headers, qpack.Header{name: "user-agent", value: "oxl/1.0"})
+    headers = push(headers, qpack.Header{name: "x-custom", value: "yes"})
+    [block, e] = qpack.encode_headers(headers)
+    testing.expect(e == nil, "encode request headers")
+    // prefix is always RIC=0, Base=0
+    testing.expect(block[0] == 0 && block[1] == 0, "zero insert count and base")
+    // :method GET -> d1, :scheme https -> d7, :path / -> c1 (static indexed)
+    testing.expect(block[2] == 209 && block[3] == 215 && block[4] == 193, "exact static matches indexed")
+    // :authority has only a static name -> literal w/ name ref, N=1 T=1,
+    // index 0 -> 70, then the 15-byte literal value
+    testing.expect(block[5] == 112 && block[6] == 15, "authority never-indexed name reference")
+    // accept-encoding: gzip, deflate, br is static index 31 -> df
+    testing.expect(block[22] == 223, "accept-encoding indexed")
+    // user-agent has a name match at index 95 -> 7f 50 (4-bit prefix
+    // continuation: 15 + 80), then the literal value
+    testing.expect(block[23] == 127 && block[24] == 80 && block[25] == 7, "user-agent name reference")
+    // x-custom has no static name -> literal name:
+    // 37 01 = 001 N=1 H=0, 3-bit prefix len 8 (7 + 1 continuation),
+    // 8 name bytes, then 03 "yes"
+    testing.expect(block[33] == 55 && block[34] == 1 && block[43] == 3, "literal name field line")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create round-trip decoder")
+    [decoded, re] = qpack.decode_headers(d, block)
+    testing.expect(re == nil, "round-trip decode")
+    testing.expect(len(decoded) == len(headers), "round-trip field count")
+    i := 0
+    for i < len(headers) {
+        testing.expect(decoded[i].name == headers[i].name && decoded[i].value == headers[i].value, "round-trip field")
+        i = i + 1
+    }
+}
+
+fn test_qpack_encode_response_roundtrip() {
+    headers := mkslice(qpack.Header, 0)
+    headers = push(headers, qpack.Header{name: ":status", value: "200"})
+    headers = push(headers, qpack.Header{name: "content-type", value: "text/plain"})
+    headers = push(headers, qpack.Header{name: "content-length", value: "1234"})
+    headers = push(headers, qpack.Header{name: "server", value: "oxl"})
+    [block, e] = qpack.encode_headers(headers)
+    testing.expect(e == nil, "encode response headers")
+    // :status 200 -> d9; content-type text/plain -> df? no:
+    // content-type text/plain is index 53 -> c0+53 = f5
+    testing.expect(block[2] == 217 && block[3] == 245, "response static matches")
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create response decoder")
+    [decoded, re] = qpack.decode_headers(d, block)
+    testing.expect(re == nil && len(decoded) == 4, "response round-trip")
+    expect_header(decoded[0], ":status", "200", "status")
+    expect_header(decoded[1], "content-type", "text/plain", "content-type")
+    expect_header(decoded[2], "content-length", "1234", "content-length")
+    expect_header(decoded[3], "server", "oxl", "server")
+}
+
+fn test_qpack_encoder_stream_capacity() {
+    [d, de] = new_test_decoder()
+    testing.expect(de == nil, "create instruction decoder")
+    // 20 = 001xxxxx Set Dynamic Table Capacity 0 — the one instruction
+    // the zero-capacity profile accepts
+    [ok0, h0] = hex.decode("20")
+    testing.expect(h0 == nil, "decode capacity-0 vector")
+    e0 := qpack.feed_encoder_stream(d, ok0)
+    testing.expect(e0 == nil, "accept zero capacity instruction")
+    // the instruction must be consumed — feeding it past the pending
+    // backlog cap many times over is still clean
+    i := 0
+    for i < 5000 {
+        testing.expect(qpack.feed_encoder_stream(d, ok0) == nil, "zero capacity consumed")
+        i = i + 1
+    }
+    // RFC 9204 B.2: 3fbd01 = Set Dynamic Table Capacity 220
+    [cap220, h1] = hex.decode("3fbd01")
+    testing.expect(h1 == nil, "decode capacity-220 vector")
+    e1 := qpack.feed_encoder_stream(d, cap220)
+    testing.expect(e1 != nil, "reject capacity over zero limit")
+    // a truncated instruction is held for more bytes, not an error
+    [d2, de2] = new_test_decoder()
+    testing.expect(de2 == nil, "create split-instruction decoder")
+    [part, hp] = hex.decode("3f")
+    testing.expect(hp == nil, "decode partial capacity vector")
+    testing.expect(qpack.feed_encoder_stream(d2, part) == nil, "hold truncated instruction")
+    // when the rest arrives the completed instruction is judged: 220 > 0
+    [rest, hr] = hex.decode("bd01")
+    testing.expect(hr == nil, "decode capacity tail")
+    testing.expect(qpack.feed_encoder_stream(d2, rest) != nil, "reject completed capacity")
+}
+
+fn test_qpack_decoder_stream_instructions() {
+    // RFC 9204 B.2: 84 = Section Acknowledgment for stream 4
+    [ack, ae] = qpack.encode_section_acknowledgment(4)
+    testing.expect(ae == nil && len(ack) == 1 && ack[0] == 132, "section ack encoding")
+    // multi-byte stream id: 300 -> ff ad 01 (127 + 173)
+    [ack2, ae2] = qpack.encode_section_acknowledgment(300)
+    testing.expect(ae2 == nil && len(ack2) == 3 && ack2[0] == 255 && ack2[1] == 173 && ack2[2] == 1, "multi-byte stream id")
+    [_, bad] = qpack.encode_section_acknowledgment(-1)
+    testing.expect(bad != nil, "reject negative stream id")
+    // 44 = Stream Cancellation for stream 4
+    [cancel, ce] = qpack.encode_stream_cancellation(4)
+    testing.expect(ce == nil && len(cancel) == 1 && cancel[0] == 68, "stream cancel encoding")
+}

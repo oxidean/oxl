@@ -2,10 +2,10 @@
   "schema_version": 1,
   "id": "WI-0024",
   "title": "std/image: GIF + baseline JPEG + static WebP decoders",
-  "state": "shipping",
+  "state": "archived",
   "profile": "normal",
   "current_stage": "shipping",
   "created_at": "2026-12-02T02:00:51Z",
-  "updated_at": "2026-12-02T03:38:55Z",
+  "updated_at": "2026-12-04T20:13:02Z",
   "git_baseline": "ab9d9076789088ed1f0a70b2bc59948639936eb6"
 }

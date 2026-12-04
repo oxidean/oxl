@@ -4875,7 +4875,13 @@ rc=0
 # from the staged source)
 out=$("$OXL" test "$tfws/ta" --emit-only --only-tests ta -o "$scratch/ta_emit.c") \
     || { printf '%s\n' "$out" >&2; echo "FAIL s13 emit-only -o"; exit 1; }
-grep -q "emitted $scratch/ta_emit.c" <<<"$out" || { echo "FAIL s13 emit-only: no emitted line: $out"; exit 1; }
+emit_out=$(sed -n 's/^emitted \(.*\)$/\1/p' <<<"$out")
+[ -n "$emit_out" ] || { echo "FAIL s13 emit-only: no emitted line: $out"; exit 1; }
+# the driver prints the resolved path; normalize both spellings so a
+# POSIX $scratch and a resolved C:/ path compare equal on windows
+exp_emit=$(cygpath -m "$scratch/ta_emit.c" 2>/dev/null || printf '%s' "$scratch/ta_emit.c")
+got_emit=$(cygpath -m "$emit_out" 2>/dev/null || printf '%s' "$emit_out")
+[ "$got_emit" = "$exp_emit" ] || { echo "FAIL s13 emit-only: emitted $emit_out"; exit 1; }
 grep -q ' \.\.\. ' <<<"$out" && { echo "FAIL s13 emit-only: a test ran: $out"; exit 1; }
 [ -s "$scratch/ta_emit.c" ] || { echo "FAIL s13 emit-only: missing out.c"; exit 1; }
 [ -s "$scratch/rt.h" ] && [ -s "$scratch/rt.c" ] \

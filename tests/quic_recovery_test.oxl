@@ -26,10 +26,12 @@ fn test_ack_generation() {
     r = quic.sp_recv(r, quic.SP_APP, 1, 1, 100)
     r = quic.sp_recv(r, quic.SP_APP, 2, 1, 100)
     r = quic.sp_recv(r, quic.SP_APP, 5, 1, 110)
-    f := quic.sp_ack_frame(r, quic.SP_APP, 120)
+    f := quic.sp_ack_frame(r, quic.SP_APP, 120, 1100)
     testing.expect_eq(f.typ, quic.F_ACK, "ack owed")
     testing.expect_eq(f.a, 5, "largest")
-    testing.expect_eq(f.b, 80, "delay in 1/8ms units") // 10ms * 8
+    testing.expect_eq(f.b, 1250, "delay in 8us units") // 10ms * 125 (exp 3)
+    // decode side: field * 2^ack_exp / 1000 — the µs round-trip
+    testing.expect_eq(f.b * quic.pow2(3) / 1000, 10, "delay decodes to ms")
     testing.expect_eq(len(f.aranges), 2, "two ranges")
     testing.expect_eq(f.aranges[0][0], 5, "first hi")
     testing.expect_eq(f.aranges[1][0], 3, "second hi")
@@ -39,7 +41,7 @@ fn test_ack_generation() {
     testing.expect(!quic.sp_seen(r, quic.SP_APP, 9), "pn 9 unseen")
     // ack sent clears
     r = quic.sp_ack_sent(r, quic.SP_APP)
-    f2 := quic.sp_ack_frame(r, quic.SP_APP, 200)
+    f2 := quic.sp_ack_frame(r, quic.SP_APP, 200, 1100)
     testing.expect_eq(f2.typ, quic.F_PADDING, "nothing owed after send")
 }
 
@@ -149,6 +151,24 @@ fn test_persistent_congestion() {
     // lost pns 0..4 span 1000..2200 = 1200ms; pto = 1900+4*950 ≈ large
     // check floor logic ran or not — main check: window <= ssthresh
     testing.expect(res.r.cwnd <= res.r.ssthresh, "cwnd bounded by ssthresh")
+}
+
+fn test_ack_budget_trims() {
+    // a full range set can exceed the packet budget — the encoded
+    // frame must fit (newest ranges kept), never produce a negative
+    // remaining budget downstream
+    r := quic.recov_new(25)
+    i := 0
+    for i < 100 {
+        r = quic.sp_recv(r, quic.SP_APP, i * 2, 1, 100)
+        i = i + 1
+    }
+    f := quic.sp_ack_frame(r, quic.SP_APP, 110, 60)
+    testing.expect(f.typ == quic.F_ACK, "ack frame")
+    w := quic.mkwr()
+    quic.frame_put(w, f)
+    testing.expect(len(w.b) <= 60, "encoded under budget")
+    testing.expect_eq(f.aranges[0][0], 198, "newest range kept")
 }
 
 fn main() {}

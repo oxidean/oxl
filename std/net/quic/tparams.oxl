@@ -80,13 +80,17 @@ fn peer_tp_zero() -> PeerTP {
     return PeerTP{scid: nil, odcid: nil, retry_scid: nil, reset_tok: nil, max_idle: 0, max_udp: 65527, ack_exp: 3, max_ack_delay: 25, act_cid_lim: 2, max_data: 0, sd_bidi_local: 0, sd_bidi_remote: 0, sd_uni: 0, ms_bidi: 0, ms_uni: 0, mig_off: 0, has_scid: 0, has_odcid: 0, has_retry_scid: 0, has_vers: 0, vers_chosen: 0, vers_other: mkslice(int, 0)}
 }
 
-// tpv decodes a varint-valued parameter (empty = 0).
+// tpv decodes a varint-valued parameter (pre-validated by tp_parse —
+// malformed values never reach here).
 fn tpv(v: []byte) -> int {
-    if len(v) == 0 {
-        return 0
-    }
     q := tls.qvarint_get(v, 0)
     return q.v
+}
+
+// tp_is_vint reports whether a parameter id carries a varint value
+// (RFC 9000 §18.2 — the rest are opaque blobs or flags).
+fn tp_is_vint(id: int) -> bool {
+    return id == TP_MAX_IDLE || id == TP_MAX_UDP || id == TP_MAX_DATA || id == TP_SD_BIDI_LOCAL || id == TP_SD_BIDI_REMOTE || id == TP_SD_UNI || id == TP_MS_BIDI || id == TP_MS_UNI || id == TP_ACK_EXP || id == TP_MAX_ACK_DELAY || id == TP_ACT_CID_LIM
 }
 
 // tp_err wraps a validation failure — the conn maps it to
@@ -105,7 +109,20 @@ fn tp_parse(raw: []byte) -> [PeerTP, err] {
     if e != nil {
         return p, errors.wrap("quic: transport parameter decode", e)
     }
+    // every varint-valued parameter must decode fully — a partial
+    // or truncated varint is a TRANSPORT_PARAMETER error, not a
+    // silent zero
     i := 0
+    for i < len(list) {
+        if tp_is_vint(list[i].id) {
+            v := tls.qvarint_get(list[i].val, 0)
+            if v.p < 0 || v.p != len(list[i].val) {
+                return p, tp_err("malformed varint parameter value")
+            }
+        }
+        i = i + 1
+    }
+    i = 0
     for i < len(list) {
         q := list[i]
         if q.id == TP_ODCID {
@@ -230,7 +247,7 @@ fn tp_client(scid: []byte, max_idle: int, max_data: int, sd_bidi: int, sd_uni: i
     out := mkslice(tls.Qtp, 0)
     out = push(out, tls.Qtp{id: TP_INITIAL_SCID, val: dup(scid)})
     out = push(out, tpv_wrap(TP_MAX_IDLE, max_idle))
-    out = push(out, tpv_wrap(TP_MAX_UDP, MAX_DGRAM))
+    out = push(out, tpv_wrap(TP_MAX_UDP, 65527)) // RFC 9000 §18.2 caps at 65527
     out = push(out, tpv_wrap(TP_MAX_DATA, max_data))
     out = push(out, tpv_wrap(TP_SD_BIDI_LOCAL, sd_bidi))
     out = push(out, tpv_wrap(TP_SD_BIDI_REMOTE, sd_bidi))

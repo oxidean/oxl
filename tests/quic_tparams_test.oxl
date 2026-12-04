@@ -58,7 +58,7 @@ fn test_tp_client_roundtrip() {
     testing.expect_eq(p.sd_uni, 65536, "sd_uni")
     testing.expect_eq(p.ms_bidi, 100, "ms_bidi")
     testing.expect_eq(p.ms_uni, 3, "ms_uni")
-    testing.expect_eq(p.max_udp, quic.MAX_DGRAM, "max_udp")
+    testing.expect_eq(p.max_udp, 65527, "max_udp") // RFC 9000 §18.2 caps at 65527
     testing.expect_eq(p.ack_exp, 3, "ack_exp")
     testing.expect_eq(p.max_ack_delay, 25, "max_ack_delay")
     testing.expect(p.act_cid_lim >= 2, "act_cid_lim >=2")

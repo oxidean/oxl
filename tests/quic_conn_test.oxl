@@ -313,10 +313,11 @@ fn test_conn_handshake_replay() {
     testing.expect_eq(sr.fin, 1, "reply fin")
     q = quic.stream_read_apply(q, sr)
 
-    // clean close: CONNECTION_CLOSE leaves, drain, terminal state
+    // clean close: CONNECTION_CLOSE leaves once, drain, terminal state
     q = quic.qclose(q, quic.E_NO_ERROR, "bye", 1110)
     q = quic.drive(q, 1110)
     got_close := 0
+    n_close := 0
     for len(quic.out_peek(q)) > 0 {
         dgx := quic.out_peek(q)
         q = quic.out_next(q)
@@ -327,13 +328,232 @@ fn test_conn_handshake_replay() {
         for j < len(xfs2) {
             if xfs2[j].typ == quic.F_CLOSE {
                 got_close = 1
+                n_close = n_close + 1
             }
             j = j + 1
         }
     }
     testing.expect_eq(got_close, 1, "close packet emitted")
+    // one close datagram — not a CAP_OUTQ flood (RFC 9000 §10.2)
+    testing.expect(n_close <= 2, "close sent once, not flooded")
+    q = quic.drive(q, 1112)
+    testing.expect_eq(len(q.outq), 0, "no further close datagrams")
     q = quic.drive(q, 1110 + 3 * (q.recov.smoothed_rtt + 4 * q.recov.rttvar + q.recov.max_ack_delay) + 10)
     testing.expect_eq(q.state, quic.QS_CLOSED, "closed after drain")
+}
+
+// dial_replay dials a fixture-hooked client conn — shared preamble
+// for the scripted-server scenario tests.
+fn dial_replay() -> quic.QConn {
+    roots := x509.Roots{cas: nil}
+    [_n, le] = roots.load_pem(os.readfile_("tests/tls/ca.pem"))
+    testing.expect(le == nil, "ca load")
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.roots = roots
+    cfg.server_name = "127.0.0.1"
+    [q, e] = quic.dialx(cfg, 8, 0)
+    testing.expect(e == nil, "dial")
+    q.tp_required = 0
+    return q
+}
+
+// client_initial pops and parses the client's first Initial,
+// returning the conn plus the server's keyset for answering.
+struct CInit { q: quic.QConn, pk: quic.Pkt, ck: quic.QKeys, sk: quic.QKeys }
+
+fn client_initial(q: quic.QConn, now: int) -> CInit {
+    z := CInit{q: q, pk: quic.Pkt{form: 0, ptype: -1, version: 0, dcid: nil, scid: nil, token: nil, rtag: nil, pn: -1, pnlen: 0, pn_off: 0, pkt_len: 0, raw: nil, payload: nil}, ck: quic.mkqkeys(), sk: quic.mkqkeys()}
+    q = quic.drive_wait(q, now, 4000)
+    dg0 := quic.out_peek(q)
+    testing.expect(len(dg0) >= quic.MIN_DGRAM, "initial datagram padded")
+    q = quic.out_next(q)
+    [cpk, ce] = quic.next_pkt(dg0, 0, 0)
+    testing.expect(ce == nil, "client initial parses")
+    [ik, ie] = tls.quic_initial_secrets(cpk.dcid)
+    testing.expect(ie == nil, "initial secrets")
+    [ck, _e1] = quic.initial_derive(ik.client)
+    [sk, _e2] = quic.initial_derive(ik.server)
+    z.q = q
+    z.pk = cpk
+    z.ck = ck
+    z.sk = sk
+    return z
+}
+
+fn test_conn_coalesced_and_dcid() {
+    flight := hx(os.readfile_("tests/tls/flight.hex"))
+    recs := rec_split(flight)
+    testing.expect(len(recs) > 3, "flight splits")
+    q := dial_replay()
+    ci := client_initial(q, 1000)
+    q = ci.q
+    [upk, ue] = quic.unprotect(ci.pk, ci.ck, 0)
+    testing.expect(ue == nil, "unprotect client initial")
+
+    // server Initial carries ACK(client pn0) + CRYPTO(SH)
+    scid := hx("0011223344556677")
+    testing.expect_eq(recs[0][0], 22, "first record is handshake")
+    sh := recs[0][5:len(recs[0])]
+    dg1 := srv_pkt(quic.PT_INITIAL, ci.pk.scid, scid, upk.pn, sh, 0, ci.sk, 0)
+    q = quic.feed(q, dg1, 1010)
+    testing.expect(q.state != quic.QS_CLOSING, "alive after server initial")
+    q = quic.drive_wait(q, 1020, 4000)
+    testing.expect(q.ktx[quic.SP_HANDSHAKE].suite != 0, "hs tx armed")
+    testing.expect(q.krx[quic.SP_HANDSHAKE].suite != 0, "hs rx armed")
+    // DCID adoption: the first protected server Initial switches the
+    // client's DCID to the server's SCID (RFC 9000 §7.3)
+    testing.expect(quic.bequal(q.dcid, scid), "dcid adopted")
+    testing.expect(quic.bequal(q.peer_scid, scid), "peer_scid latched")
+    // emitted packets now carry the server's SCID as DCID
+    for len(quic.out_peek(q)) > 0 {
+        dgx := quic.out_peek(q)
+        q = quic.out_next(q)
+        off := 0
+        for off < len(dgx) {
+            [xpk, xe] = quic.next_pkt(dgx, off, len(scid))
+            if xe != nil {
+                off = len(dgx)
+                continue
+            }
+            off = off + xpk.pkt_len
+            if xpk.form == 1 {
+                testing.expect(quic.bequal(xpk.dcid, scid), "emitted dcid = server scid")
+            }
+        }
+    }
+
+    // gather the recorded server handshake flight
+    [ki, ke] = q.d.key_iv(tls.EL_HANDSHAKE, tls.DIR_READ)
+    testing.expect(ke == nil, "hs key_iv")
+    aead := tls.suite_aead(q.d.suite)
+    seq := 0
+    ri := 1
+    hsbytes := mkslice(byte, 0)
+    for ri < len(recs) {
+        r := recs[ri]
+        if r[0] != 23 {
+            ri = ri + 1
+            continue
+        }
+        [inn, oe] = open_rec(aead, ki.key, ki.iv, seq, r)
+        if oe != nil {
+            break
+        }
+        seq = seq + 1
+        if inn.ty != 22 {
+            break
+        }
+        hsbytes = tls.bcat(hsbytes, inn.pl)
+        ri = ri + 1
+    }
+    testing.expect(len(hsbytes) > 100, "server flight bytes")
+
+    // coalesced datagram: server Initial + Handshake in ONE datagram —
+    // both must be processed (the second packet's pn_off is relative
+    // to its own slice, not the datagram)
+    dgA := srv_pkt(quic.PT_INITIAL, ci.pk.scid, scid, 1, mkslice(byte, 0), 1, ci.sk, 0)
+    dgB := srv_pkt(quic.PT_HANDSHAKE, ci.pk.scid, scid, -1, hsbytes, 0, q.krx[quic.SP_HANDSHAKE], 0)
+    co := quic.bcat(dgA, dgB)
+    q = quic.feed(q, co, 1030)
+    testing.expect_eq(q.i_disc, 1, "initial keys retired — coalesced handshake processed")
+    testing.expect(q.state != quic.QS_CLOSING, "alive after coalesced")
+    q = quic.drive_wait(q, 1040, 4000)
+    q = quic.drive_wait(q, 1050, 4000)
+    testing.expect(quic.established(q), "conn established via coalesced")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 1060)
+}
+
+fn test_conn_pto_retransmits_crypto() {
+    q := dial_replay()
+    ci := client_initial(q, 1000)
+    q = ci.q
+    testing.expect(len(q.recov.sp[quic.SP_INITIAL].sent) > 0, "initial flight tracked")
+    // the flight is dropped — the server never answers. The PTO must
+    // requeue the outstanding CRYPTO bytes, not just ping (RFC 9002 §6.2.4)
+    q = quic.drive(q, 1000 + 3000)
+    testing.expect(len(quic.out_peek(q)) > 0, "pto probe emitted")
+    got := 0
+    for len(quic.out_peek(q)) > 0 {
+        dgx := quic.out_peek(q)
+        q = quic.out_next(q)
+        off := 0
+        for off < len(dgx) {
+            [xpk, xe] = quic.next_pkt(dgx, off, 0)
+            if xe != nil {
+                off = len(dgx)
+                continue
+            }
+            off = off + xpk.pkt_len
+            if xpk.ptype != quic.PT_INITIAL {
+                continue
+            }
+            [xup, _xe2] = quic.unprotect(xpk, ci.ck, 0)
+            fs := frames_of(xup.payload)
+            j := 0
+            for j < len(fs) {
+                if fs[j].typ == quic.F_CRYPTO {
+                    got = 1
+                }
+                j = j + 1
+            }
+        }
+    }
+    testing.expect_eq(got, 1, "pto re-sent CRYPTO")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 5000)
+}
+
+fn test_conn_ncid_gap_rejected() {
+    q := dial_replay()
+    // a peer-controlled sequence number must not drive the pad loop —
+    // seq = 2^30 would push a billion empty CIDs
+    f := quic.mkframe(quic.F_NEW_CONNECTION_ID)
+    f.a = 1073741824
+    f.data = hx("0102030405060708")
+    f.tok = mkslice(byte, 16)
+    q = quic.frame_do(q, f, quic.SP_APP, 100)
+    testing.expect_eq(q.state, quic.QS_CLOSING, "gap rejected with close")
+    testing.expect_eq(q.close_code, quic.E_CONNECTION_ID_LIMIT, "cid limit code")
+    testing.expect_eq(len(q.peer_cids), 0, "no padding grown")
+}
+
+fn test_conn_path_challenge_flood() {
+    q := dial_replay()
+    f := quic.mkframe(quic.F_PATH_CHALLENGE)
+    f.data = hx("0102030405060708")
+    i := 0
+    for i < 5000 {
+        q = quic.frame_do(q, f, quic.SP_APP, 100)
+        i = i + 1
+    }
+    testing.expect(len(q.pending) <= quic.CAP_PENDING, "pending capped")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn test_conn_crypto_requeue_offsets() {
+    q := dial_replay()
+    // SentPkt crypto marks store [lo,hi) absolute pairs — a lost range
+    // at lo>0 must requeue exactly that span, not [lo, lo+hi)
+    [cs1, _e] = quic.csend_queue(q.cs[quic.SP_INITIAL], unhexb("0001020304050607"))
+    cp := quic.csend_next(cs1, 8)
+    q.cs[quic.SP_INITIAL] = cp.s
+    sp := quic.mk_sent(0, 0, 0, 1, 1)
+    sp.crypto = push(sp.crypto, quic.rpair(4, 8))
+    lost := mkslice(quic.SentPkt, 0)
+    lost = push(lost, sp)
+    q = quic.requeue_lost(q, quic.SP_INITIAL, lost)
+    p := quic.csend_next(q.cs[quic.SP_INITIAL], 100)
+    testing.expect_eq(p.off, 4, "requeue off")
+    testing.expect_eq(len(p.data), 4, "requeue len")
+    testing.expect_eq(p.data[0], 4, "requeue byte0")
+    testing.expect_eq(p.data[3], 7, "requeue byte3")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn unhexb(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "unhexb")
+    return b[0:len(b)]
 }
 
 fn main() {}

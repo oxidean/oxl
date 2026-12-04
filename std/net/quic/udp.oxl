@@ -50,7 +50,7 @@ fn dial_udp(host: str, port: int, cfg: tls.Config) -> [Conn, err] {
 // badconn is a dead conn for dial_udp's error returns — its state
 // is QS_CLOSED so every accessor reports terminal.
 fn badconn() -> QConn {
-    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
     return q
 }
 
@@ -108,8 +108,10 @@ fn (c mut Conn) poll(tmo_ms: int) -> err {
         }
     } else if n > 0 {
         // dup: the state machine may retain payload slices in
-        // reassembly buffers — they must not alias the scratch buf
-        c.q = feed(c.q, dup(c.buf[0:n]), now)
+        // reassembly buffers — they must not alias the scratch buf.
+        // The timestamp is re-taken after the wait — a pre-wait now
+        // would skew last_rx and the ack delay by up to tmo_ms
+        c.q = feed(c.q, dup(c.buf[0:n]), now_ms())
     }
     c.q = drive(c.q, now_ms())
     return c.flush()

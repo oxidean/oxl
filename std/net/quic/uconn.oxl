@@ -76,6 +76,7 @@ struct QConn {
     h_disc: int, // handshake keys retired
     probe_init: int, // PTO owes an Initial probe
     probe_hs: int, // PTO owes a Handshake probe
+    close_sent: int, // CONNECTION_CLOSE datagram already emitted
     drain_until: int,
     close_code: int,
     close_frame: int,
@@ -105,7 +106,7 @@ fn dial(cfg: tls.Config, scid_len: int) -> [QConn, err] {
 // predates the extension, so it dials with set_tp=0 AND relaxes
 // tp_required. Real peer tps are always validated when they land.
 fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
-    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
     if scid_len < 0 || scid_len > 20 {
         return z, errors.wrap("quic: scid length out of range", err_proto())
     }
@@ -228,6 +229,14 @@ fn fail(q: QConn, code: int, ftype: int, msg: str, now: int) -> QConn {
     q.close_code = code
     q.close_frame = ftype
     q.err_msg = msg
+    // the reason phrase rides the CONNECTION_CLOSE (bounded)
+    rw := mkwr()
+    rw.putstr(msg)
+    if len(rw.b) > CAP_REASON {
+        q.close_reason = rw.b[0:CAP_REASON]
+    } else {
+        q.close_reason = rw.b
+    }
     // drain period: three PTOs (RFC 9000 §10.2)
     base := q.recov.smoothed_rtt + 4 * q.recov.rttvar + q.recov.max_ack_delay
     if base < 1 {
@@ -266,11 +275,13 @@ fn feed(q: QConn, d: []byte, now: int) -> QConn {
 
 // feed_pkt dispatches one parsed packet header.
 fn feed_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
-    // version negotiation — version 0 never parses as a packet
+    // version negotiation — version 0 is passed through by next_pkt
     if pk.form == 1 && pk.version == 0 {
-        vs := vn_versions(dg)
-        if !has_version(vs, QV1) {
-            q = fail(q, E_PROTOCOL_VIOLATION, 0, "no mutually supported version", now)
+        if q.state == QS_FLIGHT {
+            vs := vn_versions(dg)
+            if !has_version(vs, QV1) {
+                q = fail(q, E_PROTOCOL_VIOLATION, 0, "no mutually supported version", now)
+            }
         }
         return q
     }
@@ -292,9 +303,6 @@ fn feed_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
         spi := pk.ptype
         if pk.ptype == PT_HANDSHAKE {
             spi = SP_HANDSHAKE
-        }
-        if len(q.peer_scid) == 0 && len(pk.scid) > 0 {
-            q.peer_scid = dup(pk.scid)
         }
         return open_space_pkt(q, pk, spi, now)
     }
@@ -353,6 +361,13 @@ fn open_space_pkt(q: QConn, pk: Pkt, spi: int, now: int) -> QConn {
     if e != nil {
         return q // bad tag — drop
     }
+    if len(q.peer_scid) == 0 && len(pk2.scid) > 0 {
+        // first successfully-unprotected server packet — adopt its
+        // SCID as the DCID for all later packets (RFC 9000 §7.3)
+        // and latch it for the transport-parameter check
+        q.peer_scid = dup(pk2.scid)
+        q.dcid = dup(pk2.scid)
+    }
     if spi == SP_HANDSHAKE && q.i_disc == 0 {
         // first valid handshake packet retires Initial keys
         // (RFC 9001 §4.9.1)
@@ -362,6 +377,9 @@ fn open_space_pkt(q: QConn, pk: Pkt, spi: int, now: int) -> QConn {
         q.krx[SP_INITIAL] = mkqkeys()
     }
     q.last_rx = now
+    if sp_seen(q.recov, spi, pk2.pn) {
+        return q // replay — suppress duplicate frame side-effects
+    }
     eliciting := pk_has_eliciting(pk2.payload)
     q.recov = sp_recv(q.recov, spi, pk2.pn, eliciting, now)
     return dispatch(q, pk2.payload, spi, now)
@@ -379,7 +397,25 @@ fn open_app_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
     }
     [pk2, e] = unprotect(pk, q.krx[SP_APP], q.recov.sp[SP_APP].largest_rx)
     if e != nil {
-        // try the next phase — a peer-initiated key update
+        // try the next phase only when the packet's key-phase bit
+        // actually differs — otherwise every forged/broken datagram
+        // would force HKDF derivation work (RFC 9001 §6)
+        kp := -1
+        if pk.pkt_len >= pk.pn_off + 20 {
+            sample := pk.raw[pk.pn_off + 4:pk.pn_off + 20]
+            [msk, merr] = hp_mask(q.krx[SP_APP], sample)
+            if merr == nil {
+                fb := pk.raw[0] ^ msk[0] & 31
+                kp = fb / 4 % 2
+            }
+        }
+        if kp < 0 || kp == q.kphase {
+            if is_stateless_reset(dg, q.rst_toks) {
+                q = fail(q, E_NO_ERROR, 0, "stateless reset", now)
+            }
+            return q
+        }
+        // a peer-initiated key update
         [nsk, ke] = ku_next(q.krx[SP_APP])
         if ke != nil {
             return q
@@ -404,6 +440,9 @@ fn open_app_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
         pk2 = pk3
     }
     q.last_rx = now
+    if sp_seen(q.recov, SP_APP, pk2.pn) {
+        return q // replay — suppress duplicate frame side-effects
+    }
     eliciting := pk_has_eliciting(pk2.payload)
     q.recov = sp_recv(q.recov, SP_APP, pk2.pn, eliciting, now)
     return dispatch(q, pk2.payload, SP_APP, now)
@@ -462,9 +501,22 @@ fn dispatch(q: QConn, pl: []byte, spi: int, now: int) -> QConn {
 
 // frame_do applies one frame.
 fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
+    // per-level frame gating (RFC 9000 §12.5): Initial/Handshake
+    // packets may carry only PADDING, PING, ACK, CRYPTO, and
+    // CONNECTION_CLOSE — anything else is a PROTOCOL_VIOLATION
+    if spi != SP_APP && f.typ != F_PADDING && f.typ != F_PING && f.typ != F_ACK && f.typ != F_ACK_ECN && f.typ != F_CRYPTO && f.typ != F_CLOSE && f.typ != F_CLOSE_APP {
+        return fail(q, E_PROTOCOL_VIOLATION, f.typ, "frame not allowed at level", now)
+    }
     if f.typ == F_ACK || f.typ == F_ACK_ECN {
-        res := sp_on_ack(q.recov, spi, f.aranges, f.b / 8, now)
+        // ack_delay is in 2^ack_delay_exponent microseconds (§19.3)
+        delay_ms := f.b
+        if delay_ms > 1073741824 {
+            delay_ms = 1073741824 // clamp before the exp multiply
+        }
+        delay_ms = delay_ms * pow2(q.peer.ack_exp) / 1000
+        res := sp_on_ack(q.recov, spi, f.aranges, delay_ms, now)
         q.recov = res.r
+        q = acked_apply(q, spi, res.acked)
         return requeue_lost(q, spi, res.lost)
     }
     if f.typ == F_CRYPTO {
@@ -478,7 +530,17 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
     if f.typ >= F_STREAM_BASE && f.typ < F_STREAM_BASE + 8 {
         [st2, e] = stream_push(q.streams, f.sid, f.off, f.data, f.fin)
         if e != nil {
-            return fail(q, E_FINAL_SIZE, 0, "stream final size", now)
+            code := E_FINAL_SIZE
+            if errors.is(e, err_flow()) {
+                code = E_FLOW_CONTROL
+            }
+            if errors.is(e, err_stream()) || errors.is(e, err_cap()) {
+                code = E_STREAM_LIMIT
+            }
+            if errors.is(e, err_sstate()) {
+                code = E_STREAM_STATE
+            }
+            return fail(q, code, f.typ, errors.msg(e), now)
         }
         q.streams = st2
         return qevent(q, EVQ_STREAM, f.sid)
@@ -515,12 +577,29 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
         }
         q.streams = g.st
         s := q.streams.ss[g.i]
+        // the final size can't be below bytes already received, and
+        // it can't exceed the advertised receive limit (§19.4)
+        if f.b < s.rx_hi {
+            return fail(q, E_FINAL_SIZE, f.typ, "reset final below received", now)
+        }
+        if f.b > s.max_recv {
+            return fail(q, E_FLOW_CONTROL, f.typ, "reset over stream limit", now)
+        }
+        // bytes the reset skips still charge connection flow control
+        if f.b > s.rx_hi {
+            delta := f.b - s.rx_hi
+            if q.streams.data_recv + delta > q.streams.max_data_recv {
+                return fail(q, E_FLOW_CONTROL, f.typ, "reset over conn limit", now)
+            }
+            q.streams.data_recv = q.streams.data_recv + delta
+            s.rx_hi = f.b
+        }
         s.rst_recv = 1
         s.rst_code = f.a
         if s.rx_fin < 0 {
             s.rx_fin = f.b
         } else if s.rx_fin != f.b {
-            return fail(q, E_FINAL_SIZE, 0, "reset final mismatch", now)
+            return fail(q, E_FINAL_SIZE, f.typ, "reset final mismatch", now)
         }
         q.streams.ss[g.i] = s
         return qevent(q, EVQ_STREAM, f.sid)
@@ -531,8 +610,10 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
         return q
     }
     if f.typ == F_NEW_CONNECTION_ID {
-        if len(q.peer_cids) >= CAP_PEER_CIDS && f.a >= len(q.peer_cids) {
-            return fail(q, E_CONNECTION_ID_LIMIT, 0, "cid limit", now)
+        // the sequence number is peer-controlled — reject anything
+        // past the cap up front or the pad loop grows unboundedly
+        if f.a >= CAP_PEER_CIDS {
+            return fail(q, E_CONNECTION_ID_LIMIT, f.typ, "cid limit", now)
         }
         for len(q.peer_cids) <= f.a {
             q.peer_cids = push(q.peer_cids, bzeros(0))
@@ -540,16 +621,19 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
         }
         q.peer_cids[f.a] = dup(f.data)
         q.peer_toks[f.a] = dup(f.tok)
-        q.rst_toks = push(q.rst_toks, dup(f.tok))
         return q
     }
     if f.typ == F_RETIRE_CONNECTION_ID {
         return q // we issued one cid; nothing to do
     }
     if f.typ == F_PATH_CHALLENGE {
-        pr := mkframe(F_PATH_RESPONSE)
-        pr.data = dup(f.data)
-        q.pending = push(q.pending, pr)
+        // one response per challenge, but the queue is capped — a
+        // challenge flood must not grow memory peer-driven
+        if len(q.pending) < CAP_PENDING {
+            pr := mkframe(F_PATH_RESPONSE)
+            pr.data = dup(f.data)
+            q.pending = push(q.pending, pr)
+        }
         return q
     }
     if f.typ == F_PATH_RESPONSE {
@@ -591,16 +675,42 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
     return q // PING, PADDING, limits/blockeds we already honor
 }
 
+// acked_apply releases newly-acknowledged send-buffer bytes — each
+// acked packet's CRYPTO marks trim the space's send queue and its
+// stream marks trim per-stream tx (the tx_base clamps inside
+// csend_acked/stream_acked keep duplicate ACKs of retransmitted
+// ranges from indexing below the head).
+fn acked_apply(q: QConn, spi: int, acked: []SentPkt) -> QConn {
+    i := 0
+    for i < len(acked) {
+        p := acked[i]
+        j := 0
+        for j < len(p.crypto) {
+            q.cs[spi] = csend_acked(q.cs[spi], p.crypto[j][0], p.crypto[j][1] - p.crypto[j][0])
+            j = j + 1
+        }
+        j = 0
+        for j < len(p.streams) {
+            m := p.streams[j]
+            q.streams = stream_acked(q.streams, m[0], m[1], m[2], m[3])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return q
+}
+
 // requeue_lost hands a space's lost sent-packets back to the send
 // queues — CRYPTO and STREAM ranges re-mark for retransmission,
-// other frames requeue verbatim, PING/PADDING vanish.
+// other frames requeue verbatim, PING/PADDING vanish. Crypto marks
+// are stored [lo,hi) absolute — csend_lost wants (off, len).
 fn requeue_lost(q: QConn, spi: int, lost: []SentPkt) -> QConn {
     i := 0
     for i < len(lost) {
         p := lost[i]
         j := 0
         for j < len(p.crypto) {
-            [cs2, e] = csend_lost(q.cs[spi], p.crypto[j][0], p.crypto[j][1])
+            [cs2, e] = csend_lost(q.cs[spi], p.crypto[j][0], p.crypto[j][1] - p.crypto[j][0])
             if e == nil {
                 q.cs[spi] = cs2
             }
@@ -608,7 +718,8 @@ fn requeue_lost(q: QConn, spi: int, lost: []SentPkt) -> QConn {
         }
         j = 0
         for j < len(p.streams) {
-            q.streams = stream_lost(q.streams, p.streams[j][0], p.streams[j][1], p.streams[j][2])
+            m := p.streams[j]
+            q.streams = stream_lost(q.streams, m[0], m[1], m[2], m[3])
             j = j + 1
         }
         j = 0
@@ -618,7 +729,9 @@ fn requeue_lost(q: QConn, spi: int, lost: []SentPkt) -> QConn {
                 j = j + 1
                 continue
             }
-            q.pending = push(q.pending, p.frames[j])
+            if len(q.pending) < CAP_PENDING {
+                q.pending = push(q.pending, p.frames[j])
+            }
             j = j + 1
         }
         i = i + 1
@@ -661,8 +774,29 @@ fn drive(q: QConn, now: int) -> QConn {
     pd := pto_deadline(q.recov, hsk_armed(q))
     if pd >= 0 && pd <= now {
         q.recov = on_pto(q.recov)
+        // RFC 9002 §6.2.4: a probe re-sends unacknowledged data —
+        // requeue every armed live space's in-flight CRYPTO/STREAM
+        // bytes and control frames, not just a PING
+        i = 0
+        for i < SP_COUNT {
+            if q.ktx[i].suite == 0 {
+                i = i + 1
+                continue
+            }
+            if q.recov.handshake_confirmed == 0 && i == SP_APP {
+                i = i + 1
+                continue
+            }
+            if q.recov.handshake_confirmed != 0 && i != SP_APP {
+                i = i + 1
+                continue
+            }
+            q = requeue_lost(q, i, q.recov.sp[i].sent)
+            i = i + 1
+        }
         // probes: Initial before handshake keys, then handshake,
-        // always app when armed — mark them owed
+        // always app when armed — mark them owed so a packet flies
+        // even when there was nothing in flight to requeue
         if q.recov.handshake_confirmed == 0 {
             if q.ktx[SP_INITIAL].suite != 0 {
                 q.probe_init = 1
@@ -757,7 +891,6 @@ fn drive_ev(q: QConn, ev: own tls.DEvent, now: int) -> QConn {
                 q.rst_toks = push(q.rst_toks, dup(p.reset_tok))
             }
             q.recov.max_ack_delay = p.max_ack_delay
-            q.recov.handshake_confirmed = 0
         }
         q.state = QS_ESTAB
         return qevent(q, EVQ_CONN, 0)
@@ -795,21 +928,33 @@ fn build_out(q: QConn, now: int) -> QConn {
 
 // space_owes reports whether a space has anything to emit: an ack
 // owed, crypto queued, a probe, pending frames (app), stream bytes
-// (app), or a close to send.
+// (app), or a close to send. Closing sends exactly one close
+// datagram on the highest armed level; drain emits nothing. Data
+// work yields while the congestion window is full — acks and probes
+// still fly (RFC 9002 §6.2.1/§7.2).
 fn space_owes(q: QConn, spi: int) -> bool {
+    if q.state == QS_DRAIN || q.state == QS_CLOSED {
+        return false
+    }
     if q.state == QS_CLOSING {
-        return q.ktx[spi].suite != 0
+        return q.close_sent == 0 && spi == highest_armed(q) && q.ktx[spi].suite != 0
     }
     if q.recov.sp[spi].ack_pending != 0 {
-        return true
-    }
-    if !csend_empty(q.cs[spi]) {
         return true
     }
     if spi == SP_INITIAL && q.probe_init != 0 {
         return true
     }
     if spi == SP_HANDSHAKE && q.probe_hs != 0 {
+        return true
+    }
+    if spi == SP_APP && q.probe_init != 0 && q.state == QS_ESTAB {
+        return true
+    }
+    if q.recov.bytes_in_flight >= q.recov.cwnd {
+        return false // window full — only acks/probes fly
+    }
+    if !csend_empty(q.cs[spi]) {
         return true
     }
     if spi == SP_APP {
@@ -829,64 +974,73 @@ fn space_owes(q: QConn, spi: int) -> bool {
             }
             i = i + 1
         }
-        if q.probe_init != 0 && q.state == QS_ESTAB {
-            return true
-        }
     }
     return false
 }
 
 // send_space builds, seals, and tracks one packet for the space.
-// The Initial datagram pads to MIN_DGRAM.
+// The Initial datagram pads to MIN_DGRAM. Data work (CRYPTO, stream,
+// pending) yields while the congestion window is full — acks,
+// probes, and the close still fly. eliciting/in_flight are computed
+// from the final payload so pure-ACK/PADDING packets don't count
+// toward bytes_in_flight.
 fn send_space(q: QConn, spi: int, now: int) -> QConn {
     w := mkwr()
     // frames allowed at this level: ACK + CRYPTO everywhere; stream,
     // limits, and misc app frames only at 1-RTT (RFC 9000 §12.5 table)
-    af := sp_ack_frame(q.recov, spi, now)
+    af := sp_ack_frame(q.recov, spi, now, 1100)
     if af.typ == F_ACK {
         frame_put(w, af)
         q.recov = sp_ack_sent(q.recov, spi)
     }
-    cp := csend_next(q.cs[spi], 1100 - len(w.b))
-    crypto_lo := cp.off
-    crypto_hi := cp.off
-    if cp.off >= 0 {
-        cf := mkframe(F_CRYPTO)
-        cf.off = cp.off
-        cf.data = cp.data
-        frame_put(w, cf)
-        q.cs[spi] = cp.s
-        crypto_hi = cp.off + len(cp.data)
-    }
-    eliciting := 0
-    if cp.off >= 0 {
-        eliciting = 1
+    cwnd_ok := q.recov.bytes_in_flight < q.recov.cwnd
+    crypto_lo := -1
+    crypto_hi := -1
+    if cwnd_ok {
+        cp := csend_next(q.cs[spi], 1100 - len(w.b))
+        crypto_lo = cp.off
+        crypto_hi = cp.off
+        if cp.off >= 0 {
+            cf := mkframe(F_CRYPTO)
+            cf.off = cp.off
+            cf.data = cp.data
+            frame_put(w, cf)
+            q.cs[spi] = cp.s
+            crypto_hi = cp.off + len(cp.data)
+        }
     }
     // probes / pings
     if spi == SP_INITIAL && q.probe_init != 0 || spi == SP_HANDSHAKE && q.probe_hs != 0 {
         frame_put(w, mkframe(F_PING))
-        eliciting = 1
         if spi == SP_INITIAL {
             q.probe_init = 0
         } else {
             q.probe_hs = 0
         }
     }
-    srec := mk_sent(0, now, 0, eliciting, 1)
-    if crypto_lo >= 0 {
-        srec.crypto = push(srec.crypto, rpair(crypto_lo, crypto_hi))
-    }
     if spi == SP_APP {
-        q = fill_app(q, w, now)
+        if cwnd_ok {
+            q = fill_app(q, w, now)
+        }
+        if q.probe_init != 0 && q.state == QS_ESTAB {
+            frame_put(w, mkframe(F_PING))
+            q.probe_init = 0
+        }
     }
-    if q.state == QS_CLOSING && spi == highest_armed(q) {
+    if q.state == QS_CLOSING && spi == highest_armed(q) && q.close_sent == 0 {
         cf2 := mkframe(F_CLOSE)
         cf2.a = q.close_code
         cf2.b = q.close_frame
-        cf2.data = mkslice(byte, 0)
+        cf2.data = q.close_reason
         frame_put(w, cf2)
+        q.close_sent = 1
     }
     payload := w.b
+    eliciting := pk_has_eliciting(payload)
+    srec := mk_sent(0, now, 0, eliciting, eliciting)
+    if crypto_lo >= 0 {
+        srec.crypto = push(srec.crypto, rpair(crypto_lo, crypto_hi))
+    }
     padto := 0
     if spi == SP_INITIAL {
         padto = MIN_DGRAM
@@ -928,15 +1082,17 @@ fn highest_armed(q: QConn) -> int {
 
 // ---- app-space frame filling --------------------------------------------------------
 // Marks recorded on the conn for the in-flight send — stream_marks
-// are [sid,off,len] triples the lost-requeue needs, frame_marks the
+// are [sid,off,len,fin] quads the lost-requeue needs, frame_marks the
 // retransmittable control frames emitted.
 fn fill_app(q: QConn, w: mut wr, now: int) -> QConn {
     room := 1100 - len(w.b)
-    // retransmittable misc frames first
+    // retransmittable misc frames first — each emitted frame rides
+    // in the sent record so a lost packet requeues it
     for len(q.pending) > 0 && room > 64 {
         f := q.pending[0]
         q.pending = q.pending[1:len(q.pending)]
         frame_put(w, f)
+        q.m_f = push(q.m_f, f)
         room = 1100 - len(w.b)
     }
     // then stream data
@@ -958,10 +1114,6 @@ fn fill_app(q: QConn, w: mut wr, now: int) -> QConn {
         q.m_s = push(q.m_s, m)
         room = 1100 - len(w.b)
         i = i + 1
-    }
-    if q.probe_init != 0 && q.state == QS_ESTAB {
-        frame_put(w, mkframe(F_PING))
-        q.probe_init = 0
     }
     return q
 }
@@ -1029,7 +1181,7 @@ fn read_stream(q: QConn, sid: int) -> SRead {
 fn stream_read_apply(q: QConn, r: SRead) -> QConn {
     q.streams = r.st
     if r.fin != 0 {
-        q = qevent(q, EVQ_FIN, 0)
+        q = qevent(q, EVQ_FIN, r.sid)
     }
     return q
 }
@@ -1040,7 +1192,6 @@ fn qclose(q: QConn, code: int, reason: str, now: int) -> QConn {
     if q.state == QS_CLOSED {
         return q
     }
-    q.close_reason = mkslice(byte, 0)
     return fail(q, code, 0, reason, now)
 }
 
@@ -1061,6 +1212,9 @@ fn next_deadline(q: QConn, now: int) -> int {
     }
     if q.idle_ms > 0 && q.last_rx > 0 && (d < 0 || q.last_rx + q.idle_ms < d) {
         d = q.last_rx + q.idle_ms
+    }
+    if q.peer.max_idle > 0 && q.last_rx > 0 && (d < 0 || q.last_rx + q.peer.max_idle < d) {
+        d = q.last_rx + q.peer.max_idle
     }
     return d
 }

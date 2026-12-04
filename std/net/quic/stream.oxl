@@ -137,7 +137,7 @@ fn streams_get(st: Streams, id: int, allow: int) -> [SGot, err] {
         // client-initiated unidirectional streams we never opened —
         // only the peer receiving them back would create these; an
         // inbound frame for one is a state violation
-        return g, errors.wrap("quic: frame for unopened local uni stream", err_stream())
+        return g, errors.wrap("quic: frame for unopened local uni stream", err_sstate())
     }
     g.st.ss = push(st.ss, mkqstream(id, st.def_send, st.def_recv))
     g.i = len(g.st.ss) - 1
@@ -210,9 +210,18 @@ struct SPick { st: Streams, data: []byte, off: int, fin: int }
 fn stream_pick(st: Streams, i: int, max: int) -> SPick {
     p := SPick{st: st, data: nil, off: -1, fin: 0}
     s := st.ss[i]
-    if len(s.lost) > 0 {
+    if max < 0 {
+        max = 0 // a negative budget must never clip ranges inverted
+    }
+    if len(s.lost) > 0 && max > 0 {
         lo := s.lost[0][0]
         hi := s.lost[0][1]
+        if lo < s.tx_base {
+            lo = s.tx_base
+        }
+        if hi < lo {
+            hi = lo
+        }
         if hi - lo > max {
             hi = lo + max
         }
@@ -230,6 +239,7 @@ fn stream_pick(st: Streams, i: int, max: int) -> SPick {
         p.off = lo
         if s.fin_q != 0 && s.fin_off == hi {
             p.fin = 1
+            s.fin_sent = 1
         }
         p.st.ss[i] = s
         return p
@@ -291,6 +301,15 @@ fn stream_acked(st: Streams, sid: int, off: int, ln: int, had_fin: int) -> Strea
         return st
     }
     s := st.ss[i]
+    if off + ln <= s.tx_base {
+        // fully below the trimmed head — duplicate ACK of bytes
+        // already released; only the fin latch still matters
+        if had_fin != 0 && s.fin_q != 0 {
+            s.fin_acked = 1
+        }
+        st.ss[i] = s
+        return st
+    }
     s.ack = rlist_add(s.ack, off, off + ln)
     for len(s.ack) > 0 && s.ack[0][0] <= s.tx_base {
         hi := s.ack[0][1]
@@ -311,13 +330,28 @@ fn stream_acked(st: Streams, sid: int, off: int, ln: int, had_fin: int) -> Strea
     return st
 }
 
-// stream_lost marks a sent range for retransmission.
-fn stream_lost(st: Streams, sid: int, off: int, ln: int) -> Streams {
+// stream_lost marks a sent range for retransmission. The range is
+// clipped at tx_base — released bytes can't be retransmitted. A mark
+// whose fin bit is set requeues the FIN itself: for a data range the
+// pick re-arms it at the range tail, and for a bare-FIN mark (ln==0)
+// fin_sent clears so the pick emits it again.
+fn stream_lost(st: Streams, sid: int, off: int, ln: int, fin: int) -> Streams {
     i := streams_find(st, sid)
     if i < 0 {
         return st
     }
-    st.ss[i].lost = rlist_add(st.ss[i].lost, off, off + ln)
+    s := st.ss[i]
+    if off < s.tx_base {
+        ln = ln - (s.tx_base - off)
+        off = s.tx_base
+    }
+    if ln > 0 {
+        s.lost = rlist_add(s.lost, off, off + ln)
+    }
+    if fin != 0 && s.fin_q != 0 && s.fin_acked == 0 && s.fin_off == off + ln {
+        s.fin_sent = 0
+    }
+    st.ss[i] = s
     return st
 }
 
@@ -340,19 +374,19 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
     end := off + len(data)
     if fin != 0 {
         if s.rx_fin >= 0 && s.rx_fin != end {
-            return st, errors.wrap("quic: conflicting final size", err_proto())
+            return st, errors.wrap("quic: conflicting final size", err_final())
         }
         if s.rx_hi > end {
             // bytes beyond the claimed final size already arrived
-            return st, errors.wrap("quic: final size below received", err_proto())
+            return st, errors.wrap("quic: final size below received", err_final())
         }
         s.rx_fin = end
     }
     if s.rx_fin >= 0 && end > s.rx_fin {
-        return st, errors.wrap("quic: data past final size", err_proto())
+        return st, errors.wrap("quic: data past final size", err_final())
     }
     if end > s.max_recv {
-        return st, errors.wrap("quic: stream flow-control violation", err_proto())
+        return st, errors.wrap("quic: stream flow-control violation", err_flow())
     }
     if off + len(data) - s.next > CAP_STREAM_RX {
         return st, errors.wrap("quic: stream receive buffer exceeded", err_cap())
@@ -361,22 +395,30 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
         // connection flow control charges only the newly-covered span
         delta := end - s.rx_hi
         if st.data_recv + delta > st.max_data_recv {
-            return st, errors.wrap("quic: connection flow-control violation", err_proto())
+            return st, errors.wrap("quic: connection flow-control violation", err_flow())
         }
         st.data_recv = st.data_recv + delta
         s.rx_hi = end
     }
-    // grow/mask-merge as CRecv does
-    need := off + len(data) - s.next
-    for len(s.buf) < need {
-        s.buf = push(s.buf, 0)
-        s.have = push(s.have, 0)
-    }
-    j := 0
-    for j < len(data) {
-        s.buf[off - s.next + j] = data[j]
-        s.have[off - s.next + j] = 1
-        j = j + 1
+    // clip at the delivered frontier as CRecv does — retransmitted
+    // bytes at or below next were already consumed by the app
+    if end > s.next {
+        if off < s.next {
+            data = data[s.next - off:len(data)]
+            off = s.next
+        }
+        // grow/mask-merge as CRecv does
+        need := off + len(data) - s.next
+        for len(s.buf) < need {
+            s.buf = push(s.buf, 0)
+            s.have = push(s.have, 0)
+        }
+        j := 0
+        for j < len(data) {
+            s.buf[off - s.next + j] = data[j]
+            s.have[off - s.next + j] = 1
+            j = j + 1
+        }
     }
     if s.rx_fin >= 0 {
         // all-final-bytes-arrived means the contiguous run reaches
@@ -395,11 +437,11 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
 
 // SRead is stream_read's product: the updated table, contiguous
 // app bytes, and whether the FIN was consumed.
-struct SRead { st: Streams, data: []byte, fin: int }
+struct SRead { st: Streams, data: []byte, fin: int, sid: int }
 
 // stream_read drains the app-visible prefix of a stream.
 fn stream_read(st: Streams, sid: int) -> SRead {
-    r := SRead{st: st, data: nil, fin: 0}
+    r := SRead{st: st, data: nil, fin: 0, sid: sid}
     i := streams_find(st, sid)
     if i < 0 {
         r.data = bzeros(0)

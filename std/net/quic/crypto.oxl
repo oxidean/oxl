@@ -45,9 +45,19 @@ struct CPick { s: CSend, data: []byte, off: int }
 // csend_next picks retransmissions first, then new bytes in order.
 fn csend_next(s: CSend, max: int) -> CPick {
     p := CPick{s: s, data: nil, off: -1}
+    if max < 1 {
+        return p // no frame room (a negative budget would clip inverted)
+    }
     if len(s.lost) > 0 {
         lo := s.lost[0][0]
         hi := s.lost[0][1]
+        if lo < s.tx_base {
+            // range below the trimmed head — already released
+            lo = s.tx_base
+        }
+        if hi < lo {
+            hi = lo
+        }
         if hi - lo > max {
             hi = lo + max
         }
@@ -79,8 +89,13 @@ fn csend_next(s: CSend, max: int) -> CPick {
 }
 
 // csend_acked records that [off,off+ln) was acknowledged; the head
-// of the buffer trims once the leading ranges join up.
+// of the buffer trims once the leading ranges join up. Ranges fully
+// below tx_base belong to already-released bytes (duplicate ACKs of
+// retransmissions) and are ignored.
 fn csend_acked(s: CSend, off: int, ln: int) -> CSend {
+    if off + ln <= s.tx_base {
+        return s
+    }
     s.ack = rlist_add(s.ack, off, off + ln)
     for len(s.ack) > 0 && s.ack[0][0] <= s.tx_base {
         hi := s.ack[0][1]
@@ -98,8 +113,17 @@ fn csend_acked(s: CSend, off: int, ln: int) -> CSend {
     return s
 }
 
-// csend_lost marks [off,off+ln) for retransmission.
+// csend_lost marks [off,off+ln) for retransmission. The range is
+// clipped at tx_base — bytes already released to the ack frontier
+// can't be retransmitted.
 fn csend_lost(s: CSend, off: int, ln: int) -> [CSend, err] {
+    if off < s.tx_base {
+        ln = ln - (s.tx_base - off)
+        off = s.tx_base
+    }
+    if ln <= 0 {
+        return s, nil
+    }
     s.lost = rlist_add(s.lost, off, off + ln)
     if len(s.lost) > CAP_RESEND {
         return s, errors.wrap("quic: crypto resend list exceeded", err_cap())

@@ -333,4 +333,48 @@ fn test_stream_final_size_negative() {
     testing.expect(e7 != nil, "peer stream over limit errors")
 }
 
+fn test_stream_retransmit_after_read() {
+    st := quic.streams_new(1000, 1000, 100, 100, 4, 4)
+    [st1, e1] = quic.stream_push(st, 1, 0, unhex("00010203"), 0)
+    testing.expect(e1 == nil, "push")
+    st = st1
+    sr := quic.stream_read(st, 1)
+    testing.expect_eq(len(sr.data), 4, "read")
+    st = sr.st
+    // a retransmitted frame overlapping the delivered frontier must
+    // clip at next, not index the buffer negatively
+    [st2, e2] = quic.stream_push(st, 1, 0, unhex("0001020304050607"), 0)
+    testing.expect(e2 == nil, "retransmit clips")
+    st = st2
+    sr2 := quic.stream_read(st, 1)
+    testing.expect_eq(len(sr2.data), 4, "new tail readable")
+    testing.expect_eq(sr2.data[0], 4, "tail byte0")
+    testing.expect_eq(sr2.data[3], 7, "tail byte3")
+    st = sr2.st
+    // a fully-consumed retransmit is a no-op
+    [st3, e3] = quic.stream_push(st, 1, 0, unhex("0001"), 0)
+    testing.expect(e3 == nil, "dup below frontier ok")
+    st = st3
+}
+
+fn test_stream_bare_fin_retransmit() {
+    st := quic.streams_new(1000, 1000, 100, 100, 4, 4)
+    [o, _oe] = quic.streams_open(st, 0)
+    st = o.st
+    [st1, e1] = quic.stream_queue(st, 0, unhex("aabb"), 1)
+    testing.expect(e1 == nil, "queue")
+    st = st1
+    sp := quic.stream_pick(st, 0, 100)
+    testing.expect_eq(sp.fin, 1, "fin picked")
+    st = sp.st
+    // a lost bare-FIN mark (len 0, fin 1) re-arms the FIN — the pick
+    // re-emits it instead of stranding the stream half-closed
+    st = quic.stream_lost(st, 0, 2, 0, 1)
+    sp2 := quic.stream_pick(st, 0, 100)
+    testing.expect_eq(sp2.off, 2, "bare fin off")
+    testing.expect_eq(len(sp2.data), 0, "bare fin empty")
+    testing.expect_eq(sp2.fin, 1, "bare fin re-sent")
+    st = sp2.st
+}
+
 fn main() {}

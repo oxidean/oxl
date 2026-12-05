@@ -1,0 +1,63 @@
+package main
+
+import "std/net/quic"
+
+import "std/net/tls"
+
+fn dialer() -> quic.QConn {
+    cfg := tls.default_cfg()
+    cfg.server_name = "localhost"
+    [q, e] = quic.dialx(cfg, 8, 0)
+    if e != nil {
+        println("dial err")
+        assert(false)
+    }
+    q.tp_required = 0
+    return q
+}
+
+fn boolint(b: bool) -> int {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn main() {
+    q := dialer()
+    d := []byte{0xc0, 0, 0, 0, 0, 8, 9, 9, 9, 9, 9, 9, 9, 9, 0, 3, 1}
+    q = quic.feed(q, d, 1000)
+    println("P1 malformed-v0: state=" + itoa(q.state) + " err=" + q.err_msg)
+    q = quic.stop_drv(q)
+
+    q2 := dialer()
+    vn := []byte{0xc0, 0, 0, 0, 0, 8, 9, 9, 9, 9, 9, 9, 9, 9, 8, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0, 2}
+    q2 = quic.feed(q2, vn, 1000)
+    println("P2 vn-not-for-us: state=" + itoa(q2.state) + " err=" + q2.err_msg)
+    q2 = quic.stop_drv(q2)
+
+    q3 := dialer()
+    vn3 := []byte{0xc0, 0, 0, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8, 8, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0, 1}
+    q3 = quic.feed(q3, vn3, 1000)
+    println("P3 vn-with-v1: state=" + itoa(q3.state) + " err=" + q3.err_msg)
+    q3 = quic.stop_drv(q3)
+
+    q4 := dialer()
+    q4 = quic.stop_drv(q4)
+    st := quic.streams_new(100, 1000000, 0, 1000, 1, 1)
+    [so, _oe] = quic.streams_open(st, 0)
+    st = so.st
+    [st2, _qe] = quic.stream_queue(st, so.id, []byte{9, 9, 9, 9, 9, 9, 9, 9, 9, 9}, 0)
+    st = st2
+    st.data_sent = 100
+    q4.streams = st
+    q4.state = quic.QS_ESTAB
+    [kk, _ke] = quic.initial_derive([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2})
+    q4.ktx[quic.SP_APP] = kk
+    q4.dcid = []byte{9, 9, 9, 9}
+    println("P4 owes-app=" + itoa(boolint(quic.space_owes(q4, quic.SP_APP))))
+    q4 = quic.build_out(q4, 2000)
+    println("P4 outq=" + itoa(len(q4.outq)) + " state=" + itoa(q4.state) + " sent=" + itoa(len(q4.recov.sp[quic.SP_APP].sent)) + " dgram0=" + itoa(len(q4.outq[0])))
+    q4 = quic.build_out(q4, 2001)
+    println("P4 outq2=" + itoa(len(q4.outq)) + " sent=" + itoa(len(q4.recov.sp[quic.SP_APP].sent)))
+}

@@ -550,6 +550,43 @@ fn test_conn_crypto_requeue_offsets() {
     q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
 }
 
+// vn_pkt builds a raw version-negotiation datagram: long-header
+// form byte, version 0, dcid, scid, then a hex version list.
+fn vn_pkt(dc: []byte, sc: []byte, vs: str) -> []byte {
+    b := mkslice(byte, 0)
+    b = push(b, 192)
+    b = push(b, 0)
+    b = push(b, 0)
+    b = push(b, 0)
+    b = push(b, 0)
+    b = push(b, len(dc))
+    b = tls.bcat(b, dc)
+    b = push(b, len(sc))
+    b = tls.bcat(b, sc)
+    return tls.bcat(b, unhexb(vs))
+}
+
+fn test_conn_vn_gated() {
+    q := dial_replay()
+    q = quic.drive_wait(q, 1000, 4000)
+    testing.expect(len(quic.out_peek(q)) > 0, "initial emitted")
+    q = quic.out_next(q)
+    testing.expect_eq(q.state, quic.QS_FLIGHT, "handshake in flight")
+    foreign := hx("aabbccddeeff0011")
+    // malformed version-0 datagram (version list not a multiple of
+    // 4) — dropped, never fatal (RFC 9000 §6.2)
+    q = quic.feed(q, vn_pkt(q.scid, foreign, "ff00000102"), 1010)
+    testing.expect_eq(q.state, quic.QS_FLIGHT, "malformed VN dropped")
+    // well-formed VN with a foreign DCID — not ours: dropped
+    q = quic.feed(q, vn_pkt(foreign, foreign, "0000000200000003"), 1020)
+    testing.expect_eq(q.state, quic.QS_FLIGHT, "foreign-DCID VN dropped")
+    // addressed to us, no mutual version → connection error
+    q = quic.feed(q, vn_pkt(q.scid, foreign, "0000000200000003"), 1030)
+    testing.expect_eq(q.state, quic.QS_CLOSING, "no mutual version closes")
+    testing.expect_eq(q.close_code, quic.E_PROTOCOL_VIOLATION, "protocol violation code")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
 fn unhexb(s: str) -> []byte {
     [b, e] = hex.decode(s)
     testing.expect(e == nil, "unhexb")

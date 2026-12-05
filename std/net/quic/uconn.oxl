@@ -275,11 +275,15 @@ fn feed(q: QConn, d: []byte, now: int) -> QConn {
 
 // feed_pkt dispatches one parsed packet header.
 fn feed_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
-    // version negotiation — version 0 is passed through by next_pkt
+    // version negotiation — version 0 is passed through by next_pkt.
+    // RFC 9000 §6.2: a VN packet is honored only while the handshake
+    // is in flight, is addressed to us (its DCID echoes our SCID),
+    // and parses — any other version-0 datagram is dropped, never
+    // fatal.
     if pk.form == 1 && pk.version == 0 {
         if q.state == QS_FLIGHT {
-            vs := vn_versions(dg)
-            if !has_version(vs, QV1) {
+            [vi, e2] = vn_versions(dg)
+            if e2 == nil && bequal(vi.dc, q.scid) && len(vi.vs) > 0 && !has_version(vi.vs, QV1) {
                 q = fail(q, E_PROTOCOL_VIOLATION, 0, "no mutually supported version", now)
             }
         }

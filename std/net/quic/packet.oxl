@@ -297,36 +297,39 @@ fn seal_short(dcid: []byte, pn: int, pnlen: int, res: int, kp: int, spin: int, p
 }
 
 // ---- version negotiation (RFC 9000 §6, RFC 9368) --------------------------------
-// vn_versions decodes the supported-version list from a version-0
-// long-header packet — the shape is fixed (header, cids, then a
-// sequence of 4-byte versions) so a malformed one simply decodes
-// empty. Returns nil when the datagram is not VN form.
-fn vn_versions(d: []byte) -> []int {
+struct VNInfo { dc: []byte, vs: []int }
+
+// vn_versions decodes a version-0 long-header packet into its
+// destination connection id and supported-version list — the shape
+// is fixed (header, cids, then a sequence of 4-byte versions).
+// An error means the datagram is not well-formed VN form.
+fn vn_versions(d: []byte) -> [VNInfo, err] {
+    z := VNInfo{dc: nil, vs: nil}
     if len(d) < 7 || d[0] / 128 == 0 {
-        return nil
+        return z, drop_err("not version-0 form")
     }
     ver := d[1] * 16777216 + d[2] * 65536 + d[3] * 256 + d[4]
     if ver != 0 {
-        return nil
+        return z, drop_err("not version-0 form")
     }
     r := mkrd(d)
     r.p = 5
     dl := r.u8()
-    r.bytes(dl)
+    z.dc = r.bytes(dl)
     sl := r.u8()
     r.bytes(sl)
     if r.ok == 0 {
-        return nil
+        return z, drop_err("malformed")
     }
     left := len(d) - r.p
     if left % 4 != 0 {
-        return nil
+        return z, drop_err("malformed")
     }
-    out := mkslice(int, 0)
+    z.vs = mkslice(int, 0)
     for r.p + 4 <= len(d) {
-        out = push(out, r.u32())
+        z.vs = push(z.vs, r.u32())
     }
-    return out
+    return z, nil
 }
 
 // ---- retry integrity (RFC 9001 §5.8) --------------------------------------------

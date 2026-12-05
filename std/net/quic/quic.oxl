@@ -1,0 +1,235 @@
+package quic
+
+// std/net/quic — QUIC client transport: RFC 9000 (QUIC transport),
+// RFC 9001 (TLS 1.3 integration), RFC 9002 (loss detection and
+// congestion control), with compatible version negotiation (RFC 9368)
+// and reserved-bit greasing (RFC 9287). Client only; QUIC version 1
+// is the only fully supported version.
+//
+// Layering mirrors the TLS driver split: QConn (conn.oxl) is the
+// socket-free connection state machine — feed() consumes datagram
+// bytes, outbound datagrams accumulate in outq, and timers take an
+// explicit now — so every deterministic test drives the protocol core
+// directly. Conn (udp.oxl) is the thin adapter onto std/net's
+// UDPConn; it owns no protocol state.
+//
+// Files:
+//
+//	quic.oxl     errors, safety caps, shared constants
+//	codec.oxl    bounded byte reader / writer, RFC 9000 varints
+//	             (named codec.oxl: struct fields need complete types,
+//	             so the base reader/writer must sort before frame.oxl)
+//	keys.oxl     packet-protection key derivation, AEAD, header
+//	             protection, key update (RFC 9001 §5/§6)
+//	packet.oxl   long/short header build+parse, protect/unprotect,
+//	             version negotiation, Retry integrity, stateless reset
+//	frame.oxl    bounded frame codec (RFC 9000 §19)
+//	crypto.oxl   CRYPTO-stream send queues and receive reassembly,
+//	             one per packet-number space
+//	stream.oxl   application streams + connection/stream flow control
+//	recovery.oxl sent-packet tracking, ACK range sets, loss/PTO
+//	             timers, NewReno congestion (RFC 9002)
+//	tparams.oxl  transport-parameter encode/decode/validate (§18)
+//	uconn.oxl    QConn — the client state machine over the TLS driver
+//	             (uconn so the file sorts after the types it embeds)
+//	udp.oxl      Conn — QConn bound to a UDPConn (public API)
+//
+// Bounded everything (IN-0009): every parser, reassembly buffer, ACK
+// range set, stream queue and retransmission queue has a fixed
+// conservative cap (CAP_* below) with a distinct documented error.
+// No configuration knob disables a safety bound. Malformed input
+// never panics, never blocks indefinitely, never silently truncates —
+// it drops the packet or fails the connection closed.
+import "std/errors"
+
+// ---- error bases -------------------------------------------------------------
+// Package-internal sentinels — errors.is works through the public
+// err() surface the same way tls's err_proto/err_keys do.
+fn err_proto() -> err {
+    return errors.new("quic: protocol violation")
+}
+
+fn err_cap() -> err {
+    return errors.new("quic: resource cap exceeded")
+}
+
+fn err_closed() -> err {
+    return errors.new("quic: connection closed")
+}
+
+fn err_stream() -> err {
+    return errors.new("quic: stream error")
+}
+
+fn err_handshake() -> err {
+    return errors.new("quic: handshake failed")
+}
+
+fn err_version() -> err {
+    return errors.new("quic: no mutually supported version")
+}
+
+fn err_reset() -> err {
+    return errors.new("quic: stateless reset received")
+}
+
+// finer-grained sentinels for inbound-frame error mapping — the
+// connection layer maps these to distinct CONNECTION_CLOSE codes.
+fn err_final() -> err {
+    return errors.new("quic: final size error")
+}
+
+fn err_flow() -> err {
+    return errors.new("quic: flow control violation")
+}
+
+fn err_sstate() -> err {
+    return errors.new("quic: stream state violation")
+}
+
+// ---- protocol constants ------------------------------------------------------
+let QV1 = 1 // QUIC version 1 (RFC 9000)
+
+// long-header packet types (the two type bits)
+let PT_INITIAL = 0
+
+let PT_0RTT = 1
+
+let PT_HANDSHAKE = 2
+
+let PT_RETRY = 3
+
+// packet-number spaces — kept numerically equal to the TLS driver's
+// EL_* levels so a space index is also a level index.
+let SP_INITIAL = 0
+
+let SP_HANDSHAKE = 1
+
+let SP_APP = 2
+
+let SP_COUNT = 3
+
+// transport error codes (RFC 9000 §20.1)
+let E_NO_ERROR = 0
+
+let E_INTERNAL = 1
+
+let E_CONNECTION_REFUSED = 2
+
+let E_FLOW_CONTROL = 3
+
+let E_STREAM_LIMIT = 4
+
+let E_STREAM_STATE = 5
+
+let E_FINAL_SIZE = 6
+
+let E_FRAME_ENCODING = 7
+
+let E_TRANSPORT_PARAMETER = 8
+
+let E_CONNECTION_ID_LIMIT = 9
+
+let E_PROTOCOL_VIOLATION = 10
+
+let E_INVALID_TOKEN = 11
+
+let E_APPLICATION_ERROR = 12
+
+let E_CRYPTO_BUFFER_EXCEEDED = 13
+
+let E_KEY_UPDATE_ERROR = 14
+
+let E_AEAD_LIMIT = 15
+
+let E_NO_VIABLE_PATH = 16
+
+let E_CRYPTO_BASE = 256 // 0x0100 + tls alert description
+
+// frame types (RFC 9000 §19)
+let F_PADDING = 0
+
+let F_PING = 1
+
+let F_ACK = 2
+
+let F_ACK_ECN = 3
+
+let F_RESET_STREAM = 4
+
+let F_STOP_SENDING = 5
+
+let F_CRYPTO = 6
+
+let F_NEW_TOKEN = 7
+
+let F_STREAM_BASE = 8 // 0x08..0x0f
+
+let F_MAX_DATA = 16
+
+let F_MAX_STREAM_DATA = 17
+
+let F_MAX_STREAMS_BIDI = 18
+
+let F_MAX_STREAMS_UNI = 19
+
+let F_DATA_BLOCKED = 20
+
+let F_STREAM_DATA_BLOCKED = 21
+
+let F_STREAMS_BLOCKED_BIDI = 22
+
+let F_STREAMS_BLOCKED_UNI = 23
+
+let F_NEW_CONNECTION_ID = 24
+
+let F_RETIRE_CONNECTION_ID = 25
+
+let F_PATH_CHALLENGE = 26
+
+let F_PATH_RESPONSE = 27
+
+let F_CLOSE = 28 // transport-error CONNECTION_CLOSE
+
+let F_CLOSE_APP = 29 // application-error CONNECTION_CLOSE
+
+let F_HANDSHAKE_DONE = 30
+
+// ---- sizes and caps (IN-0009 profile) ----------------------------------------
+// Every peer-driven buffer below has a fixed conservative cap and a
+// distinct error. Datagram-level bounds are the wire's own.
+let MAX_DGRAM = 65535 // largest UDP payload — receive buffer size
+
+let MIN_DGRAM = 1200 // Initial datagram padding floor (RFC 9000 §14.1)
+
+let CAP_ACK_RANGES = 256 // received-pn ranges tracked per space (oldest evicted)
+
+let CAP_ACK_DECODE = 512 // ranges accepted in one inbound ACK frame
+
+let CAP_CRYPTO_GAP = 131072 // out-of-order CRYPTO bytes buffered per space
+
+let CAP_CRYPTO_TX = 262144 // queued+sent-unacked CRYPTO bytes per space
+
+let CAP_SENT_PKTS = 2048 // unacknowledged sent packets per space
+
+let CAP_STREAMS = 128 // streams tracked (open + closing)
+
+let CAP_STREAM_TX = 262144 // pending outbound stream bytes per stream
+
+let CAP_STREAM_RX = 262144 // contiguous inbound bytes buffered per stream
+
+let CAP_PEER_CIDS = 8 // peer-issued connection ids (active_connection_id_limit)
+
+let CAP_EVENTS = 1024 // pending consumer events
+
+let CAP_OUTQ = 256 // staged outbound datagrams
+
+let CAP_RESEND = 512 // retransmission-queue entries per space
+
+let CAP_TOKEN = 8192 // NEW_TOKEN token bytes retained
+
+let CAP_PENDING = 64 // queued retransmittable control frames (PATH_RESPONSE etc.)
+
+let CAP_REASON = 4096 // CONNECTION_CLOSE reason bytes parsed
+
+let CAP_PTO_COUNT = 8 // PTO backoff exponent ceiling (RFC 9002 §6.2)

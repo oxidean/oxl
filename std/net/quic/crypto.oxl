@@ -1,0 +1,209 @@
+package quic
+
+// crypto.oxl — the CRYPTO stream behind the TLS driver (RFC 9000
+// §7, RFC 9001 §4). One CSend and one CRecv live per packet-number
+// space (Initial, Handshake, 1-RTT). The send side keeps every byte
+// until it is cumulatively acked; loss pushes the lost offsets back
+// onto a resend list that next() drains ahead of fresh bytes. The
+// receive side is a byte buffer with a per-byte have-mask — the
+// contiguous prefix is what feed() hands the driver.
+//
+// Both sides are hard-bounded (CAP_CRYPTO_TX / CAP_CRYPTO_GAP);
+// exceeding a cap is a connection-fatal resource error, matching
+// RFC 9000's CRYPTO_BUFFER_EXCEEDED model.
+import "std/errors"
+
+// ---- send ----------------------------------------------------------------------
+struct CSend {
+    tx: []byte, // bytes from tx_base: sent-unacked then never-sent
+    tx_base: int, // absolute offset of tx[0]
+    sent_hi: int, // highest offset ever placed in a packet
+    ack: [][]int, // acked [lo,hi) ranges — head trims through these
+    lost: [][]int, // offsets needing retransmission [lo,hi)
+}
+
+fn csend_new() -> CSend {
+    // mkslice-zero rather than nil — push onto a nil slice is a
+    // native-only convenience (the js runtime wants a backing)
+    return CSend{tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, ack: mkslice([]int, 0), lost: mkslice([]int, 0)}
+}
+
+// csend_queue appends handshake bytes to the queue.
+fn csend_queue(s: CSend, b: []byte) -> [CSend, err] {
+    if len(s.tx) + len(b) > CAP_CRYPTO_TX {
+        return s, errors.wrap("quic: crypto send buffer exceeded", err_cap())
+    }
+    s.tx = bcat(s.tx, b)
+    return s, nil
+}
+
+// CPick is csend_next's product: the updated queue plus the
+// CRYPTO-frame payload (clipped to max bytes) and its absolute
+// offset. Empty chunk (off == -1) means nothing to send.
+struct CPick { s: CSend, data: []byte, off: int }
+
+// csend_next picks retransmissions first, then new bytes in order.
+fn csend_next(s: CSend, max: int) -> CPick {
+    p := CPick{s: s, data: nil, off: -1}
+    if max < 1 {
+        return p // no frame room (a negative budget would clip inverted)
+    }
+    if len(s.lost) > 0 {
+        lo := s.lost[0][0]
+        hi := s.lost[0][1]
+        if lo < s.tx_base {
+            // range below the trimmed head — already released
+            lo = s.tx_base
+        }
+        if hi < lo {
+            hi = lo
+        }
+        if hi - lo > max {
+            hi = lo + max
+        }
+        rest := mkslice([]int, 0)
+        if hi < s.lost[0][1] {
+            rest = push(rest, rpair(hi, s.lost[0][1]))
+        }
+        i := 1
+        for i < len(s.lost) {
+            rest = push(rest, s.lost[i])
+            i = i + 1
+        }
+        p.s.lost = rest
+        p.data = dup(s.tx[lo - s.tx_base:hi - s.tx_base])
+        p.off = lo
+        return p
+    }
+    if s.sent_hi - s.tx_base < len(s.tx) {
+        end := len(s.tx)
+        if end - (s.sent_hi - s.tx_base) > max {
+            end = s.sent_hi - s.tx_base + max
+        }
+        p.data = dup(s.tx[s.sent_hi - s.tx_base:end])
+        p.off = s.sent_hi
+        p.s.sent_hi = s.tx_base + end
+        return p
+    }
+    return p
+}
+
+// csend_acked records that [off,off+ln) was acknowledged; the head
+// of the buffer trims once the leading ranges join up. Ranges fully
+// below tx_base belong to already-released bytes (duplicate ACKs of
+// retransmissions) and are ignored.
+fn csend_acked(s: CSend, off: int, ln: int) -> CSend {
+    if off + ln <= s.tx_base {
+        return s
+    }
+    s.ack = rlist_add(s.ack, off, off + ln)
+    for len(s.ack) > 0 && s.ack[0][0] <= s.tx_base {
+        hi := s.ack[0][1]
+        if hi >= s.tx_base + len(s.tx) {
+            // whole buffer acked — reset it
+            s.tx_base = s.tx_base + len(s.tx)
+            s.tx = bzeros(0)
+            s.ack = s.ack[1:len(s.ack)]
+            continue
+        }
+        s.tx = s.tx[hi - s.tx_base:len(s.tx)]
+        s.tx_base = hi
+        s.ack = s.ack[1:len(s.ack)]
+    }
+    return s
+}
+
+// csend_lost marks [off,off+ln) for retransmission. The range is
+// clipped at tx_base — bytes already released to the ack frontier
+// can't be retransmitted.
+fn csend_lost(s: CSend, off: int, ln: int) -> [CSend, err] {
+    if off < s.tx_base {
+        ln = ln - (s.tx_base - off)
+        off = s.tx_base
+    }
+    if ln <= 0 {
+        return s, nil
+    }
+    s.lost = rlist_add(s.lost, off, off + ln)
+    if len(s.lost) > CAP_RESEND {
+        return s, errors.wrap("quic: crypto resend list exceeded", err_cap())
+    }
+    return s, nil
+}
+
+// csend_empty reports nothing-new, nothing-lost — no CRYPTO frame
+// is owed.
+fn csend_empty(s: CSend) -> bool {
+    return len(s.lost) == 0 && s.sent_hi - s.tx_base >= len(s.tx)
+}
+
+// ---- receive ------------------------------------------------------------------
+// Contiguous delivery advances `next`; out-of-order bytes sit in the
+// masked buffer (bounded by CAP_CRYPTO_GAP from next, so the buffer
+// length itself is the cap).
+struct CRecv {
+    buf: []byte, // bytes at absolute offsets next..next+len(buf)
+    have: []int, // per-byte arrival flags
+    next: int, // absolute offset of buf[0]
+}
+
+fn crecv_new() -> CRecv {
+    return CRecv{buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0}
+}
+
+// crecv_push accepts one CRYPTO frame's payload. Bytes at or below
+// the delivered frontier are dropped; growth past the gap cap is a
+// resource error.
+fn crecv_push(c: CRecv, off: int, data: []byte) -> [CRecv, err] {
+    if off + len(data) <= c.next {
+        return c, nil
+    }
+    if off < c.next {
+        data = data[c.next - off:len(data)]
+        off = c.next
+    }
+    if off + len(data) - c.next > CAP_CRYPTO_GAP {
+        return c, errors.wrap("quic: crypto buffer exceeded", err_cap())
+    }
+    need := off + len(data) - c.next
+    for len(c.buf) < need {
+        c.buf = push(c.buf, 0)
+        c.have = push(c.have, 0)
+    }
+    i := 0
+    for i < len(data) {
+        c.buf[off - c.next + i] = data[i]
+        c.have[off - c.next + i] = 1
+        i = i + 1
+    }
+    return c, nil
+}
+
+// CRead is crecv_read's product: the updated reassembler plus the
+// contiguous prefix drained (empty when blocked on a gap).
+struct CRead { c: CRecv, data: []byte }
+
+// crecv_read drains the contiguous prefix — the bytes the TLS driver
+// may consume now.
+fn crecv_read(c: CRecv) -> CRead {
+    r := CRead{c: c, data: nil}
+    n := 0
+    for n < len(c.have) && c.have[n] == 1 {
+        n = n + 1
+    }
+    if n == 0 {
+        r.data = bzeros(0)
+        return r
+    }
+    r.data = dup(c.buf[0:n])
+    r.c.buf = dup(c.buf[n:len(c.buf)])
+    r.c.have = idup(c.have[n:len(c.have)])
+    r.c.next = c.next + n
+    return r
+}
+
+// crecv_hi returns the delivered frontier — the CRYPTO-level offset
+// ACK accounting reports.
+fn crecv_hi(c: CRecv) -> int {
+    return c.next
+}

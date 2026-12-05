@@ -1,0 +1,379 @@
+package quic
+
+// codec.oxl — bounded byte reader/writer and the RFC 9000 §16
+// variable-length integer codec. Every read bounds-checks through
+// the `ok` latch (same idiom as std/net/tls/wire.oxl): malformed peer
+// input surfaces as a decode failure, never a bounds panic.
+import "std/errors"
+
+// ---- byte-slice reader ---------------------------------------------------------
+struct rd { b: []byte, p: int, ok: int }
+
+fn mkrd(b: []byte) -> rd {
+    return rd{b: b, p: 0, ok: 1}
+}
+
+fn (r mut rd) left() -> int {
+    return len(r.b) - r.p
+}
+
+fn (r mut rd) u8() -> int {
+    if r.left() < 1 {
+        r.ok = 0
+        return 0
+    }
+    v := r.b[r.p]
+    r.p = r.p + 1
+    return v
+}
+
+fn (r mut rd) u16() -> int {
+    hi := r.u8()
+    lo := r.u8()
+    return hi * 256 + lo
+}
+
+fn (r mut rd) u32() -> int {
+    a := r.u8()
+    b := r.u8()
+    c := r.u8()
+    d := r.u8()
+    return a * 16777216 + b * 65536 + c * 256 + d
+}
+
+// p256 is 256^k — the language has no shifts, so big-endian math
+// divides by powers of 256.
+fn p256(k: int) -> int {
+    v := 1
+    i := 0
+    for i < k {
+        v = v * 256
+        i = i + 1
+    }
+    return v
+}
+
+// u64 reads a big-endian 64-bit value as int64 — QUIC packet numbers
+// and varints stay under 2^62 so the sign bit is never at issue.
+fn (r mut rd) u64() -> int {
+    v := 0
+    i := 0
+    for i < 8 {
+        v = v * 256 + r.u8()
+        i = i + 1
+    }
+    return v
+}
+
+// bytes takes n bytes as a subslice of the input (shared backing).
+fn (r mut rd) bytes(n: int) -> []byte {
+    if n < 0 || r.left() < n {
+        r.ok = 0
+        return r.b[r.p:r.p]
+    }
+    off := r.p
+    r.p = r.p + n
+    return r.b[off:r.p]
+}
+
+// vint reads one RFC 9000 §16 variable-length integer: the top two
+// bits of the first byte name the width (1/2/4/8 bytes), the value
+// occupies the remaining bits. Truncation trips ok like any other
+// short read. Values are at most 2^62-1 — always positive int64.
+fn (r mut rd) vint() -> int {
+    if r.left() < 1 {
+        r.ok = 0
+        return 0
+    }
+    t := r.b[r.p] / 64
+    n := 1
+    if t == 1 {
+        n = 2
+    } else if t == 2 {
+        n = 4
+    } else if t == 3 {
+        n = 8
+    }
+    if r.left() < n {
+        r.ok = 0
+        return 0
+    }
+    v := r.b[r.p] % 64
+    i := 1
+    for i < n {
+        v = v * 256 + r.b[r.p + i]
+        i = i + 1
+    }
+    r.p = r.p + n
+    return v
+}
+
+// ---- standalone varint helpers -----------------------------------------------
+// VI is one decoded varint plus the offset just past it; p == -1
+// flags truncation (same shape as tls.Qv).
+struct VI { v: int, p: int }
+
+fn vget(b: []byte, p: int) -> VI {
+    if p < 0 {
+        // a negative offset is not a truncation — guard before the
+        // reader would index out of range
+        return VI{v: 0, p: -1}
+    }
+    r := mkrd(b)
+    r.p = p
+    v := r.vint()
+    if r.ok == 0 {
+        return VI{v: 0, p: -1}
+    }
+    return VI{v: v, p: r.p}
+}
+
+// vlen is the encoded width of a varint value.
+fn vlen(v: int) -> int {
+    if v < 64 {
+        return 1
+    }
+    if v < 16384 {
+        return 2
+    }
+    if v < 1073741824 {
+        return 4
+    }
+    return 8
+}
+
+// ---- byte-vector writer ------------------------------------------------------
+struct wr { b: []byte }
+
+fn mkwr() -> own wr {
+    return new(wr{b: mkslice(byte, 0)})
+}
+
+fn (w mut wr) u8(v: int) {
+    w.b = push(w.b, v % 256)
+}
+
+fn (w mut wr) u16(v: int) {
+    w.b = push(w.b, v / 256 % 256)
+    w.b = push(w.b, v % 256)
+}
+
+fn (w mut wr) u24(v: int) {
+    w.b = push(w.b, v / 65536 % 256)
+    w.b = push(w.b, v / 256 % 256)
+    w.b = push(w.b, v % 256)
+}
+
+fn (w mut wr) u32(v: int) {
+    w.b = push(w.b, v / 16777216 % 256)
+    w.b = push(w.b, v / 65536 % 256)
+    w.b = push(w.b, v / 256 % 256)
+    w.b = push(w.b, v % 256)
+}
+
+fn (w mut wr) u64(v: int) {
+    i := 7
+    for i >= 0 {
+        w.b = push(w.b, v / p256(i) % 256)
+        i = i - 1
+    }
+}
+
+fn (w mut wr) put(v: []byte) {
+    i := 0
+    for i < len(v) {
+        w.b = push(w.b, v[i])
+        i = i + 1
+    }
+}
+
+fn (w mut wr) putstr(s: str) {
+    i := 0
+    for i < len(s) {
+        w.b = push(w.b, byteat(s, i))
+        i = i + 1
+    }
+}
+
+// vput writes v in its minimal varint width (RFC 9000 §16 — the
+// minimal encoding is mandatory; non-minimal encodings are accepted
+// on receive but never produced).
+fn (w mut wr) vput(v: int) {
+    if v < 0 {
+        // varints top out at 2^62-1 — a negative argument is a bug,
+        // clamp to the 8-byte space so the wire stays decodable
+        v = 4611686018427387903
+    }
+    if v < 64 {
+        w.u8(v)
+    } else if v < 16384 {
+        w.u8(64 + v / 256)
+        w.u8(v % 256)
+    } else if v < 1073741824 {
+        w.u8(128 + v / 16777216 % 64)
+        w.u8(v / 65536 % 256)
+        w.u8(v / 256 % 256)
+        w.u8(v % 256)
+    } else {
+        w.u8(192 + v / p256(7) % 64)
+        i := 6
+        for i >= 0 {
+            w.u8(v / p256(i) % 256)
+            i = i - 1
+        }
+    }
+}
+
+// ---- byte helpers ------------------------------------------------------------
+// dup copies a byte slice into a fresh backing — the equivalent of
+// tls.dup, kept local so the quic package never reaches across the
+// seam for plumbing.
+fn dup(b: []byte) -> []byte {
+    if len(b) == 0 {
+        return mkslice(byte, 0)
+    }
+    out := mkslice(byte, len(b))
+    i := 0
+    for i < len(b) {
+        out[i] = b[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn bcat(a: []byte, b: []byte) -> []byte {
+    out := mkslice(byte, len(a) + len(b))
+    i := 0
+    for i < len(a) {
+        out[i] = a[i]
+        i = i + 1
+    }
+    i = 0
+    for i < len(b) {
+        out[len(a) + i] = b[i]
+        i = i + 1
+    }
+    return out
+}
+
+fn bequal(a: []byte, b: []byte) -> bool {
+    if len(a) != len(b) {
+        return false
+    }
+    i := 0
+    for i < len(a) {
+        if a[i] != b[i] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn bzeros(n: int) -> []byte {
+    return mkslice(byte, n)
+}
+
+// rd_fail converts a tripped reader latch into an err — every frame
+// and header parse ends on this check so truncation is one distinct
+// failure, never a partial decode.
+fn rd_fail(msg: str) -> err {
+    return errors.wrap("quic: " + msg, err_proto())
+}
+
+// unhex decodes a compile-time hex constant — a bad literal is a bug,
+// so failure asserts rather than errors (same convention as tls's).
+fn unhex(s: str) -> []byte {
+    out := mkslice(byte, len(s) / 2)
+    i := 0
+    for i < len(out) {
+        hi := hnib(byteat(s, i * 2))
+        lo := hnib(byteat(s, i * 2 + 1))
+        if hi < 0 || lo < 0 {
+            assert(false)
+        }
+        out[i] = hi * 16 + lo
+        i = i + 1
+    }
+    return out
+}
+
+fn hnib(c: int) -> int {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return -1
+}
+
+// ---- offset range sets ---------------------------------------------------------
+// A range is a two-element [lo,hi) half-open pair in absolute stream
+// or packet-number space; a range list is ascending and merged (no
+// gaps below CAPs — insert is O(n) over already-bounded lists).
+fn rpair(lo: int, hi: int) -> []int {
+    p := mkslice(int, 2)
+    p[0] = lo
+    p[1] = hi
+    return p
+}
+
+// rlist_add merges [lo,hi) into the sorted list — overlapping and
+// adjacent ranges coalesce, so the list stays minimal.
+fn rlist_add(rs: [][]int, lo: int, hi: int) -> [][]int {
+    if hi <= lo {
+        return rs
+    }
+    out := mkslice([]int, 0)
+    i := 0
+    for i < len(rs) && rs[i][1] < lo {
+        out = push(out, rs[i])
+        i = i + 1
+    }
+    for i < len(rs) && rs[i][0] <= hi {
+        if rs[i][0] < lo {
+            lo = rs[i][0]
+        }
+        if rs[i][1] > hi {
+            hi = rs[i][1]
+        }
+        i = i + 1
+    }
+    out = push(out, rpair(lo, hi))
+    for i < len(rs) {
+        out = push(out, rs[i])
+        i = i + 1
+    }
+    return out
+}
+
+// rlist_covers reports whether [lo,hi) sits entirely inside the set.
+fn rlist_covers(rs: [][]int, lo: int, hi: int) -> bool {
+    i := 0
+    for i < len(rs) {
+        if rs[i][0] <= lo && rs[i][1] >= hi {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// idup copies an int slice (dup's []int sibling — the have-mask and
+// range records use it).
+fn idup(b: []int) -> []int {
+    if len(b) == 0 {
+        return mkslice(int, 0)
+    }
+    out := mkslice(int, len(b))
+    i := 0
+    for i < len(b) {
+        out[i] = b[i]
+        i = i + 1
+    }
+    return out
+}

@@ -343,6 +343,9 @@ fn feed_retry(q: QConn, pk: Pkt, now: int) -> QConn {
         // DCID — the only sane handling is to drop it
         return q
     }
+    if bequal(pk.scid, q.odcid) {
+        return q // RFC 9000 §17.2.5.2: SCID == original DCID — discard
+    }
     q.retry_seen = 1
     q.retry_scid = dup(pk.scid)
     q.dcid = dup(pk.scid)
@@ -794,8 +797,13 @@ fn drive(q: QConn, now: int) -> QConn {
         return q // hand-built test conn — no driver
     }
     q = pump_crypto(q, now)
-    // drain the driver's event stream
+    // drain the driver's event stream — but not past close: a closed
+    // driver still returns channel-buffered events from next(), and a
+    // stale EV_DONE would resurrect a closing/draining conn.
     for true {
+        if q.state == QS_CLOSING || q.state == QS_DRAIN || q.state == QS_CLOSED {
+            break
+        }
         ev := q.d.next()
         if ev == nil {
             break
@@ -914,6 +922,9 @@ fn drive_ev(q: QConn, ev: own tls.DEvent, now: int) -> QConn {
         return q
     }
     if ev.kind == tls.EV_DONE {
+        if q.state == QS_CLOSING || q.state == QS_DRAIN || q.state == QS_CLOSED {
+            return q // late handshake completion must not resurrect a closing conn
+        }
         q.peer = peer_tp_zero()
         raw := q.d.peer_transport_params()
         if len(raw) == 0 {

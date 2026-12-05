@@ -1,0 +1,52 @@
+package main
+
+// Value bindings shadow susp fn decls in callee position: a param or
+// local named like a susp fn is a real fn value — the llvm lane's
+// susp-name guards (call, spawn, susp-frame scan) resolved the
+// spelled name to the decl without checking for a binding and took
+// the direct o_f_/susp path (issue #283). The decl tests must skip
+// bound bare-Name callees on every lane.
+fn sleepy() -> int {
+    msleep(1)
+    return 111
+}
+
+// param `sleepy` collides with susp `fn sleepy` — `sleepy()` must
+// invoke the fn value, not the decl
+fn via_param(sleepy: fn() -> int) -> int {
+    return sleepy()
+}
+
+// local `sleepy` collides the same way
+fn via_local() -> int {
+    let sleepy: fn() -> int = { || return 222 }
+    return sleepy()
+}
+
+// bound callee in a susp-fn body — the susp-frame scan must not park
+// a child for the decl
+fn via_susp_caller() -> int {
+    msleep(1)
+    let sleepy: fn() -> int = { || return 333 }
+    return sleepy()
+}
+
+// spawn with a bound callee — the susp-spawn route must not fire
+fn via_spawn() -> int {
+    s := mkshared(0)
+    let sleepy: fn(shared) = { |x: shared| sadd(x, 7) }
+    scope {
+        spawn sleepy(s)
+    }
+    return sadd(s, 0)
+}
+
+fn main() {
+    // unshadowed susp callee still takes the susp path
+    assert(sleepy() == 111)
+    assert(via_param({ || return 444 }) == 444)
+    assert(via_local() == 222)
+    assert(via_susp_caller() == 333)
+    assert(via_spawn() == 7)
+    println("shadow callee ok")
+}

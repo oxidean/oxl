@@ -763,6 +763,20 @@ fn g_local(g: mut G, n: str) -> bool {
     return genv_get(g.env, n) >= 0
 }
 
+// bare-Name callee bound to a value — shadows any fn decl of the same
+// spelling, so decl-level name tests (gfn/resolve_named/susp scans)
+// must not fire for it
+fn gcallee_bound(g: mut G, f: ref parser.Node) -> bool {
+    match f {
+        parser.Node.Name{n} => {
+            return gx_lookup(g, n) >= 0
+        }
+        _ => {
+        }
+    }
+    return false
+}
+
 // qualified fn sig lookup — returns fnsv index or -1
 fn gfn(g: mut G, name: str) -> int {
     qn := check.resolve_named(g.ck, name)
@@ -1940,7 +1954,7 @@ fn gcall_plan(g: mut G, f: ref parser.Node, args: ref parser.NList) -> own GCP {
     if len(name) == 0 {
         return cp
     }
-    if gfn(g, name) >= 0 {
+    if !gcallee_bound(g, f) && gfn(g, name) >= 0 {
         cp.k = 1
         cp.q = check.resolve_named(g.ck, name)
         return cp

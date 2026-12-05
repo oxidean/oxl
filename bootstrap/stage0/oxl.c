@@ -1132,6 +1132,7 @@ struct o_s_codegen_GEV o_f_codegen_gev(struct o_s_codegen_G* g, OxlStr path);
 int64_t o_f_codegen_genv_get(struct o_s_check_Env* e, OxlStr n);
 int64_t o_f_codegen_gx_lookup(struct o_s_codegen_G* g, OxlStr n);
 int o_f_codegen_g_local(struct o_s_codegen_G* g, OxlStr n);
+int o_f_codegen_gcallee_bound(struct o_s_codegen_G* g, struct o_en_parser_Node* f);
 int64_t o_f_codegen_gfn(struct o_s_codegen_G* g, OxlStr name);
 int64_t o_f_codegen_gfn_item(struct o_s_codegen_G* g, OxlStr qn);
 int64_t o_f_codegen_xfnval_ty(struct o_s_codegen_G* g, struct o_en_parser_Node* f);
@@ -26433,6 +26434,16 @@ int o_f_codegen_g_local(struct o_s_codegen_G* g, OxlStr n) {
     rt_defer_drain_to(_dmark);
 }
 
+int o_f_codegen_gcallee_bound(struct o_s_codegen_G* g, struct o_en_parser_Node* f) {
+    RtDefer *_dmark = rt_defer_mark();
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n;     rt_defer_drain_to(_dmark);
+    return (o_f_codegen_gx_lookup(g, n) >= 0LL);
+} else { } });
+    rt_defer_drain_to(_dmark);
+    return 0;
+    rt_defer_drain_to(_dmark);
+}
+
 int64_t o_f_codegen_gfn(struct o_s_codegen_G* g, OxlStr name) {
     RtDefer *_dmark = rt_defer_mark();
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, name); });
@@ -27657,7 +27668,7 @@ struct o_s_codegen_GCP* o_f_codegen_gcall_plan(struct o_s_codegen_G* g, struct o
     rt_defer_drain_to(_dmark);
     return cp;
     }
-    if ((o_f_codegen_gfn(g, name) >= 0LL)) {
+    if (((!o_f_codegen_gcallee_bound(g, f)) && (o_f_codegen_gfn(g, name) >= 0LL))) {
     cp->f_k = 1LL;
     cp->f_q = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, name); });
     rt_defer_drain_to(_dmark);
@@ -39269,7 +39280,7 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     int64_t ft = o_f_codegen_xfnval_ty(g, cf);
     if (((ft >= 0LL) && (o_f_codegen_tyk(g, ft) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_fn }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
-    if (((rt_len(cn) > 0LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, cn); })); }))) {
+    if ((((rt_len(cn) > 0LL) && (!o_f_codegen_gcallee_bound(g, cf))) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, cn); })); }))) {
     ft = (-1LL);
     }
     }
@@ -39593,7 +39604,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     int64_t ft = o_f_codegen_xfnval_ty(g, f);
     if (((ft >= 0LL) && (o_f_codegen_tyk(g, ft) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_fn }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     OxlStr cn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_callee_name }; ((OxlStr (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, f); });
-    if (((rt_len(cn) > 0LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, cn); })); }))) {
+    if ((((rt_len(cn) > 0LL) && (!o_f_codegen_gcallee_bound(g, f))) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, cn); })); }))) {
     ft = (-1LL);
     }
     }

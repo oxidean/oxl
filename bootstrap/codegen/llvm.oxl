@@ -3583,7 +3583,7 @@ fn lspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
     // lspawn_susp above; keep lcall's same-name guard anyway)
     ft := xfnval_ty(g, cf)
     if ft >= 0 && tyk(g, ft) == check.k_fn() {
-        if len(cn) > 0 && check.sl_has(g.ck.susp, check.resolve_named(g.ck, cn)) {
+        if len(cn) > 0 && !gcallee_bound(g, cf) && check.sl_has(g.ck.susp, check.resolve_named(g.ck, cn)) {
             ft = -1
         }
     }
@@ -3958,7 +3958,7 @@ fn lcall(g: mut G, f: ref parser.Node, args: ref parser.NList) -> str {
     ft := xfnval_ty(g, f)
     if ft >= 0 && tyk(g, ft) == check.k_fn() {
         cn := check.callee_name(f)
-        if len(cn) > 0 && check.sl_has(g.ck.susp, check.resolve_named(g.ck, cn)) {
+        if len(cn) > 0 && !gcallee_bound(g, f) && check.sl_has(g.ck.susp, check.resolve_named(g.ck, cn)) {
             ft = -1
         }
     }

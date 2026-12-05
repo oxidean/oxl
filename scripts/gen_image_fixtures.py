@@ -152,10 +152,8 @@ def main():
     # webp_lossy_nonsq.webp: 24x16 six-band grid, lossy — non-square
     # lossy decode coverage (stride/pitch handling). Top row:
     # red | green | mid-gray; bottom row: blue | yellow | light-gray.
-    # NOTE: a fresh encode of this pattern currently trips the
-    # decoder bug tracked as #278 (right band renders green); the
-    # committed fixture was produced by an encoder build whose
-    # bitstream dodges it. Regenerate only after #278 is fixed.
+    # The second macroblock relies on neighbor-edge intra prediction —
+    # coverage for the i16 mode renumbering fixed for #278.
     img = Image.new("RGB", (24, 16))
     img.putdata([
         (255, 0, 0) if x < 8 and y < 8 else

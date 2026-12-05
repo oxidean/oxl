@@ -769,7 +769,8 @@ fn g_local(g: mut G, n: str) -> bool {
 fn gcallee_bound(g: mut G, f: ref parser.Node) -> bool {
     match f {
         parser.Node.Name{n} => {
-            return gx_lookup(g, n) >= 0
+            t := gx_lookup(g, n)
+            return t >= 0 && tyk(g, t) == check.k_fn()
         }
         _ => {
         }
@@ -1990,7 +1991,7 @@ fn gcall_plan(g: mut G, f: ref parser.Node, args: ref parser.NList) -> own GCP {
         _ => {
         }
     }
-    if args != nil && !check.is_builtin(name) {
+    if args != nil && !check.is_builtin(name) && !gcallee_bound(g, f) {
         t0 := gsub(g, xty(g, args.v))
         if t0 >= 0 {
             mt := check.method_target(g.ck, t0, name)
@@ -2297,7 +2298,7 @@ fn g_call_susp(g: mut G, e: ref parser.Node) -> str {
                 return ""
             }
             qn := check.resolve_named(g.ck, n)
-            if check.is_susp_builtin(qn) {
+            if !gcallee_bound(g, f) && check.is_susp_builtin(qn) {
                 return qn
             }
             cp := gcall_plan(g, f, args)

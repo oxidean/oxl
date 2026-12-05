@@ -3342,7 +3342,17 @@ fn jspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
             }
             arefs := gav_join(afs)
             body := ""
-            if name == "print" || name == "println" || name == "new" {
+            ftv := xfnval_ty(g, f)
+            if ftv >= 0 && tyk(g, ftv) == check.k_fn() {
+                // bound fn value — the thunk runs detached (fr2,t2),
+                // so eval the callee to a temp at the spawn site; a
+                // spelled name can't see fr.* slots or the shadowed
+                // binding (Refs #283)
+                cid := g.tmpn
+                g.tmpn = g.tmpn + 1
+                wln(g, "      const _c" + itoa(cid) + " = " + jx(g, f) + ";")
+                body = "_c" + itoa(cid) + "(" + arefs + ");"
+            } else if name == "print" || name == "println" || name == "new" {
                 body = "rt.rt_trap(9n);"
             } else if name == "close" {
                 t := check.t_unk(g.ck)

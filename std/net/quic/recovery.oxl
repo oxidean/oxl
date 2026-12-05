@@ -276,7 +276,11 @@ fn sp_on_ack(r: Recov, spi: int, aranges: [][]int, delay_ms: int, now: int) -> A
     res.r = cc_on_acked(res.r, res.acked, now)
     // loss detection on the survivors
     res = sp_detect_loss(res, spi, now)
-    res.r.pto_count = 0
+    if len(res.acked) > 0 {
+        // only an ACK that newly acknowledges packets resets the
+        // probe backoff (RFC 9002 §6.2.1)
+        res.r.pto_count = 0
+    }
     return res
 }
 

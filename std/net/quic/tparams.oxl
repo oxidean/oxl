@@ -154,6 +154,9 @@ fn tp_parse(raw: []byte) -> [PeerTP, err] {
         } else if q.id == TP_MAX_ACK_DELAY {
             p.max_ack_delay = tpv(q.val)
         } else if q.id == TP_MIGRATION_OFF {
+            if len(q.val) > 0 {
+                return p, tp_err("disable_active_migration non-empty")
+            }
             p.mig_off = 1
         } else if q.id == TP_PREF_ADDR {
             // accepted but ignored — we never migrate
@@ -208,7 +211,7 @@ fn tp_validate(p: PeerTP, server_scid: []byte, odcid: []byte, retry_scid: []byte
     if p.ack_exp > 20 {
         return tp_err("ack_delay_exponent over 20")
     }
-    if p.max_ack_delay > 16383 {
+    if p.max_ack_delay > 16384 {
         return tp_err("max_ack_delay over 2^14")
     }
     if len(retry_scid) > 0 {

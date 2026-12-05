@@ -71,13 +71,9 @@ fn via_spawn_getcb() -> int {
     return sadd(s, 0)
 }
 
-interface Sink {
-    put(n: int) -> int
-}
+interface Sink { put(n: int) -> int }
 
-struct Acc {
-    t: int
-}
+struct Acc { t: int }
 
 fn (a Acc) put(n: int) -> int {
     return a.t + n
@@ -99,7 +95,7 @@ fn via_spawn_conv() -> int {
 // k_fn to take the fn-value path)
 fn via_nonfn_binding() -> int {
     msleep(1)
-    let sleepy = 5
+    sleepy := 5
     return sleepy + 0
 }
 
@@ -108,7 +104,7 @@ fn via_nonfn_binding() -> int {
 // decl — plan-side the binding must not suppress the decl arm
 fn via_nonfn_call() -> int {
     msleep(1)
-    let sleepy = 5
+    sleepy := 5
     return sleepy + sleepy()
 }
 
@@ -121,9 +117,7 @@ fn via_builtin_shadow(msleep: fn(int) -> int) -> int {
 
 // bound fn value colliding with an args[0] method name — method-sugar
 // planning must not hijack the fn-value call
-struct Box {
-    v: int
-}
+struct Box { v: int }
 
 fn (b Box) call() -> int {
     return b.v * 10

@@ -1,0 +1,380 @@
+package main
+
+// QUIC frame codec + CRYPTO reassembly + stream table tests:
+// every frame type round-trips through frame_put/frame_next, the
+// failure modes (truncation, unknown type, ACK underflow) produce
+// errors, the crypto send/recv queues track lost ranges and
+// out-of-order gaps, and the stream table enforces open limits,
+// final size, and flow control.
+import "std/encoding/hex"
+
+import "std/net/quic"
+
+import "std/testing"
+
+fn roundtrip(f: quic.Frame) -> quic.Frame {
+    w := quic.mkwr()
+    quic.frame_put(w, f)
+    r := quic.mkrd(w.b)
+    [nx, e] = quic.frame_next(r)
+    testing.expect(e == nil, "frame_next")
+    testing.expect_eq(nx.r.left(), 0, "frame consumed fully")
+    return nx.f
+}
+
+fn test_frame_roundtrips() {
+    // ping / handshake_done
+    f := roundtrip(quic.mkframe(quic.F_PING))
+    testing.expect_eq(f.typ, quic.F_PING, "ping type")
+    f = roundtrip(quic.mkframe(quic.F_HANDSHAKE_DONE))
+    testing.expect_eq(f.typ, quic.F_HANDSHAKE_DONE, "hdone type")
+
+    // ACK with gaps and ECN
+    a := quic.mkframe(quic.F_ACK_ECN)
+    a.a = 100
+    a.b = 5
+    a.aranges = push(mkslice([]int, 0), quic.arpair(100, 95))
+    a.aranges = push(a.aranges, quic.arpair(80, 72))
+    a.aranges = push(a.aranges, quic.arpair(60, 60))
+    a.e0 = 11
+    a.e1 = 22
+    a.ecn = 33
+    f = roundtrip(a)
+    testing.expect_eq(f.typ, quic.F_ACK_ECN, "ack type")
+    testing.expect_eq(f.a, 100, "ack largest")
+    testing.expect_eq(f.b, 5, "ack delay")
+    testing.expect_eq(len(f.aranges), 3, "ack range count")
+    testing.expect_eq(f.aranges[1][0], 80, "ack mid hi")
+    testing.expect_eq(f.aranges[1][1], 72, "ack mid lo")
+    testing.expect_eq(f.e0, 11, "ect0")
+    testing.expect_eq(f.ecn, 33, "ecn-ce")
+
+    // reset_stream, stop_sending
+    r1 := quic.mkframe(quic.F_RESET_STREAM)
+    r1.sid = 4
+    r1.a = 42
+    r1.b = 1234
+    f = roundtrip(r1)
+    testing.expect_eq(f.sid, 4, "reset sid")
+    testing.expect_eq(f.a, 42, "reset code")
+    testing.expect_eq(f.b, 1234, "reset final")
+    r2 := quic.mkframe(quic.F_STOP_SENDING)
+    r2.sid = 8
+    r2.a = 99
+    f = roundtrip(r2)
+    testing.expect_eq(f.a, 99, "stop code")
+
+    // crypto + new_token + stream
+    c := quic.mkframe(quic.F_CRYPTO)
+    c.off = 1200
+    c.data = unhex("aabbccdd")
+    f = roundtrip(c)
+    testing.expect_eq(f.off, 1200, "crypto off")
+    testing.expect_eq(len(f.data), 4, "crypto len")
+    nt := quic.mkframe(quic.F_NEW_TOKEN)
+    nt.data = unhex("01020304050607")
+    f = roundtrip(nt)
+    testing.expect_eq(len(f.data), 7, "token len")
+    st := quic.mkstreamf(4, 512, unhex("deadbeef"), 1)
+    f = roundtrip(st)
+    testing.expect_eq(f.sid, 4, "stream sid")
+    testing.expect_eq(f.off, 512, "stream off")
+    testing.expect_eq(f.fin, 1, "stream fin")
+    testing.expect_eq(len(f.data), 4, "stream data")
+
+    // max/blocked family
+    m := quic.mkframe(quic.F_MAX_DATA)
+    m.a = 262144
+    f = roundtrip(m)
+    testing.expect_eq(f.a, 262144, "max_data")
+    m2 := quic.mkframe(quic.F_MAX_STREAM_DATA)
+    m2.sid = 16
+    m2.a = 8192
+    f = roundtrip(m2)
+    testing.expect_eq(f.sid, 16, "max_stream_data sid")
+    m3 := quic.mkframe(quic.F_STREAMS_BLOCKED_UNI)
+    m3.a = 3
+    f = roundtrip(m3)
+    testing.expect_eq(f.typ, quic.F_STREAMS_BLOCKED_UNI, "streams_blocked_uni")
+    m4 := quic.mkframe(quic.F_MAX_STREAMS_BIDI)
+    m4.a = 100
+    f = roundtrip(m4)
+    testing.expect_eq(f.a, 100, "max_streams_bidi")
+
+    // connection-id lifecycle
+    nc := quic.mkframe(quic.F_NEW_CONNECTION_ID)
+    nc.a = 7
+    nc.b = 3
+    nc.data = unhex("a1a2a3a4a5a6a7a8")
+    nc.tok = unhex("00112233445566778899aabbccddeeff")
+    f = roundtrip(nc)
+    testing.expect_eq(f.a, 7, "ncid seq")
+    testing.expect_eq(f.b, 3, "ncid retire")
+    testing.expect_eq(len(f.data), 8, "ncid cid")
+    testing.expect_eq(len(f.tok), 16, "ncid token")
+    rc := quic.mkframe(quic.F_RETIRE_CONNECTION_ID)
+    rc.a = 2
+    f = roundtrip(rc)
+    testing.expect_eq(f.a, 2, "retire seq")
+
+    // path + close
+    pc := quic.mkframe(quic.F_PATH_CHALLENGE)
+    pc.data = unhex("0102030405060708")
+    f = roundtrip(pc)
+    testing.expect_eq(len(f.data), 8, "path data")
+    cl := quic.mkframe(quic.F_CLOSE)
+    cl.a = 10
+    cl.b = 7
+    cl.data = mkslice(byte, 5)
+    f = roundtrip(cl)
+    testing.expect_eq(f.a, 10, "close code")
+    testing.expect_eq(f.b, 7, "close ftype")
+    testing.expect_eq(len(f.data), 5, "close reason")
+    ca := quic.mkframe(quic.F_CLOSE_APP)
+    ca.a = 257
+    f = roundtrip(ca)
+    testing.expect_eq(f.a, 257, "close_app code")
+}
+
+fn test_frame_negative() {
+    // truncated frame fails
+    w := quic.mkwr()
+    w.u8(quic.F_CRYPTO)
+    w.u8(0) // off
+    w.u8(10) // len
+    w.u8(1)
+    r := quic.mkrd(w.b)
+    [_n1, e] = quic.frame_next(r)
+    testing.expect(e != nil, "truncated crypto errors")
+
+    // unknown frame type fails
+    w2 := quic.mkwr()
+    w2.vput(63) // unassigned
+    w2.u8(0)
+    r2 := quic.mkrd(w2.b)
+    [_n2, e2] = quic.frame_next(r2)
+    testing.expect(e2 != nil, "unknown type errors")
+
+    // ACK range underflow fails
+    w3 := quic.mkwr()
+    w3.vput(quic.F_ACK)
+    w3.vput(10) // largest
+    w3.vput(0) // delay
+    w3.vput(1) // range count
+    w3.vput(0) // first range => [10,10]
+    w3.vput(20) // gap => hi_prev(10) - gap(20) - 2 underflows
+    w3.vput(0)
+    r3 := quic.mkrd(w3.b)
+    [_n3, e3] = quic.frame_next(r3)
+    testing.expect(e3 != nil, "ack underflow errors")
+
+    // ACK range count over cap fails
+    w4 := quic.mkwr()
+    w4.vput(quic.F_ACK)
+    w4.vput(10)
+    w4.vput(0)
+    w4.vput(quic.CAP_ACK_DECODE + 1)
+    w4.vput(0)
+    r4 := quic.mkrd(w4.b)
+    [_n4, e4] = quic.frame_next(r4)
+    testing.expect(e4 != nil, "ack cap errors")
+}
+
+fn unhex(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "unhex")
+    return b[0:len(b)]
+}
+
+fn test_crypto_send_queue() {
+    s := quic.csend_new()
+    [s1, e] = quic.csend_queue(s, unhex("00010203040506070809"))
+    s = s1
+    testing.expect(e == nil, "queue")
+    // first pick clips to max
+    p := quic.csend_next(s, 4)
+    testing.expect_eq(p.off, 0, "first off")
+    testing.expect_eq(len(p.data), 4, "first len")
+    s = p.s
+    // rest of the fresh bytes
+    p = quic.csend_next(s, 100)
+    testing.expect_eq(p.off, 4, "second off")
+    testing.expect_eq(len(p.data), 6, "second len")
+    s = p.s
+    testing.expect(quic.csend_empty(s), "empty after drain")
+    // nothing left
+    p = quic.csend_next(s, 10)
+    testing.expect_eq(p.off, -1, "nothing pending")
+
+    // ack the first half — buffer still holds it until contiguous
+    s = quic.csend_acked(s, 0, 4)
+    s = quic.csend_acked(s, 4, 6)
+    testing.expect_eq(len(s.tx), 0, "tx trimmed on contiguous ack")
+
+    // loss pushes the range back ahead of new bytes
+    s = quic.csend_new()
+    [s2, e2] = quic.csend_queue(s, unhex("aabbccddeeff0011"))
+    s = s2
+    testing.expect(e2 == nil, "queue second")
+    p = quic.csend_next(s, 8)
+    s = p.s
+    [s3, le] = quic.csend_lost(s, 0, 8)
+    s = s3
+    testing.expect(le == nil, "lost")
+    p = quic.csend_next(s, 3)
+    testing.expect_eq(p.off, 0, "lost resend off")
+    testing.expect_eq(len(p.data), 3, "lost resend clip")
+    s = p.s
+    p = quic.csend_next(s, 100)
+    testing.expect_eq(p.off, 3, "lost resend rest")
+    s = p.s
+}
+
+fn test_crypto_recv_reassembly() {
+    c := quic.crecv_new()
+    // out of order: offset 4 arrives first — read is blocked
+    [c1, e] = quic.crecv_push(c, 4, unhex("04050607"))
+    c = c1
+    testing.expect(e == nil, "push gap")
+    r := quic.crecv_read(c)
+    testing.expect_eq(len(r.data), 0, "blocked on gap")
+    c = r.c
+    // filling the gap releases the prefix
+    [c2, e2] = quic.crecv_push(c, 0, unhex("00010203"))
+    c = c2
+    testing.expect(e2 == nil, "push head")
+    r = quic.crecv_read(c)
+    testing.expect_eq(len(r.data), 8, "contiguous drain")
+    testing.expect_eq(r.data[7], 7, "byte order")
+    c = r.c
+    testing.expect_eq(quic.crecv_hi(c), 8, "frontier advanced")
+    // re-push below frontier is a no-op
+    [c3, e3] = quic.crecv_push(c, 0, unhex("0001"))
+    c = c3
+    testing.expect(e3 == nil, "dup below frontier")
+    r = quic.crecv_read(c)
+    testing.expect_eq(len(r.data), 0, "no re-delivery")
+    c = r.c
+}
+
+fn test_streams() {
+    // peer allows 2 bidi, 1 uni; send budget 16 conn / 8 stream
+    st := quic.streams_new(16, 64, 8, 64, 2, 1)
+    [o, e] = quic.streams_open(st, 0)
+    testing.expect(e == nil, "open bidi")
+    testing.expect_eq(o.id, 0, "first bidi id")
+    st = o.st
+    [o2, e2] = quic.streams_open(st, 0)
+    testing.expect_eq(o2.id, 4, "second bidi id")
+    st = o2.st
+    [_o1, e3] = quic.streams_open(st, 0)
+    testing.expect(e3 != nil, "bidi limit enforced")
+    [o3, e4] = quic.streams_open(st, 1)
+    testing.expect_eq(o3.id, 2, "first uni id")
+    st = o3.st
+    [_o2, e5] = quic.streams_open(st, 1)
+    testing.expect(e5 != nil, "uni limit enforced")
+
+    // queue + pick within stream credit (8)
+    [st2, e6] = quic.stream_queue(st, 0, unhex("0102030405060708090a"), 0)
+    testing.expect(e6 == nil, "queue stream")
+    st = st2
+    sp := quic.stream_pick(st, 0, 100)
+    testing.expect_eq(len(sp.data), 8, "stream credit caps pick")
+    testing.expect_eq(sp.off, 0, "pick off")
+    st = sp.st
+    // conn-level budget 16 - 8 = 8 left; stream credit 0
+    sp2 := quic.stream_pick(st, 0, 100)
+    testing.expect_eq(len(sp2.data), 0, "stream credit exhausted")
+    st = sp2.st
+    // inbound server stream reassembles out of order — the FIN
+    // lands with the tail (final size 8), the head fills the gap
+    [st3, e7] = quic.stream_push(st, 1, 4, unhex("04050607"), 1)
+    testing.expect(e7 == nil, "push gap stream fin")
+    st = st3
+    sr := quic.stream_read(st, 1)
+    testing.expect_eq(len(sr.data), 0, "stream blocked on gap")
+    st = sr.st
+    [st4, e8] = quic.stream_push(st, 1, 0, unhex("00010203"), 0)
+    testing.expect(e8 == nil, "push head fin")
+    st = st4
+    sr2 := quic.stream_read(st, 1)
+    testing.expect_eq(len(sr2.data), 8, "stream contiguous")
+    testing.expect_eq(sr2.fin, 1, "stream fin consumed")
+    st = sr2.st
+}
+
+fn test_stream_final_size_negative() {
+    st := quic.streams_new(1000, 1000, 100, 100, 4, 4)
+    // fin at 4, then a different fin size conflicts
+    [st1, e1] = quic.stream_push(st, 1, 0, unhex("00010203"), 1)
+    testing.expect(e1 == nil, "fin push")
+    st = st1
+    [st2, e2] = quic.stream_push(st, 1, 0, unhex("0001"), 1)
+    testing.expect(e2 != nil, "conflicting final size errors")
+    st = st2
+    // bytes past the final size error
+    [st3, e3] = quic.stream_push(st, 1, 4, unhex("ff"), 0)
+    testing.expect(e3 != nil, "past final size errors")
+    st = st3
+    // bytes past the advertised limit error
+    [st4, e4] = quic.stream_push(st, 5, 0, unhex("00"), 0)
+    testing.expect(e4 == nil, "fresh stream ok")
+    st = st4
+    [st5, e5] = quic.stream_push(st, 5, 0, unhex("aa"), 1)
+    testing.expect(e5 == nil, "small fin ok")
+    st = st5
+    stb := quic.streams_new(1000, 1000, 100, 4, 4, 4)
+    [stb2, e6] = quic.stream_push(stb, 1, 0, unhex("0102030405"), 0)
+    testing.expect(e6 != nil, "flow control violation errors")
+    stb = stb2
+    // peer stream over advertised count errors
+    [_s1, e7] = quic.stream_push(stb, 37, 0, unhex("00"), 0)
+    testing.expect(e7 != nil, "peer stream over limit errors")
+}
+
+fn test_stream_retransmit_after_read() {
+    st := quic.streams_new(1000, 1000, 100, 100, 4, 4)
+    [st1, e1] = quic.stream_push(st, 1, 0, unhex("00010203"), 0)
+    testing.expect(e1 == nil, "push")
+    st = st1
+    sr := quic.stream_read(st, 1)
+    testing.expect_eq(len(sr.data), 4, "read")
+    st = sr.st
+    // a retransmitted frame overlapping the delivered frontier must
+    // clip at next, not index the buffer negatively
+    [st2, e2] = quic.stream_push(st, 1, 0, unhex("0001020304050607"), 0)
+    testing.expect(e2 == nil, "retransmit clips")
+    st = st2
+    sr2 := quic.stream_read(st, 1)
+    testing.expect_eq(len(sr2.data), 4, "new tail readable")
+    testing.expect_eq(sr2.data[0], 4, "tail byte0")
+    testing.expect_eq(sr2.data[3], 7, "tail byte3")
+    st = sr2.st
+    // a fully-consumed retransmit is a no-op
+    [st3, e3] = quic.stream_push(st, 1, 0, unhex("0001"), 0)
+    testing.expect(e3 == nil, "dup below frontier ok")
+    st = st3
+}
+
+fn test_stream_bare_fin_retransmit() {
+    st := quic.streams_new(1000, 1000, 100, 100, 4, 4)
+    [o, _oe] = quic.streams_open(st, 0)
+    st = o.st
+    [st1, e1] = quic.stream_queue(st, 0, unhex("aabb"), 1)
+    testing.expect(e1 == nil, "queue")
+    st = st1
+    sp := quic.stream_pick(st, 0, 100)
+    testing.expect_eq(sp.fin, 1, "fin picked")
+    st = sp.st
+    // a lost bare-FIN mark (len 0, fin 1) re-arms the FIN — the pick
+    // re-emits it instead of stranding the stream half-closed
+    st = quic.stream_lost(st, 0, 2, 0, 1)
+    sp2 := quic.stream_pick(st, 0, 100)
+    testing.expect_eq(sp2.off, 2, "bare fin off")
+    testing.expect_eq(len(sp2.data), 0, "bare fin empty")
+    testing.expect_eq(sp2.fin, 1, "bare fin re-sent")
+    st = sp2.st
+}
+
+fn main() {}

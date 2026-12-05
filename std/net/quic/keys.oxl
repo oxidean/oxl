@@ -1,0 +1,145 @@
+package quic
+
+// keys.oxl — QUIC packet-protection keys (RFC 9001 §5). Traffic
+// secrets arrive from the TLS driver (hd.traffic_secret) or, at the
+// Initial level, from the destination connection ID via
+// tls.quic_initial_secrets; this file turns a secret into the
+// key/iv/hp triple, seals and opens packet payloads, computes
+// header-protection masks (AES-ECB or ChaCha20 per §5.4), and
+// rotates secrets for key update (§6 "quic ku").
+import "std/crypto/aes"
+
+import "std/crypto/aesgcm"
+
+import "std/crypto/chacha20poly1305"
+
+import "std/crypto/hkdf"
+
+import "std/encoding/binary"
+
+import "std/errors"
+
+import "std/hash"
+
+import "std/net/tls"
+
+// QKeys is one direction's packet-protection keyset at one
+// encryption level: the traffic secret it derives from, the AEAD
+// key, the 12-byte static iv, and the header-protection key.
+struct QKeys { suite: int, secret: []byte, key: []byte, iv: []byte, hp: []byte }
+
+// qexpand is HKDF-Expand-Label (RFC 8446 §7.1) — QUIC reuses the TLS
+// label encoding wholesale: length || "tls13 " || label || context
+// (RFC 9001 §A.1 shows the "tls13 " prefix on the wire).
+fn qexpand(hf: fn() -> hash.Hash, secret: []byte, label: str, outlen: int) -> [own []byte, err] {
+    w := mkwr()
+    w.u16(outlen)
+    lb := "tls13 " + label
+    w.u8(len(lb))
+    w.putstr(lb)
+    w.u8(0)
+    return hkdf.expand(hf, secret, w.b, outlen)
+}
+
+/// hp_len is the header-protection key length for a suite — the
+/// AEAD key length (AES uses the key directly for ECB; ChaCha20
+/// keys the block function at 32 bytes).
+fn hp_len(suite: int) -> int {
+    return tls.suite_klen(suite)
+}
+
+/// derive_keys computes the packet-protection triple for a traffic
+/// secret: "quic key"/"quic iv"/"quic hp" per RFC 9001 §5.1.
+fn derive_keys(suite: int, secret: []byte) -> [QKeys, err] {
+    z := QKeys{suite: suite, secret: nil, key: nil, iv: nil, hp: nil}
+    hf := tls.suite_hash(suite)
+    [key, e] = qexpand(hf, secret, "quic key", tls.suite_klen(suite))
+    if e != nil {
+        return z, e
+    }
+    [iv, e2] = qexpand(hf, secret, "quic iv", 12)
+    if e2 != nil {
+        return z, e2
+    }
+    [hp, e3] = qexpand(hf, secret, "quic hp", hp_len(suite))
+    if e3 != nil {
+        return z, e3
+    }
+    z.secret = dup(secret)
+    z.key = key[0:len(key)]
+    z.iv = iv[0:len(iv)]
+    z.hp = hp[0:len(hp)]
+    return z, nil
+}
+
+/// initial_derive derives an Initial keyset — always AES-128-GCM
+/// with SHA-256 regardless of the negotiated suite (RFC 9001 §5.2).
+fn initial_derive(secret: []byte) -> [QKeys, err] {
+    return derive_keys(tls.SUITE_AES128_GCM, secret)
+}
+
+/// ku_next computes the next application traffic secret for key
+/// update ("quic ku", RFC 9001 §6.1).
+fn ku_next(k: QKeys) -> [own []byte, err] {
+    return qexpand(tls.suite_hash(k.suite), k.secret, "quic ku", tls.suite_hlen(k.suite))
+}
+
+// nonce_of builds the per-packet AEAD nonce: the static iv XOR the
+// packet number in the low 64 bits (RFC 9001 §5.3).
+fn nonce_of(iv: []byte, pn: int) -> []byte {
+    n := dup(iv)
+    i := 0
+    for i < 8 {
+        n[4 + i] = n[4 + i] ^ pn / p256(7 - i) % 256
+        i = i + 1
+    }
+    return n
+}
+
+/// qseal AEAD-encrypts a packet payload under the keyset — returns
+// ct||tag. aad is the packet header through the (unprotected)
+// packet-number field.
+fn qseal(k: QKeys, pn: int, aad: []byte, pt: []byte) -> [own []byte, err] {
+    a := tls.suite_aead(k.suite)
+    if a == tls.AEAD_CHACHA {
+        return chacha20poly1305.seal(k.key, nonce_of(k.iv, pn), aad, pt)
+    }
+    return aesgcm.seal(k.key, nonce_of(k.iv, pn), aad, pt)
+}
+
+/// qopen verifies and decrypts a packet payload — nil + err on tag
+/// mismatch so a forged packet drops with no plaintext escaping.
+fn qopen(k: QKeys, pn: int, aad: []byte, ct: []byte) -> [own []byte, err] {
+    a := tls.suite_aead(k.suite)
+    if a == tls.AEAD_CHACHA {
+        return chacha20poly1305.open(k.key, nonce_of(k.iv, pn), aad, ct)
+    }
+    return aesgcm.open(k.key, nonce_of(k.iv, pn), aad, ct)
+}
+
+/// hp_mask computes the header-protection mask for a 16-byte sample
+/// (RFC 9001 §5.4.2): AES-ECB(hp, sample) for the AES suites, the
+/// ChaCha20 block keyed by hp with counter/nonce carved from the
+/// sample for AEAD_CHACHA20_POLY1305 (§5.4.4). Returns the full
+/// mask output — callers consume the first 5 bytes.
+fn hp_mask(k: QKeys, sample: []byte) -> [own []byte, err] {
+    if len(sample) < 16 {
+        return nil, errors.new("quic: header-protection sample under 16 bytes")
+    }
+    if tls.suite_aead(k.suite) == tls.AEAD_CHACHA {
+        ctr := binary.le_u32(sample, 0)
+        return chacha20poly1305.mask_block(k.hp, ctr, sample[4:16])
+    }
+    [a, e] = aes.new(k.hp)
+    if e != nil {
+        return nil, e
+    }
+    out := mkslice(byte, 16)
+    a.encrypt_block(out, sample)
+    return new(out), nil
+}
+
+// mkqkeys is the uninstalled keyset — suite 0 arms no protection.
+fn mkqkeys() -> QKeys {
+    return QKeys{suite: 0, secret: nil, key: nil, iv: nil, hp: nil}
+}

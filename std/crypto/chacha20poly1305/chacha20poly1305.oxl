@@ -97,6 +97,20 @@ fn block(key: []byte, counter: int, nonce: []byte) -> own []byte {
     return slices.clone(out)
 }
 
+/// mask_block exposes the raw 64-byte ChaCha20 block function for
+/// QUIC header protection (RFC 9001 §5.4.4): the mask is the
+/// keystream block keyed by hp and parameterized by a counter and
+/// nonce carved out of the sampled ciphertext — seal/open never
+/// expose it. key is 32 bytes, nonce 12; callers slice off the mask
+/// bytes they need (QUIC uses the first five).
+fn mask_block(key: []byte, counter: int, nonce: []byte) -> [own []byte, err] {
+    e := checkinputs(key, nonce)
+    if e != nil {
+        return nil, e
+    }
+    return block(key, counter, nonce), nil
+}
+
 fn need(b: []byte, n: int) {
     if len(b) < n {
         assert(false)

@@ -2499,7 +2499,7 @@ fi
 # + clang) and L3 (driver --target llvm) gates — add a conformance
 # file once and both lanes pick it up; a missing marker case is a
 # suite bug, not a silent pass
-LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow"
+LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type"
 llvm_fixture_marker() {
     case "$1" in
         conc_ping)      marker='bounces=' ;;
@@ -2522,6 +2522,7 @@ llvm_fixture_marker() {
         closure_mcall)  marker='closure mcall ok' ;;
         closure_fnfield) marker='closure fnfield ok' ;;
         closure_shadow) marker='closure shadow ok' ;;
+        shadow_type)    marker='shadow type ok' ;;
         zero_str)       marker='zero str ok' ;;
         susp_ownarg)    marker='susp ownarg ok' ;;
         spawn_forms)    marker='spawn forms ok' ;;
@@ -2830,7 +2831,7 @@ if command -v clang >/dev/null 2>&1; then
         [ "$cout" = "$lout" ] || { echo "FAIL llvm l4 parity $f: $cout vs $lout"; return 1; }
         echo "  llvm l4 parity: $f ok"
     }
-    for f in select chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual susp_ownarg spawn_forms iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow; do
+    for f in select chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual susp_ownarg spawn_forms iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type; do
         par "l4-$f" l4_par "$f"
     done
     par_join "llvm l4 parity" || exit 1
@@ -3428,6 +3429,8 @@ out=$("$RB/tests__closure_fnfield$EXE")
 [ "$(tail -1 <<<"$out")" = "closure fnfield ok" ] || { echo "FAIL closure_fnfield: $out"; exit 1; }
 out=$("$RB/tests__closure_shadow$EXE")
 [ "$(tail -1 <<<"$out")" = "closure shadow ok" ] || { echo "FAIL closure_shadow: $out"; exit 1; }
+out=$("$RB/tests__shadow_type$EXE")
+[ "$(tail -1 <<<"$out")" = "shadow type ok" ] || { echo "FAIL shadow_type: $out"; exit 1; }
 out=$("$RB/tests__zero_str$EXE")
 [ "$(tail -1 <<<"$out")" = "zero str ok" ] || { echo "FAIL zero_str: $out"; exit 1; }
 out=$("$RB/tests__js_ident$EXE")
@@ -4103,6 +4106,7 @@ if command -v node >/dev/null 2>&1; then
             closure_mcall)  marker='closure mcall ok' ;;
             closure_fnfield) marker='closure fnfield ok' ;;
             closure_shadow) marker='closure shadow ok' ;;
+            shadow_type)    marker='shadow type ok' ;;
             zero_str)       marker='zero str ok' ;;
             gui_mock)       marker='done' ;;
             gui_lifecycle)  marker='lifecycle ok' ;;
@@ -4129,7 +4133,7 @@ if command -v node >/dev/null 2>&1; then
         out=$(with_timeout 60 "$SELFOXL" run --target js "tests/$f.oxl" 2>&1) || { echo "FAIL js lane $f: $out"; return 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL js lane $f marker '$marker': $out"; return 1; }
     }
-    for f in conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd match methods fnval d5_qual stdmods_test susp_closure closure_mcall closure_fnfield closure_shadow zero_str susp_ownarg iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn gui_mock gui_lifecycle gui_overflow gui_select gui_stress gui_cancel gui_dom gui_delay_stop js_ident; do
+    for f in conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd match methods fnval d5_qual stdmods_test susp_closure closure_mcall closure_fnfield closure_shadow zero_str susp_ownarg iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn gui_mock gui_lifecycle gui_overflow gui_select gui_stress gui_cancel gui_dom gui_delay_stop js_ident shadow_type; do
         par "js-$f" js_one "$f"
     done
     par_join "js lane" || exit 1

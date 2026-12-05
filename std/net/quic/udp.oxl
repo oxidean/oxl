@@ -50,7 +50,7 @@ fn dial_udp(host: str, port: int, cfg: tls.Config) -> [Conn, err] {
 // badconn is a dead conn for dial_udp's error returns — its state
 // is QS_CLOSED so every accessor reports terminal.
 fn badconn() -> QConn {
-    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ts: 0, tx_after_rx: 0, retry_seen: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
     return q
 }
 

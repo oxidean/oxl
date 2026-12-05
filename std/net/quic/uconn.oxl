@@ -84,6 +84,9 @@ struct QConn {
     app_close: int,
     last_rx: int,
     last_tx: int,
+    idle_ts: int, // idle clock anchor — last rx, or first send since
+    tx_after_rx: int, // an eliciting packet already rode this anchor
+    retry_seen: int, // one Retry honored already (RFC 9000 §17.2.5.2)
     idle_ms: int,
     err_msg: str,
     m_s: [][]int, // stream retransmit marks for the packet in build
@@ -106,7 +109,7 @@ fn dial(cfg: tls.Config, scid_len: int) -> [QConn, err] {
 // predates the extension, so it dials with set_tp=0 AND relaxes
 // tp_required. Real peer tps are always validated when they land.
 fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
-    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ts: 0, tx_after_rx: 0, retry_seen: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
     if scid_len < 0 || scid_len > 20 {
         return z, errors.wrap("quic: scid length out of range", err_proto())
     }
@@ -137,6 +140,8 @@ fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
     z.streams = streams_new(0, 1048576, 0, 262144, 0, 0)
     z.streams.our_max_bidi = 100
     z.streams.our_max_uni = 3
+    z.streams.our_win_bidi = 100
+    z.streams.our_win_uni = 3
     // Initial keys: AES-128-GCM over the DCID-derived secret
     [ik, e4] = tls.quic_initial_secrets(z.dcid)
     if e4 != nil {
@@ -322,15 +327,30 @@ fn feed_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
 // verify against the ORIGINAL DCID, and the handshake restarts
 // with the server's chosen SCID as the new DCID.
 fn feed_retry(q: QConn, pk: Pkt, now: int) -> QConn {
-    if len(q.retry_scid) > 0 || q.state != QS_FLIGHT {
+    if q.retry_seen != 0 || q.state != QS_FLIGHT {
         return q // second retry or post-handshake — drop
+    }
+    if len(q.peer_scid) > 0 {
+        // a Retry is honored only before any other server packet
+        // was processed (RFC 9000 §17.2.5.2)
+        return q
     }
     if !retry_valid(q.odcid, pk) {
         return q // forged retry — drop silently
     }
+    if len(pk.scid) == 0 {
+        // an empty server CID can't anchor the restarted Initial's
+        // DCID — the only sane handling is to drop it
+        return q
+    }
+    q.retry_seen = 1
     q.retry_scid = dup(pk.scid)
     q.dcid = dup(pk.scid)
     q.token = dup(pk.token)
+    // a Retry is real peer traffic — the idle clock restarts and the
+    // restarted Initial's send re-anchors it
+    q.idle_ts = now
+    q.tx_after_rx = 0
     // re-derive Initial keys under the new DCID and requeue all
     // queued CRYPTO bytes for retransmission
     [ik, e] = tls.quic_initial_secrets(q.dcid)
@@ -381,6 +401,8 @@ fn open_space_pkt(q: QConn, pk: Pkt, spi: int, now: int) -> QConn {
         q.krx[SP_INITIAL] = mkqkeys()
     }
     q.last_rx = now
+    q.idle_ts = now
+    q.tx_after_rx = 0
     if sp_seen(q.recov, spi, pk2.pn) {
         return q // replay — suppress duplicate frame side-effects
     }
@@ -444,6 +466,8 @@ fn open_app_pkt(q: QConn, pk: Pkt, dg: []byte, now: int) -> QConn {
         pk2 = pk3
     }
     q.last_rx = now
+    q.idle_ts = now
+    q.tx_after_rx = 0
     if sp_seen(q.recov, SP_APP, pk2.pn) {
         return q // replay — suppress duplicate frame side-effects
     }
@@ -508,10 +532,15 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
     // per-level frame gating (RFC 9000 §12.5): Initial/Handshake
     // packets may carry only PADDING, PING, ACK, CRYPTO, and
     // CONNECTION_CLOSE — anything else is a PROTOCOL_VIOLATION
-    if spi != SP_APP && f.typ != F_PADDING && f.typ != F_PING && f.typ != F_ACK && f.typ != F_ACK_ECN && f.typ != F_CRYPTO && f.typ != F_CLOSE && f.typ != F_CLOSE_APP {
+    if spi != SP_APP && f.typ != F_PADDING && f.typ != F_PING && f.typ != F_ACK && f.typ != F_ACK_ECN && f.typ != F_CRYPTO && f.typ != F_CLOSE {
         return fail(q, E_PROTOCOL_VIOLATION, f.typ, "frame not allowed at level", now)
     }
     if f.typ == F_ACK || f.typ == F_ACK_ECN {
+        // an acknowledgment for a packet we never sent is a
+        // PROTOCOL_VIOLATION (RFC 9000 §13.1)
+        if f.a >= q.recov.sp[spi].next_pn {
+            return fail(q, E_PROTOCOL_VIOLATION, f.typ, "ack of unsent packet", now)
+        }
         // ack_delay is in 2^ack_delay_exponent microseconds (§19.3)
         delay_ms := f.b
         if delay_ms > 1073741824 {
@@ -619,12 +648,22 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
         if f.a >= CAP_PEER_CIDS {
             return fail(q, E_CONNECTION_ID_LIMIT, f.typ, "cid limit", now)
         }
+        if f.a < len(q.peer_cids) && len(q.peer_cids[f.a]) > 0 && !bequal(q.peer_cids[f.a], f.data) {
+            // the same sequence number reissued under a different
+            // CID is a PROTOCOL_VIOLATION (RFC 9000 §19.15)
+            return fail(q, E_PROTOCOL_VIOLATION, f.typ, "cid reissue mismatch", now)
+        }
         for len(q.peer_cids) <= f.a {
             q.peer_cids = push(q.peer_cids, bzeros(0))
             q.peer_toks = push(q.peer_toks, bzeros(0))
         }
         q.peer_cids[f.a] = dup(f.data)
         q.peer_toks[f.a] = dup(f.tok)
+        // issued-CID reset tokens feed stateless-reset detection —
+        // keep the set bounded alongside the cid table
+        if len(q.rst_toks) < CAP_PEER_CIDS + 1 {
+            q.rst_toks = push(q.rst_toks, dup(f.tok))
+        }
         return q
     }
     if f.typ == F_RETIRE_CONNECTION_ID {
@@ -812,14 +851,19 @@ fn drive(q: QConn, now: int) -> QConn {
             q.probe_init = 1 // reuse flag for an app-space ping
         }
     }
-    // idle timeout
-    if q.peer.max_idle > 0 && now - q.last_rx > q.peer.max_idle && q.last_rx > 0 {
-        q.state = QS_CLOSED
-        return stop_drv(qevent(q, EVQ_FAIL, 0))
-    }
-    if q.idle_ms > 0 && q.state == QS_ESTAB && now - q.last_rx > q.idle_ms && q.last_rx > 0 {
-        q.state = QS_CLOSED
-        return stop_drv(qevent(q, EVQ_FAIL, 0))
+    // idle timeout — armed from the first send, refreshed on
+    // receive and on the first send after one (RFC 9000 §10.1), so
+    // a peer that never answers can't leave the handshake probing
+    // forever and PTO probes alone can't defer it indefinitely
+    if q.idle_ts > 0 {
+        if q.peer.max_idle > 0 && now - q.idle_ts > q.peer.max_idle {
+            q.state = QS_CLOSED
+            return stop_drv(qevent(q, EVQ_FAIL, 0))
+        }
+        if q.idle_ms > 0 && q.state != QS_CLOSING && q.state != QS_DRAIN && now - q.idle_ts > q.idle_ms {
+            q.state = QS_CLOSED
+            return stop_drv(qevent(q, EVQ_FAIL, 0))
+        }
     }
     // drain deadline
     if (q.state == QS_DRAIN || q.state == QS_CLOSING) && q.drain_until >= 0 && now >= q.drain_until {
@@ -886,9 +930,14 @@ fn drive_ev(q: QConn, ev: own tls.DEvent, now: int) -> QConn {
                 return fail(q, E_TRANSPORT_PARAMETER, 0, errors.msg(ve), now)
             }
             q.peer = p
-            // apply the peer's send-side grants
+            // apply the peer's send-side grants — the per-stream
+            // defaults are directional (RFC 9000 §18.2): bidi_remote
+            // covers streams WE open, bidi_local the peer's, uni
+            // our unidirectional ones
             q.streams.max_data_send = p.max_data
             q.streams.def_send = p.sd_bidi_local
+            q.streams.def_send_br = p.sd_bidi_remote
+            q.streams.def_send_uni = p.sd_uni
             q.streams.max_open_bidi = p.ms_bidi
             q.streams.max_open_uni = p.ms_uni
             if len(p.reset_tok) == 16 {
@@ -925,7 +974,13 @@ fn build_out(q: QConn, now: int) -> QConn {
         if spi < 0 {
             return q
         }
+        before := len(q.outq)
         q = send_space(q, spi, now)
+        if len(q.outq) == before {
+            // nothing encodable despite an owe report — bail rather
+            // than spin the loop on a stale condition
+            return q
+        }
     }
     return q
 }
@@ -965,13 +1020,21 @@ fn space_owes(q: QConn, spi: int) -> bool {
         if len(q.pending) > 0 {
             return true
         }
+        if len(flow_due(q.streams)) > 0 {
+            return true // credit refresh or a *_BLOCKED owed
+        }
         i := 0
         for i < len(q.streams.ss) {
             s := q.streams.ss[i]
-            if len(s.tx) - (s.sent_hi - s.tx_base) > 0 || len(s.lost) > 0 {
-                if s.max_send > s.sent_hi || len(s.lost) > 0 {
-                    return true
-                }
+            if len(s.lost) > 0 {
+                return true // retransmits ride already-granted credit
+            }
+            if len(s.tx) - (s.sent_hi - s.tx_base) > 0 && s.max_send > s.sent_hi && q.streams.max_data_send > q.streams.data_sent {
+                // new bytes need both stream and connection credit —
+                // without this check a conn-credit stall reported
+                // "work owed" forever and flooded the wire with
+                // zero-frame datagrams
+                return true
             }
             if s.fin_q != 0 && s.fin_sent == 0 && s.fin_off <= s.max_send {
                 return true
@@ -1040,6 +1103,11 @@ fn send_space(q: QConn, spi: int, now: int) -> QConn {
         q.close_sent = 1
     }
     payload := w.b
+    if len(payload) == 0 {
+        // an owe report that encoded nothing must not reach the
+        // wire — a packet has to carry at least one frame
+        return q
+    }
     eliciting := pk_has_eliciting(payload)
     srec := mk_sent(0, now, 0, eliciting, eliciting)
     if crypto_lo >= 0 {
@@ -1069,6 +1137,15 @@ fn send_space(q: QConn, spi: int, now: int) -> QConn {
     q.recov = r2
     q.outq = push(q.outq, dg[0:len(dg)])
     q.last_tx = now
+    if eliciting != 0 {
+        // the first ack-eliciting send after a receive re-anchors
+        // the idle clock; sends that follow without a receive do
+        // not — the timeout can't be deferred by probing (§10.1)
+        if q.tx_after_rx == 0 {
+            q.idle_ts = now
+        }
+        q.tx_after_rx = 1
+    }
     return q
 }
 
@@ -1098,6 +1175,19 @@ fn fill_app(q: QConn, w: mut wr, now: int) -> QConn {
         frame_put(w, f)
         q.m_f = push(q.m_f, f)
         room = 1100 - len(w.b)
+    }
+    // flow-control refresh and stall frames — tracked like the rest
+    // so a lost packet requeues them (stale values are legal: the
+    // peer keeps the maximum it ever saw)
+    due := flow_due(q.streams)
+    di := 0
+    for di < len(due) && room > 32 {
+        df := due[di]
+        frame_put(w, df)
+        q.m_f = push(q.m_f, df)
+        q.streams = flow_apply(q.streams, df)
+        room = 1100 - len(w.b)
+        di = di + 1
     }
     // then stream data
     i := 0
@@ -1214,11 +1304,13 @@ fn next_deadline(q: QConn, now: int) -> int {
     if q.drain_until >= 0 && (d < 0 || q.drain_until < d) {
         d = q.drain_until
     }
-    if q.idle_ms > 0 && q.last_rx > 0 && (d < 0 || q.last_rx + q.idle_ms < d) {
-        d = q.last_rx + q.idle_ms
-    }
-    if q.peer.max_idle > 0 && q.last_rx > 0 && (d < 0 || q.last_rx + q.peer.max_idle < d) {
-        d = q.last_rx + q.peer.max_idle
+    if q.idle_ts > 0 {
+        if q.idle_ms > 0 && (d < 0 || q.idle_ts + q.idle_ms < d) {
+            d = q.idle_ts + q.idle_ms
+        }
+        if q.peer.max_idle > 0 && (d < 0 || q.idle_ts + q.peer.max_idle < d) {
+            d = q.idle_ts + q.peer.max_idle
+        }
     }
     return d
 }

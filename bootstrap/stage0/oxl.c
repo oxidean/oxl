@@ -38279,10 +38279,17 @@ struct o_s_codegen_GAv* o_f_codegen_lav(struct o_s_codegen_G* g, struct o_s_pars
     if (((k == 2LL) || (k == 9LL))) {
     OxlStr an = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_callee_name }; ((OxlStr (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, l->f_v); });
     if ((rt_len(an) > 0LL)) {
+    OxlStr h = an;
+    int64_t di = rt_find(an, rt_str_lit("."));
+    if ((di >= 0LL)) {
+    h = rt_substr(an, 0LL, di);
+    }
+    if ((rt_len(o_f_codegen_lref_p(g, h)) == 0LL)) {
     OxlStr q = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, an); });
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, q); }) || ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, q); }))) {
     if ((!o_f_codegen_gev(g, q).f_ok)) {
     isty = 1;
+    }
     }
     }
     }

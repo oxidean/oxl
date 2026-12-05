@@ -2468,14 +2468,26 @@ fn lav(g: mut G, args: ref parser.NList) -> own GAv {
         if k == 2 || k == 9 {
             an := check.callee_name(l.v)
             if len(an) > 0 {
-                q := check.resolve_named(g.ck, an)
-                // `E.V` paths land in ck.structs (every variant gets an
-                // `as`-payload struct entry) but a unit variant is a VALUE
-                // — `new(ExprKind.Nil)` boxes the enum, not the type.
-                // gev() splits them: variant paths eval, decl paths skip.
-                if collections.map_has(g.ck.structs, q) || collections.map_has(g.ck.enums, q) {
-                    if !gev(g, q).ok {
-                        isty = true
+                // a bound value shadows the decl path: a bare name can
+                // collide with a struct decl (`fn f(wbits: int)` over
+                // `struct wbits`), and a dotted path's head can be a
+                // local (`v.T` member access when `v` shadows a
+                // module). Value bindings win (issue #277).
+                h := an
+                di := find(an, ".")
+                if di >= 0 {
+                    h = substr(an, 0, di)
+                }
+                if len(lref_p(g, h)) == 0 {
+                    q := check.resolve_named(g.ck, an)
+                    // `E.V` paths land in ck.structs (every variant gets an
+                    // `as`-payload struct entry) but a unit variant is a VALUE
+                    // — `new(ExprKind.Nil)` boxes the enum, not the type.
+                    // gev() splits them: variant paths eval, decl paths skip.
+                    if collections.map_has(g.ck.structs, q) || collections.map_has(g.ck.enums, q) {
+                        if !gev(g, q).ok {
+                            isty = true
+                        }
                     }
                 }
             }

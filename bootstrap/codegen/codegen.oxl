@@ -3832,8 +3832,14 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                 wln(g, "      a->a0 = " + fv + ";")
                 i = 1
                 al := args
+                il = g.ck.tyv[ft].args
                 for al != nil {
-                    wln(g, "      a->a" + itoa(i) + " = " + gx(g, al.v) + ";")
+                    v := gx(g, al.v)
+                    if il != nil {
+                        v = gconv_v(g, al.v, v, il.v)
+                        il = il.next
+                    }
+                    wln(g, "      a->a" + itoa(i) + " = " + v + ";")
                     i = i + 1
                     al = al.next
                 }

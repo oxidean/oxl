@@ -3260,6 +3260,51 @@ fn jspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
     }
     match e {
         parser.Node.Call{f, args} => {
+            ftv := xfnval_ty(g, f)
+            if ftv >= 0 && tyk(g, ftv) == check.k_fn() {
+                // bound fn value — the thunk runs detached (fr2,t2) and
+                // can't see fr.* slots or the shadowed binding, so eval
+                // the callee to a temp at the spawn site; args conv
+                // against the fn type's declared params (Refs #283)
+                id := g.tmpn
+                g.tmpn = g.tmpn + 1
+                sid := itoa(id)
+                wln(g, "    {")
+                wln(g, "      const _c" + sid + " = " + jx(g, f) + ";")
+                il2 := g.ck.tyv[ftv].args
+                al := args
+                i := 0
+                let afs: own GAv = nil
+                let atail: own GAv = nil
+                for al != nil {
+                    v := jx(g, al.v)
+                    if il2 != nil {
+                        v = jconv_v(g, al.v, v, il2.v)
+                        il2 = il2.next
+                    }
+                    wln(g, "      const _a" + sid + "_" + itoa(i) + " = " + v + ";")
+                    c := new(GAv)
+                    c.v = "_a" + sid + "_" + itoa(i)
+                    if afs == nil {
+                        afs = c
+                        atail = c
+                    } else {
+                        atail.next = c
+                        atail = atail.next
+                    }
+                    i = i + 1
+                    al = al.next
+                }
+                body := "_c" + sid + "(" + gav_join(afs) + ");"
+                if sc != nil {
+                    sv := jx(g, sc)
+                    wln(g, "      rt.rt_spawn_task(rt.rt_task_new_in(" + sv + ", (fr2, t2) => { " + body + " return rt.RT_READY; }));")
+                } else {
+                    wln(g, "      rt.rt_spawn_task(rt.rt_task_new((fr2, t2) => { " + body + " return rt.RT_READY; }));")
+                }
+                wln(g, "    }")
+                return
+            }
             name := check.callee_name(f)
             if len(name) == 0 {
                 return
@@ -3342,17 +3387,7 @@ fn jspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
             }
             arefs := gav_join(afs)
             body := ""
-            ftv := xfnval_ty(g, f)
-            if ftv >= 0 && tyk(g, ftv) == check.k_fn() {
-                // bound fn value — the thunk runs detached (fr2,t2),
-                // so eval the callee to a temp at the spawn site; a
-                // spelled name can't see fr.* slots or the shadowed
-                // binding (Refs #283)
-                cid := g.tmpn
-                g.tmpn = g.tmpn + 1
-                wln(g, "      const _c" + itoa(cid) + " = " + jx(g, f) + ";")
-                body = "_c" + itoa(cid) + "(" + arefs + ");"
-            } else if name == "print" || name == "println" || name == "new" {
+            if name == "print" || name == "println" || name == "new" {
                 body = "rt.rt_trap(9n);"
             } else if name == "close" {
                 t := check.t_unk(g.ck)

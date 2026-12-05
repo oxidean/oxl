@@ -52,7 +52,46 @@ fn main() {
     assert(via_nonfn_call() == 116)
     assert(via_builtin_shadow({ |n: int| return n + 2 }) == 42)
     assert(via_method_sugar({ |x: Box| return x.v + 1 }, Box{v: 3}) == 4)
+    assert(via_spawn_getcb() == 3)
+    assert(via_spawn_conv() == 21)
     println("shadow callee ok")
+}
+
+// spawn of a non-nameable fn-value callee (`getcb()(s)`) — the spawn
+// path must emit the callee through a temp, not silently drop it
+fn getcb() -> fn(shared) {
+    return { |x: shared| sadd(x, 3) }
+}
+
+fn via_spawn_getcb() -> int {
+    s := mkshared(0)
+    scope {
+        spawn getcb()(s)
+    }
+    return sadd(s, 0)
+}
+
+interface Sink {
+    put(n: int) -> int
+}
+
+struct Acc {
+    t: int
+}
+
+fn (a Acc) put(n: int) -> int {
+    return a.t + n
+}
+
+// spawn a bound fn value whose arg needs the iface box conv — the
+// declared-param conversion must run on the spawn fill
+fn via_spawn_conv() -> int {
+    s := mkshared(0)
+    let cb: fn(Sink, shared) = { |w: Sink, x: shared| sadd(x, w.put(1)) }
+    scope {
+        spawn cb(Acc{t: 20}, s)
+    }
+    return sadd(s, 0)
 }
 
 // a non-fn binding does NOT shadow — `sleepy()` still resolves to the

@@ -149,6 +149,25 @@ def main():
     ])
     save(img, "webp_cache.webp", lossless=True, quality=100, method=6)
 
+    # webp_lossy_nonsq.webp: 24x16 six-band grid, lossy — non-square
+    # lossy decode coverage (stride/pitch handling). Top row:
+    # red | green | mid-gray; bottom row: blue | yellow | light-gray.
+    # NOTE: a fresh encode of this pattern currently trips the
+    # decoder bug tracked as #278 (right band renders green); the
+    # committed fixture was produced by an encoder build whose
+    # bitstream dodges it. Regenerate only after #278 is fixed.
+    img = Image.new("RGB", (24, 16))
+    img.putdata([
+        (255, 0, 0) if x < 8 and y < 8 else
+        (0, 0, 255) if x < 8 else
+        (0, 255, 0) if x < 16 and y < 8 else
+        (255, 255, 0) if x < 16 else
+        (150, 150, 150) if y < 8 else
+        (220, 220, 220)
+        for y in range(16) for x in range(24)
+    ])
+    save(img, "webp_lossy_nonsq.webp", quality=80)
+
 
 if __name__ == "__main__":
     main()

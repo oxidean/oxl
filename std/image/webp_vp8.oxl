@@ -393,7 +393,7 @@ fn (d mut vp8d) residuals(mbx: int) {
         if nz > 1 {
             vwht(dc, cf)
         } else {
-            dc0 := (dc[0] + 3) / 8
+            dc0 := fdiv8(dc[0] + 3)
             i = 0
             for i < 16 {
                 cf[i * 16] = dc0

@@ -97,21 +97,28 @@ fn (c mut Conn) poll(tmo_ms: int) -> err {
             budget = rem
         }
     }
-    de := c.u.set_recv_deadline_ms(budget)
-    if de != nil {
-        return de
-    }
-    [n, re] = c.u.read(c.buf)
-    if re != nil {
-        if !net.is_timeout(re) {
-            return errors.wrap("quic: udp read", re)
+    // budget <= 0 means "don't wait": a non-blocking poll or a
+    // deadline that is already due. Skipping the read is required —
+    // set_recv_deadline_ms(0) CLEARS SO_RCVTIMEO, so a zero budget
+    // would park in the kernel forever and the due timer would
+    // never be serviced.
+    if budget > 0 {
+        de := c.u.set_recv_deadline_ms(budget)
+        if de != nil {
+            return de
         }
-    } else if n > 0 {
-        // dup: the state machine may retain payload slices in
-        // reassembly buffers — they must not alias the scratch buf.
-        // The timestamp is re-taken after the wait — a pre-wait now
-        // would skew last_rx and the ack delay by up to tmo_ms
-        c.q = feed(c.q, dup(c.buf[0:n]), now_ms())
+        [n, re] = c.u.read(c.buf)
+        if re != nil {
+            if !net.is_timeout(re) {
+                return errors.wrap("quic: udp read", re)
+            }
+        } else if n > 0 {
+            // dup: the state machine may retain payload slices in
+            // reassembly buffers — they must not alias the scratch buf.
+            // The timestamp is re-taken after the wait — a pre-wait now
+            // would skew last_rx and the ack delay by up to tmo_ms
+            c.q = feed(c.q, dup(c.buf[0:n]), now_ms())
+        }
     }
     c.q = drive(c.q, now_ms())
     return c.flush()

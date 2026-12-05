@@ -766,4 +766,25 @@ fn test_conn_flow_refresh_emitted() {
     q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
 }
 
+fn test_conn_poll_zero_nonblocking() {
+    // Regression: poll(0) — and any poll whose protocol deadline is
+    // already due — must not wait. A zero budget passed to
+    // set_recv_deadline_ms CLEARS SO_RCVTIMEO, so the read would
+    // park forever on a peer that never answers. (With the bug this
+    // test hangs and the suite watchdog fails it.)
+    roots := x509.Roots{cas: nil}
+    [_n, le] = roots.load_pem(os.readfile_("tests/tls/ca.pem"))
+    testing.expect(le == nil, "ca load")
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.roots = roots
+    cfg.server_name = "127.0.0.1"
+    [c, e] = quic.dial_udp("127.0.0.1", 9, cfg) // discard port — silent peer
+    testing.expect(e == nil, "dial_udp")
+    pe := c.poll(0)
+    testing.expect(pe == nil, "poll(0) returns without waiting")
+    testing.expect(!c.closed(), "conn still live after poll(0)")
+    c.shutdown()
+}
+
 fn main() {}

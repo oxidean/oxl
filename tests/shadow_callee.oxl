@@ -1,0 +1,128 @@
+package main
+
+// Value bindings shadow susp fn decls in callee position: a param or
+// local named like a susp fn is a real fn value — the llvm lane's
+// susp-name guards (call, spawn, susp-frame scan) resolved the
+// spelled name to the decl without checking for a binding and took
+// the direct o_f_/susp path (issue #283). The decl tests must skip
+// bound bare-Name callees on every lane.
+fn sleepy() -> int {
+    msleep(1)
+    return 111
+}
+
+// param `sleepy` collides with susp `fn sleepy` — `sleepy()` must
+// invoke the fn value, not the decl
+fn via_param(sleepy: fn() -> int) -> int {
+    return sleepy()
+}
+
+// local `sleepy` collides the same way
+fn via_local() -> int {
+    let sleepy: fn() -> int = { || return 222 }
+    return sleepy()
+}
+
+// bound callee in a susp-fn body — the susp-frame scan must not park
+// a child for the decl
+fn via_susp_caller() -> int {
+    msleep(1)
+    let sleepy: fn() -> int = { || return 333 }
+    return sleepy()
+}
+
+// spawn with a bound callee — the susp-spawn route must not fire
+fn via_spawn() -> int {
+    s := mkshared(0)
+    let sleepy: fn(shared) = { |x: shared| sadd(x, 7) }
+    scope {
+        spawn sleepy(s)
+    }
+    return sadd(s, 0)
+}
+
+fn main() {
+    // unshadowed susp callee still takes the susp path
+    assert(sleepy() == 111)
+    assert(via_param({ || return 444 }) == 444)
+    assert(via_local() == 222)
+    assert(via_susp_caller() == 333)
+    assert(via_spawn() == 7)
+    assert(via_nonfn_binding() == 5)
+    assert(via_nonfn_call() == 116)
+    assert(via_builtin_shadow({ |n: int| return n + 2 }) == 42)
+    assert(via_method_sugar({ |x: Box| return x.v + 1 }, Box{v: 3}) == 4)
+    assert(via_spawn_getcb() == 3)
+    assert(via_spawn_conv() == 21)
+    println("shadow callee ok")
+}
+
+// spawn of a non-nameable fn-value callee (`getcb()(s)`) — the spawn
+// path must emit the callee through a temp, not silently drop it
+fn getcb() -> fn(shared) {
+    return { |x: shared| sadd(x, 3) }
+}
+
+fn via_spawn_getcb() -> int {
+    s := mkshared(0)
+    scope {
+        spawn getcb()(s)
+    }
+    return sadd(s, 0)
+}
+
+interface Sink { put(n: int) -> int }
+
+struct Acc { t: int }
+
+fn (a Acc) put(n: int) -> int {
+    return a.t + n
+}
+
+// spawn a bound fn value whose arg needs the iface box conv — the
+// declared-param conversion must run on the spawn fill
+fn via_spawn_conv() -> int {
+    s := mkshared(0)
+    let cb: fn(Sink, shared) = { |w: Sink, x: shared| sadd(x, w.put(1)) }
+    scope {
+        spawn cb(Acc{t: 20}, s)
+    }
+    return sadd(s, 0)
+}
+
+// a non-fn binding does NOT shadow — `sleepy()` still resolves to the
+// decl even with a same-named int local (checker: env hit must be
+// k_fn to take the fn-value path)
+fn via_nonfn_binding() -> int {
+    msleep(1)
+    sleepy := 5
+    return sleepy + 0
+}
+
+// same, but the decl call survives the collision inside a susp
+// caller: `sleepy` bound as int while `sleepy()` still parks on the
+// decl — plan-side the binding must not suppress the decl arm
+fn via_nonfn_call() -> int {
+    msleep(1)
+    sleepy := 5
+    return sleepy + sleepy()
+}
+
+// bound fn value named after a susp builtin — the susp-builtin arm
+// must not park on the spelled name
+fn via_builtin_shadow(msleep: fn(int) -> int) -> int {
+    sleep(1)
+    return msleep(40)
+}
+
+// bound fn value colliding with an args[0] method name — method-sugar
+// planning must not hijack the fn-value call
+struct Box { v: int }
+
+fn (b Box) call() -> int {
+    return b.v * 10
+}
+
+fn via_method_sugar(call: fn(Box) -> int, b: Box) -> int {
+    return call(b)
+}

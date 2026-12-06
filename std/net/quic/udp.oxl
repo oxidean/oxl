@@ -15,9 +15,9 @@ import "std/net/tls"
 /// Conn is a QUIC client connection over a connected UDP socket.
 /// Zero value is unusable — dial_udp builds it.
 let POLL_SLICE = 25 // poll()'s socket-wait granularity — bounds how
+
 // long an asynchronously-produced TLS driver event can sit before
 // the post-read drive() drains and flushes it
-
 struct Conn {
     u: net.UDPConn,
     q: QConn,

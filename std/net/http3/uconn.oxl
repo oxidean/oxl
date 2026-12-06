@@ -803,11 +803,7 @@ fn h3_abort(h: H3, q: quic.QConn, sid: int, code: int) -> HQ {
 // ---- the socket adapter -------------------------------------------------------
 // Conn is an H3 bound to quic.Conn's UDP transport — the public
 // client surface mirroring http2.Conn's shape.
-struct Conn {
-    u: quic.Conn,
-    h: H3,
-    deadline_ms: int,
-}
+struct Conn { u: quic.Conn, h: H3, deadline_ms: int }
 
 // drive_pump moves any staged datagrams and drains transport
 // events into h3 state — every public op ends here.

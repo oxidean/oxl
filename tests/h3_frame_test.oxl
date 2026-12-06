@@ -72,7 +72,7 @@ fn test_frame_multibyte_len() {
 fn test_frame_multi_per_feed() {
     // HEADERS + DATA + grease-type frame in one feed, in order
     w := http3.frame_encode(http3.F_HEADERS, hx("00"))
-    w = catb(w, http3.frame_encode(27, hx("ff")))   // grease type 0x1b? no — just unknown
+    w = catb(w, http3.frame_encode(27, hx("ff"))) // grease type 0x1b? no — just unknown
     w = catb(w, http3.frame_encode(http3.F_DATA, hx("c0ffee")))
     p := http3.mkpump(http3.CAP_FRAME)
     po := http3.pump_feed(p, w)

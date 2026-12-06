@@ -181,6 +181,8 @@ fn establish() -> Established {
     // least three client uni streams plus bidis for requests
     q.streams.max_data_send = 1048576
     q.streams.def_send = 262144
+    q.streams.def_send_br = 262144
+    q.streams.def_send_uni = 262144
     q.streams.max_open_bidi = 100
     q.streams.max_open_uni = 8
 

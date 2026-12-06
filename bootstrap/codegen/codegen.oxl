@@ -763,6 +763,21 @@ fn g_local(g: mut G, n: str) -> bool {
     return genv_get(g.env, n) >= 0
 }
 
+// bare-Name callee bound to a value — shadows any fn decl of the same
+// spelling, so decl-level name tests (gfn/resolve_named/susp scans)
+// must not fire for it
+fn gcallee_bound(g: mut G, f: ref parser.Node) -> bool {
+    match f {
+        parser.Node.Name{n} => {
+            t := gx_lookup(g, n)
+            return t >= 0 && tyk(g, t) == check.k_fn()
+        }
+        _ => {
+        }
+    }
+    return false
+}
+
 // qualified fn sig lookup — returns fnsv index or -1
 fn gfn(g: mut G, name: str) -> int {
     qn := check.resolve_named(g.ck, name)
@@ -1940,7 +1955,7 @@ fn gcall_plan(g: mut G, f: ref parser.Node, args: ref parser.NList) -> own GCP {
     if len(name) == 0 {
         return cp
     }
-    if gfn(g, name) >= 0 {
+    if !gcallee_bound(g, f) && gfn(g, name) >= 0 {
         cp.k = 1
         cp.q = check.resolve_named(g.ck, name)
         return cp
@@ -1976,7 +1991,7 @@ fn gcall_plan(g: mut G, f: ref parser.Node, args: ref parser.NList) -> own GCP {
         _ => {
         }
     }
-    if args != nil && !check.is_builtin(name) {
+    if args != nil && !check.is_builtin(name) && !gcallee_bound(g, f) {
         t0 := gsub(g, xty(g, args.v))
         if t0 >= 0 {
             mt := check.method_target(g.ck, t0, name)
@@ -2283,7 +2298,7 @@ fn g_call_susp(g: mut G, e: ref parser.Node) -> str {
                 return ""
             }
             qn := check.resolve_named(g.ck, n)
-            if check.is_susp_builtin(qn) {
+            if !gcallee_bound(g, f) && check.is_susp_builtin(qn) {
                 return qn
             }
             cp := gcall_plan(g, f, args)
@@ -3817,8 +3832,14 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                 wln(g, "      a->a0 = " + fv + ";")
                 i = 1
                 al := args
+                il = g.ck.tyv[ft].args
                 for al != nil {
-                    wln(g, "      a->a" + itoa(i) + " = " + gx(g, al.v) + ";")
+                    v := gx(g, al.v)
+                    if il != nil {
+                        v = gconv_v(g, al.v, v, il.v)
+                        il = il.next
+                    }
+                    wln(g, "      a->a" + itoa(i) + " = " + v + ";")
                     i = i + 1
                     al = al.next
                 }

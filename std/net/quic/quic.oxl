@@ -73,6 +73,20 @@ fn err_reset() -> err {
     return errors.new("quic: stateless reset received")
 }
 
+// finer-grained sentinels for inbound-frame error mapping — the
+// connection layer maps these to distinct CONNECTION_CLOSE codes.
+fn err_final() -> err {
+    return errors.new("quic: final size error")
+}
+
+fn err_flow() -> err {
+    return errors.new("quic: flow control violation")
+}
+
+fn err_sstate() -> err {
+    return errors.new("quic: stream state violation")
+}
+
 // ---- protocol constants ------------------------------------------------------
 let QV1 = 1 // QUIC version 1 (RFC 9000)
 
@@ -213,6 +227,8 @@ let CAP_OUTQ = 256 // staged outbound datagrams
 let CAP_RESEND = 512 // retransmission-queue entries per space
 
 let CAP_TOKEN = 8192 // NEW_TOKEN token bytes retained
+
+let CAP_PENDING = 64 // queued retransmittable control frames (PATH_RESPONSE etc.)
 
 let CAP_REASON = 4096 // CONNECTION_CLOSE reason bytes parsed
 

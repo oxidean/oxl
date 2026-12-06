@@ -37,7 +37,7 @@ struct QStream {
     max_send: int, // peer-advertised stream limit
     lost: [][]int,
     ack: [][]int,
-    blocked: int, // STREAM_DATA_BLOCKED owed at this limit
+    blocked: int, // last STREAM_DATA_BLOCKED limit emitted (-1 none)
     rst_sent: int,
     // recv
     buf: []byte, // bytes at next..next+len(buf)
@@ -48,17 +48,17 @@ struct QStream {
     fin_recv: int, // all final bytes arrived
     consumed: int, // bytes drained by the app (drives MAX_STREAM_DATA)
     max_recv: int, // our advertised limit
+    win_recv: int, // initial advertised limit — the refresh quantum
     rst_recv: int,
     rst_code: int,
     stop_code: int, // STOP_SENDING sent (-1 none)
     ss_recv: int, // peer sent STOP_SENDING on this stream
     ss_code: int, // its app error code
     dead: int, // terminal — garbage-collected by streams_sweep
-    credited: int, // MAX_STREAMS bump already emitted for a dead peer stream
 }
 
 fn mkqstream(id: int, max_send: int, max_recv: int) -> QStream {
-    return QStream{id: id, tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, fin_q: 0, fin_off: -1, fin_sent: 0, fin_acked: 0, max_send: max_send, lost: mkslice([]int, 0), ack: mkslice([]int, 0), blocked: 0, rst_sent: 0, buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0, rx_hi: 0, rx_fin: -1, fin_recv: 0, consumed: 0, max_recv: max_recv, rst_recv: 0, rst_code: 0, stop_code: -1, ss_recv: 0, ss_code: 0, dead: 0, credited: 0}
+    return QStream{id: id, tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, fin_q: 0, fin_off: -1, fin_sent: 0, fin_acked: 0, max_send: max_send, lost: mkslice([]int, 0), ack: mkslice([]int, 0), blocked: -1, rst_sent: 0, buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0, rx_hi: 0, rx_fin: -1, fin_recv: 0, consumed: 0, max_recv: max_recv, win_recv: max_recv, rst_recv: 0, rst_code: 0, stop_code: -1, ss_recv: 0, ss_code: 0, dead: 0}
 }
 
 // ---- connection table ----------------------------------------------------------
@@ -70,8 +70,8 @@ struct Streams {
     // our advertised receive budget
     max_data_recv: int,
     data_recv: int, // sum of rx_hi across streams
-    data_consumed: int, // sum of app-drained bytes (drives MAX_DATA)
-    recv_win: int, // the connection window we advertise (unchanged)
+    consumed: int, // bytes the app drained (drives MAX_DATA refresh)
+    win_data: int, // initial conn receive window — refresh quantum
     // stream-count limits: peer's caps on streams WE open
     max_open_bidi: int,
     max_open_uni: int,
@@ -80,15 +80,27 @@ struct Streams {
     // our caps on streams the PEER opens
     our_max_bidi: int,
     our_max_uni: int,
+    our_win_bidi: int, // initial advertised counts — refresh quantum
+    our_win_uni: int,
     peer_bidi: int, // highest peer-opened index seen +1
     peer_uni: int,
-    // per-stream defaults (transport parameters applied at dial)
+    // stall bookkeeping for *_BLOCKED frames (deduped per limit)
+    data_blocked_lim: int, // last DATA_BLOCKED limit emitted (-1)
+    sblocked_bidi: int, // last STREAMS_BLOCKED_BIDI emitted (-1)
+    sblocked_uni: int, // last STREAMS_BLOCKED_UNI emitted (-1)
+    sbb_owed: int, // a bidi open stalled on the peer's count limit
+    sbu_owed: int,
+    // per-stream send defaults (transport parameters applied at
+    // dial): def_send covers server-initiated bidi streams,
+    // def_send_br client-initiated bidi, def_send_uni client uni
     def_send: int,
+    def_send_br: int,
+    def_send_uni: int,
     def_recv: int,
 }
 
 fn streams_new(max_send: int, max_recv: int, def_send: int, def_recv: int, obidi: int, ouni: int) -> Streams {
-    return Streams{ss: mkslice(QStream, 0), max_data_send: max_send, data_sent: 0, max_data_recv: max_recv, data_recv: 0, data_consumed: 0, recv_win: max_recv, max_open_bidi: obidi, max_open_uni: ouni, n_bidi: 0, n_uni: 0, our_max_bidi: 8, our_max_uni: 8, peer_bidi: 0, peer_uni: 0, def_send: def_send, def_recv: def_recv}
+    return Streams{ss: mkslice(QStream, 0), max_data_send: max_send, data_sent: 0, max_data_recv: max_recv, data_recv: 0, consumed: 0, win_data: max_recv, max_open_bidi: obidi, max_open_uni: ouni, n_bidi: 0, n_uni: 0, our_max_bidi: 8, our_max_uni: 8, our_win_bidi: 8, our_win_uni: 8, peer_bidi: 0, peer_uni: 0, data_blocked_lim: -1, sblocked_bidi: -1, sblocked_uni: -1, sbb_owed: 0, sbu_owed: 0, def_send: def_send, def_send_br: def_send, def_send_uni: def_send, def_recv: def_recv}
 }
 
 // streams_find locates stream id in the table (-1 absent).
@@ -142,7 +154,12 @@ fn streams_get(st: Streams, id: int, allow: int) -> [SGot, err] {
         // client-initiated unidirectional streams we never opened —
         // only the peer receiving them back would create these; an
         // inbound frame for one is a state violation
-        return g, errors.wrap("quic: frame for unopened local uni stream", err_stream())
+        return g, errors.wrap("quic: frame for unopened local uni stream", err_sstate())
+    }
+    if kind == SID_BIDI_CLIENT {
+        // client-initiated bidirectional streams exist only once we
+        // open them — the peer can't address one first
+        return g, errors.wrap("quic: frame for unopened local bidi stream", err_sstate())
     }
     g.st.ss = push(st.ss, mkqstream(id, st.def_send, st.def_recv))
     g.i = len(g.st.ss) - 1
@@ -156,18 +173,25 @@ struct SOpened { st: Streams, id: int }
 // the peer's stream-count advertisement.
 fn streams_open(st: Streams, uni: int) -> [SOpened, err] {
     o := SOpened{st: st, id: -1}
+    if len(st.ss) >= CAP_STREAMS {
+        return o, errors.wrap("quic: stream table cap", err_cap())
+    }
     if uni == 0 {
         if st.n_bidi >= st.max_open_bidi {
+            o.st.sbb_owed = 1 // the peer should hear we stalled here
             return o, errors.wrap("quic: bidi stream limit", err_stream())
         }
     } else if st.n_uni >= st.max_open_uni {
+        o.st.sbu_owed = 1
         return o, errors.wrap("quic: uni stream limit", err_stream())
     }
     id := st.n_bidi * 4 + SID_BIDI_CLIENT
+    lim := st.def_send_br
     if uni != 0 {
         id = st.n_uni * 4 + SID_UNI_CLIENT
+        lim = st.def_send_uni
     }
-    o.st.ss = push(st.ss, mkqstream(id, st.def_send, st.def_recv))
+    o.st.ss = push(st.ss, mkqstream(id, lim, st.def_recv))
     if uni == 0 {
         o.st.n_bidi = st.n_bidi + 1
     } else {
@@ -215,9 +239,18 @@ struct SPick { st: Streams, data: []byte, off: int, fin: int }
 fn stream_pick(st: Streams, i: int, max: int) -> SPick {
     p := SPick{st: st, data: nil, off: -1, fin: 0}
     s := st.ss[i]
-    if len(s.lost) > 0 {
+    if max < 0 {
+        max = 0 // a negative budget must never clip ranges inverted
+    }
+    if len(s.lost) > 0 && max > 0 {
         lo := s.lost[0][0]
         hi := s.lost[0][1]
+        if lo < s.tx_base {
+            lo = s.tx_base
+        }
+        if hi < lo {
+            hi = lo
+        }
         if hi - lo > max {
             hi = lo + max
         }
@@ -235,6 +268,7 @@ fn stream_pick(st: Streams, i: int, max: int) -> SPick {
         p.off = lo
         if s.fin_q != 0 && s.fin_off == hi {
             p.fin = 1
+            s.fin_sent = 1
         }
         p.st.ss[i] = s
         return p
@@ -258,14 +292,10 @@ fn stream_pick(st: Streams, i: int, max: int) -> SPick {
         take = 0
     }
     if take == 0 {
-        // stream-level credit exhausted with bytes pending — owe a
-        // STREAM_DATA_BLOCKED / DATA_BLOCKED once each
-        if avail > 0 {
-            if credit <= 0 && s.blocked < s.max_send {
-                s.blocked = s.max_send
-            }
-        }
-        // bare FIN at the boundary still flies
+        // credit exhausted with bytes pending is a stall — flow_due
+        // detects it from the books and owes the matching *_BLOCKED
+        // frame; nothing marks here. A bare FIN at the boundary
+        // still flies
         if s.fin_q != 0 && s.fin_sent == 0 && s.fin_off == s.sent_hi && s.fin_off <= s.max_send {
             p.off = s.sent_hi
             p.data = bzeros(0)
@@ -296,6 +326,15 @@ fn stream_acked(st: Streams, sid: int, off: int, ln: int, had_fin: int) -> Strea
         return st
     }
     s := st.ss[i]
+    if off + ln <= s.tx_base {
+        // fully below the trimmed head — duplicate ACK of bytes
+        // already released; only the fin latch still matters
+        if had_fin != 0 && s.fin_q != 0 {
+            s.fin_acked = 1
+        }
+        st.ss[i] = s
+        return st
+    }
     s.ack = rlist_add(s.ack, off, off + ln)
     for len(s.ack) > 0 && s.ack[0][0] <= s.tx_base {
         hi := s.ack[0][1]
@@ -316,13 +355,28 @@ fn stream_acked(st: Streams, sid: int, off: int, ln: int, had_fin: int) -> Strea
     return st
 }
 
-// stream_lost marks a sent range for retransmission.
-fn stream_lost(st: Streams, sid: int, off: int, ln: int) -> Streams {
+// stream_lost marks a sent range for retransmission. The range is
+// clipped at tx_base — released bytes can't be retransmitted. A mark
+// whose fin bit is set requeues the FIN itself: for a data range the
+// pick re-arms it at the range tail, and for a bare-FIN mark (ln==0)
+// fin_sent clears so the pick emits it again.
+fn stream_lost(st: Streams, sid: int, off: int, ln: int, fin: int) -> Streams {
     i := streams_find(st, sid)
     if i < 0 {
         return st
     }
-    st.ss[i].lost = rlist_add(st.ss[i].lost, off, off + ln)
+    s := st.ss[i]
+    if off < s.tx_base {
+        ln = ln - (s.tx_base - off)
+        off = s.tx_base
+    }
+    if ln > 0 {
+        s.lost = rlist_add(s.lost, off, off + ln)
+    }
+    if fin != 0 && s.fin_q != 0 && s.fin_acked == 0 && s.fin_off == off + ln {
+        s.fin_sent = 0
+    }
+    st.ss[i] = s
     return st
 }
 
@@ -345,19 +399,19 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
     end := off + len(data)
     if fin != 0 {
         if s.rx_fin >= 0 && s.rx_fin != end {
-            return st, errors.wrap("quic: conflicting final size", err_proto())
+            return st, errors.wrap("quic: conflicting final size", err_final())
         }
         if s.rx_hi > end {
             // bytes beyond the claimed final size already arrived
-            return st, errors.wrap("quic: final size below received", err_proto())
+            return st, errors.wrap("quic: final size below received", err_final())
         }
         s.rx_fin = end
     }
     if s.rx_fin >= 0 && end > s.rx_fin {
-        return st, errors.wrap("quic: data past final size", err_proto())
+        return st, errors.wrap("quic: data past final size", err_final())
     }
     if end > s.max_recv {
-        return st, errors.wrap("quic: stream flow-control violation", err_proto())
+        return st, errors.wrap("quic: stream flow-control violation", err_flow())
     }
     if off + len(data) - s.next > CAP_STREAM_RX {
         return st, errors.wrap("quic: stream receive buffer exceeded", err_cap())
@@ -366,29 +420,30 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
         // connection flow control charges only the newly-covered span
         delta := end - s.rx_hi
         if st.data_recv + delta > st.max_data_recv {
-            return st, errors.wrap("quic: connection flow-control violation", err_proto())
+            return st, errors.wrap("quic: connection flow-control violation", err_flow())
         }
         st.data_recv = st.data_recv + delta
         s.rx_hi = end
     }
-    // already-delivered ranges clip to s.next — the buffer is
-    // relative to the first unconsumed byte, and a retransmission
-    // overlapping consumed offsets would index below zero
-    if off < s.next {
-        data = data[s.next - off:len(data)]
-        off = s.next
-    }
-    // grow/mask-merge as CRecv does
-    need := off + len(data) - s.next
-    for len(s.buf) < need {
-        s.buf = push(s.buf, 0)
-        s.have = push(s.have, 0)
-    }
-    j := 0
-    for j < len(data) {
-        s.buf[off - s.next + j] = data[j]
-        s.have[off - s.next + j] = 1
-        j = j + 1
+    // clip at the delivered frontier as CRecv does — retransmitted
+    // bytes at or below next were already consumed by the app
+    if end > s.next {
+        if off < s.next {
+            data = data[s.next - off:len(data)]
+            off = s.next
+        }
+        // grow/mask-merge as CRecv does
+        need := off + len(data) - s.next
+        for len(s.buf) < need {
+            s.buf = push(s.buf, 0)
+            s.have = push(s.have, 0)
+        }
+        j := 0
+        for j < len(data) {
+            s.buf[off - s.next + j] = data[j]
+            s.have[off - s.next + j] = 1
+            j = j + 1
+        }
     }
     if s.rx_fin >= 0 {
         // all-final-bytes-arrived means the contiguous run reaches
@@ -406,7 +461,7 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
 }
 
 // SRead is stream_read's product: the updated table, contiguous
-// app bytes, whether the FIN was consumed, and the stream read.
+// app bytes, and whether the FIN was consumed.
 struct SRead { st: Streams, data: []byte, fin: int, sid: int }
 
 // stream_read drains the app-visible prefix of a stream.
@@ -427,12 +482,145 @@ fn stream_read(st: Streams, sid: int) -> SRead {
     s.have = idup(s.have[n:len(s.have)])
     s.next = s.next + n
     s.consumed = s.consumed + n
-    r.st.data_consumed = r.st.data_consumed + n
+    r.st.consumed = r.st.consumed + n
     if s.rx_fin >= 0 && s.next >= s.rx_fin {
         r.fin = 1
     }
     r.st.ss[i] = s
     return r
+}
+
+// ---- flow-control emission -----------------------------------------------------
+// flow_due lists the credit/stall frames the connection owes right
+// now, computed straight from the books so both space_owes and the
+// emit pass agree (RFC 9000 §4):
+//   MAX_DATA / MAX_STREAM_DATA  once delivered-to-app consumption
+//     passes half the advertised window — the new limit is
+//     consumed + window, keeping the buffered span bounded
+//   MAX_STREAMS_*               once the peer's opens pass half the
+//     advertised count (bounded by CAP_STREAMS)
+//   DATA_BLOCKED / STREAM_DATA_BLOCKED / STREAMS_BLOCKED_*
+//     while a send stalls on a limit, once per distinct limit value
+// flow_apply records each emitted frame's effect — the advertised
+// limit moves to the emitted value and the stall dedup latches.
+fn flow_due(st: Streams) -> []Frame {
+    out := mkslice(Frame, 0)
+    if st.win_data > 0 && st.consumed + st.win_data / 2 > st.max_data_recv {
+        f := mkframe(F_MAX_DATA)
+        f.a = st.consumed + st.win_data
+        out = push(out, f)
+    }
+    i := 0
+    stalled := 0
+    for i < len(st.ss) {
+        s := st.ss[i]
+        if s.rst_recv == 0 && s.win_recv > 0 && s.consumed + s.win_recv / 2 > s.max_recv {
+            f2 := mkframe(F_MAX_STREAM_DATA)
+            f2.sid = s.id
+            f2.a = s.consumed + s.win_recv
+            out = push(out, f2)
+        }
+        if len(s.tx) - (s.sent_hi - s.tx_base) > 0 {
+            // fresh bytes pending — stall kinds split on which
+            // limit is binding
+            if s.sent_hi >= s.max_send {
+                if s.blocked != s.max_send {
+                    f3 := mkframe(F_STREAM_DATA_BLOCKED)
+                    f3.sid = s.id
+                    f3.a = s.max_send
+                    out = push(out, f3)
+                }
+            } else {
+                stalled = 1 // stream credit free — the conn binds
+            }
+        }
+        i = i + 1
+    }
+    if stalled != 0 && st.data_sent >= st.max_data_send && st.data_blocked_lim != st.max_data_send {
+        f4 := mkframe(F_DATA_BLOCKED)
+        f4.a = st.max_data_send
+        out = push(out, f4)
+    }
+    if st.our_win_bidi > 0 && st.our_max_bidi < CAP_STREAMS && st.peer_bidi + st.our_win_bidi / 2 > st.our_max_bidi {
+        f5 := mkframe(F_MAX_STREAMS_BIDI)
+        f5.a = st.peer_bidi + st.our_win_bidi
+        if f5.a > CAP_STREAMS {
+            f5.a = CAP_STREAMS
+        }
+        out = push(out, f5)
+    }
+    if st.our_win_uni > 0 && st.our_max_uni < CAP_STREAMS && st.peer_uni + st.our_win_uni / 2 > st.our_max_uni {
+        f6 := mkframe(F_MAX_STREAMS_UNI)
+        f6.a = st.peer_uni + st.our_win_uni
+        if f6.a > CAP_STREAMS {
+            f6.a = CAP_STREAMS
+        }
+        out = push(out, f6)
+    }
+    if st.sbb_owed != 0 && st.sblocked_bidi != st.max_open_bidi {
+        f7 := mkframe(F_STREAMS_BLOCKED_BIDI)
+        f7.a = st.max_open_bidi
+        out = push(out, f7)
+    }
+    if st.sbu_owed != 0 && st.sblocked_uni != st.max_open_uni {
+        f8 := mkframe(F_STREAMS_BLOCKED_UNI)
+        f8.a = st.max_open_uni
+        out = push(out, f8)
+    }
+    return out
+}
+
+// flow_apply folds one emitted flow-control frame back into the
+// books — the advertised limit becomes the emitted value (limits
+// only grow) and the *_BLOCKED dedup latches on the emitted limit.
+fn flow_apply(st: Streams, f: Frame) -> Streams {
+    if f.typ == F_MAX_DATA {
+        if f.a > st.max_data_recv {
+            st.max_data_recv = f.a
+        }
+        return st
+    }
+    if f.typ == F_MAX_STREAM_DATA {
+        i := streams_find(st, f.sid)
+        if i >= 0 && f.a > st.ss[i].max_recv {
+            st.ss[i].max_recv = f.a
+        }
+        return st
+    }
+    if f.typ == F_MAX_STREAMS_BIDI {
+        if f.a > st.our_max_bidi {
+            st.our_max_bidi = f.a
+        }
+        return st
+    }
+    if f.typ == F_MAX_STREAMS_UNI {
+        if f.a > st.our_max_uni {
+            st.our_max_uni = f.a
+        }
+        return st
+    }
+    if f.typ == F_DATA_BLOCKED {
+        st.data_blocked_lim = f.a
+        return st
+    }
+    if f.typ == F_STREAM_DATA_BLOCKED {
+        i2 := streams_find(st, f.sid)
+        if i2 >= 0 {
+            st.ss[i2].blocked = f.a
+        }
+        return st
+    }
+    if f.typ == F_STREAMS_BLOCKED_BIDI {
+        st.sblocked_bidi = f.a
+        st.sbb_owed = 0
+        return st
+    }
+    if f.typ == F_STREAMS_BLOCKED_UNI {
+        st.sblocked_uni = f.a
+        st.sbu_owed = 0
+        return st
+    }
+    return st
 }
 
 // ---- cancel surfaces -------------------------------------------------------------

@@ -215,11 +215,6 @@ fn test_conn_handshake_replay() {
                 continue
             }
             off = off + xpk.pkt_len
-            // RFC 9000 §7.3: once the server's first Initial lands,
-            // every packet we send must carry ITS scid — misaddressed
-            // packets get dropped by real peers (this regressed
-            // silently: replay peers never checked the field)
-            testing.expect(quic.bequal(xpk.dcid, scid), "client pkt dcid adopted")
             k := q.ktx[quic.SP_INITIAL]
             if xpk.ptype == quic.PT_HANDSHAKE {
                 k = q.ktx[quic.SP_HANDSHAKE]
@@ -256,6 +251,8 @@ fn test_conn_handshake_replay() {
     // advertise so the stream-open path below is exercisable
     q.streams.max_data_send = 1048576
     q.streams.def_send = 262144
+    q.streams.def_send_br = 262144
+    q.streams.def_send_uni = 262144
     q.streams.max_open_bidi = 100
     q.streams.max_open_uni = 3
 
@@ -300,11 +297,15 @@ fn test_conn_handshake_replay() {
     }
     testing.expect_eq(got_stream, 1, "stream frame emitted")
 
-    // server answers on the same stream + ACK
+    // server answers on the same stream + ACK — covering only
+    // packet numbers the client actually sent (acking unsent pns
+    // is a PROTOCOL_VIOLATION, RFC 9000 §13.1)
+    ahi := q.recov.sp[quic.SP_APP].next_pn - 1
+    testing.expect(ahi >= 0, "app packets outstanding")
     w2 := quic.mkwr()
     af2 := quic.mkframe(quic.F_ACK)
-    af2.a = 10
-    af2.aranges = push(mkslice([]int, 0), quic.arpair(10, 0))
+    af2.a = ahi
+    af2.aranges = push(mkslice([]int, 0), quic.arpair(ahi, 0))
     quic.frame_put(w2, af2)
     sf2 := quic.mkstreamf(0, 0, hx("cafe"), 1)
     quic.frame_put(w2, sf2)
@@ -318,10 +319,11 @@ fn test_conn_handshake_replay() {
     testing.expect_eq(sr.fin, 1, "reply fin")
     q = quic.stream_read_apply(q, sr)
 
-    // clean close: CONNECTION_CLOSE leaves, drain, terminal state
+    // clean close: CONNECTION_CLOSE leaves once, drain, terminal state
     q = quic.qclose(q, quic.E_NO_ERROR, "bye", 1110)
     q = quic.drive(q, 1110)
     got_close := 0
+    n_close := 0
     for len(quic.out_peek(q)) > 0 {
         dgx := quic.out_peek(q)
         q = quic.out_next(q)
@@ -332,13 +334,457 @@ fn test_conn_handshake_replay() {
         for j < len(xfs2) {
             if xfs2[j].typ == quic.F_CLOSE {
                 got_close = 1
+                n_close = n_close + 1
             }
             j = j + 1
         }
     }
     testing.expect_eq(got_close, 1, "close packet emitted")
+    // one close datagram — not a CAP_OUTQ flood (RFC 9000 §10.2)
+    testing.expect(n_close <= 2, "close sent once, not flooded")
+    q = quic.drive(q, 1112)
+    testing.expect_eq(len(q.outq), 0, "no further close datagrams")
     q = quic.drive(q, 1110 + 3 * (q.recov.smoothed_rtt + 4 * q.recov.rttvar + q.recov.max_ack_delay) + 10)
     testing.expect_eq(q.state, quic.QS_CLOSED, "closed after drain")
+}
+
+// dial_replay dials a fixture-hooked client conn — shared preamble
+// for the scripted-server scenario tests.
+fn dial_replay() -> quic.QConn {
+    roots := x509.Roots{cas: nil}
+    [_n, le] = roots.load_pem(os.readfile_("tests/tls/ca.pem"))
+    testing.expect(le == nil, "ca load")
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.roots = roots
+    cfg.server_name = "127.0.0.1"
+    [q, e] = quic.dialx(cfg, 8, 0)
+    testing.expect(e == nil, "dial")
+    q.tp_required = 0
+    return q
+}
+
+// client_initial pops and parses the client's first Initial,
+// returning the conn plus the server's keyset for answering.
+struct CInit { q: quic.QConn, pk: quic.Pkt, ck: quic.QKeys, sk: quic.QKeys }
+
+fn client_initial(q: quic.QConn, now: int) -> CInit {
+    z := CInit{q: q, pk: quic.Pkt{form: 0, ptype: -1, version: 0, dcid: nil, scid: nil, token: nil, rtag: nil, pn: -1, pnlen: 0, pn_off: 0, pkt_len: 0, raw: nil, payload: nil}, ck: quic.mkqkeys(), sk: quic.mkqkeys()}
+    q = quic.drive_wait(q, now, 4000)
+    dg0 := quic.out_peek(q)
+    testing.expect(len(dg0) >= quic.MIN_DGRAM, "initial datagram padded")
+    q = quic.out_next(q)
+    [cpk, ce] = quic.next_pkt(dg0, 0, 0)
+    testing.expect(ce == nil, "client initial parses")
+    [ik, ie] = tls.quic_initial_secrets(cpk.dcid)
+    testing.expect(ie == nil, "initial secrets")
+    [ck, _e1] = quic.initial_derive(ik.client)
+    [sk, _e2] = quic.initial_derive(ik.server)
+    z.q = q
+    z.pk = cpk
+    z.ck = ck
+    z.sk = sk
+    return z
+}
+
+fn test_conn_coalesced_and_dcid() {
+    flight := hx(os.readfile_("tests/tls/flight.hex"))
+    recs := rec_split(flight)
+    testing.expect(len(recs) > 3, "flight splits")
+    q := dial_replay()
+    ci := client_initial(q, 1000)
+    q = ci.q
+    [upk, ue] = quic.unprotect(ci.pk, ci.ck, 0)
+    testing.expect(ue == nil, "unprotect client initial")
+
+    // server Initial carries ACK(client pn0) + CRYPTO(SH)
+    scid := hx("0011223344556677")
+    testing.expect_eq(recs[0][0], 22, "first record is handshake")
+    sh := recs[0][5:len(recs[0])]
+    dg1 := srv_pkt(quic.PT_INITIAL, ci.pk.scid, scid, upk.pn, sh, 0, ci.sk, 0)
+    q = quic.feed(q, dg1, 1010)
+    testing.expect(q.state != quic.QS_CLOSING, "alive after server initial")
+    q = quic.drive_wait(q, 1020, 4000)
+    testing.expect(q.ktx[quic.SP_HANDSHAKE].suite != 0, "hs tx armed")
+    testing.expect(q.krx[quic.SP_HANDSHAKE].suite != 0, "hs rx armed")
+    // DCID adoption: the first protected server Initial switches the
+    // client's DCID to the server's SCID (RFC 9000 §7.3)
+    testing.expect(quic.bequal(q.dcid, scid), "dcid adopted")
+    testing.expect(quic.bequal(q.peer_scid, scid), "peer_scid latched")
+    // emitted packets now carry the server's SCID as DCID
+    for len(quic.out_peek(q)) > 0 {
+        dgx := quic.out_peek(q)
+        q = quic.out_next(q)
+        off := 0
+        for off < len(dgx) {
+            [xpk, xe] = quic.next_pkt(dgx, off, len(scid))
+            if xe != nil {
+                off = len(dgx)
+                continue
+            }
+            off = off + xpk.pkt_len
+            if xpk.form == 1 {
+                testing.expect(quic.bequal(xpk.dcid, scid), "emitted dcid = server scid")
+            }
+        }
+    }
+
+    // gather the recorded server handshake flight
+    [ki, ke] = q.d.key_iv(tls.EL_HANDSHAKE, tls.DIR_READ)
+    testing.expect(ke == nil, "hs key_iv")
+    aead := tls.suite_aead(q.d.suite)
+    seq := 0
+    ri := 1
+    hsbytes := mkslice(byte, 0)
+    for ri < len(recs) {
+        r := recs[ri]
+        if r[0] != 23 {
+            ri = ri + 1
+            continue
+        }
+        [inn, oe] = open_rec(aead, ki.key, ki.iv, seq, r)
+        if oe != nil {
+            break
+        }
+        seq = seq + 1
+        if inn.ty != 22 {
+            break
+        }
+        hsbytes = tls.bcat(hsbytes, inn.pl)
+        ri = ri + 1
+    }
+    testing.expect(len(hsbytes) > 100, "server flight bytes")
+
+    // coalesced datagram: server Initial + Handshake in ONE datagram —
+    // both must be processed (the second packet's pn_off is relative
+    // to its own slice, not the datagram)
+    dgA := srv_pkt(quic.PT_INITIAL, ci.pk.scid, scid, 1, mkslice(byte, 0), 1, ci.sk, 0)
+    dgB := srv_pkt(quic.PT_HANDSHAKE, ci.pk.scid, scid, -1, hsbytes, 0, q.krx[quic.SP_HANDSHAKE], 0)
+    co := quic.bcat(dgA, dgB)
+    q = quic.feed(q, co, 1030)
+    testing.expect_eq(q.i_disc, 1, "initial keys retired — coalesced handshake processed")
+    testing.expect(q.state != quic.QS_CLOSING, "alive after coalesced")
+    q = quic.drive_wait(q, 1040, 4000)
+    q = quic.drive_wait(q, 1050, 4000)
+    testing.expect(quic.established(q), "conn established via coalesced")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 1060)
+}
+
+fn test_conn_pto_retransmits_crypto() {
+    q := dial_replay()
+    ci := client_initial(q, 1000)
+    q = ci.q
+    testing.expect(len(q.recov.sp[quic.SP_INITIAL].sent) > 0, "initial flight tracked")
+    // the flight is dropped — the server never answers. The PTO must
+    // requeue the outstanding CRYPTO bytes, not just ping (RFC 9002 §6.2.4)
+    q = quic.drive(q, 1000 + 3000)
+    testing.expect(len(quic.out_peek(q)) > 0, "pto probe emitted")
+    got := 0
+    for len(quic.out_peek(q)) > 0 {
+        dgx := quic.out_peek(q)
+        q = quic.out_next(q)
+        off := 0
+        for off < len(dgx) {
+            [xpk, xe] = quic.next_pkt(dgx, off, 0)
+            if xe != nil {
+                off = len(dgx)
+                continue
+            }
+            off = off + xpk.pkt_len
+            if xpk.ptype != quic.PT_INITIAL {
+                continue
+            }
+            [xup, _xe2] = quic.unprotect(xpk, ci.ck, 0)
+            fs := frames_of(xup.payload)
+            j := 0
+            for j < len(fs) {
+                if fs[j].typ == quic.F_CRYPTO {
+                    got = 1
+                }
+                j = j + 1
+            }
+        }
+    }
+    testing.expect_eq(got, 1, "pto re-sent CRYPTO")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 5000)
+}
+
+fn test_conn_ncid_gap_rejected() {
+    q := dial_replay()
+    // a peer-controlled sequence number must not drive the pad loop —
+    // seq = 2^30 would push a billion empty CIDs
+    f := quic.mkframe(quic.F_NEW_CONNECTION_ID)
+    f.a = 1073741824
+    f.data = hx("0102030405060708")
+    f.tok = mkslice(byte, 16)
+    q = quic.frame_do(q, f, quic.SP_APP, 100)
+    testing.expect_eq(q.state, quic.QS_CLOSING, "gap rejected with close")
+    testing.expect_eq(q.close_code, quic.E_CONNECTION_ID_LIMIT, "cid limit code")
+    testing.expect_eq(len(q.peer_cids), 0, "no padding grown")
+}
+
+fn test_conn_path_challenge_flood() {
+    q := dial_replay()
+    f := quic.mkframe(quic.F_PATH_CHALLENGE)
+    f.data = hx("0102030405060708")
+    i := 0
+    for i < 5000 {
+        q = quic.frame_do(q, f, quic.SP_APP, 100)
+        i = i + 1
+    }
+    testing.expect(len(q.pending) <= quic.CAP_PENDING, "pending capped")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn test_conn_crypto_requeue_offsets() {
+    q := dial_replay()
+    // SentPkt crypto marks store [lo,hi) absolute pairs — a lost range
+    // at lo>0 must requeue exactly that span, not [lo, lo+hi)
+    [cs1, _e] = quic.csend_queue(q.cs[quic.SP_INITIAL], unhexb("0001020304050607"))
+    cp := quic.csend_next(cs1, 8)
+    q.cs[quic.SP_INITIAL] = cp.s
+    sp := quic.mk_sent(0, 0, 0, 1, 1)
+    sp.crypto = push(sp.crypto, quic.rpair(4, 8))
+    lost := mkslice(quic.SentPkt, 0)
+    lost = push(lost, sp)
+    q = quic.requeue_lost(q, quic.SP_INITIAL, lost)
+    p := quic.csend_next(q.cs[quic.SP_INITIAL], 100)
+    testing.expect_eq(p.off, 4, "requeue off")
+    testing.expect_eq(len(p.data), 4, "requeue len")
+    testing.expect_eq(p.data[0], 4, "requeue byte0")
+    testing.expect_eq(p.data[3], 7, "requeue byte3")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+// vn_pkt builds a raw version-negotiation datagram: long-header
+// form byte, version 0, dcid, scid, then a hex version list.
+fn vn_pkt(dc: []byte, sc: []byte, vs: str) -> []byte {
+    b := mkslice(byte, 0)
+    b = push(b, 192)
+    b = push(b, 0)
+    b = push(b, 0)
+    b = push(b, 0)
+    b = push(b, 0)
+    b = push(b, len(dc))
+    b = tls.bcat(b, dc)
+    b = push(b, len(sc))
+    b = tls.bcat(b, sc)
+    return tls.bcat(b, unhexb(vs))
+}
+
+fn test_conn_vn_gated() {
+    q := dial_replay()
+    q = quic.drive_wait(q, 1000, 4000)
+    testing.expect(len(quic.out_peek(q)) > 0, "initial emitted")
+    q = quic.out_next(q)
+    testing.expect_eq(q.state, quic.QS_FLIGHT, "handshake in flight")
+    foreign := hx("aabbccddeeff0011")
+    // malformed version-0 datagram (version list not a multiple of
+    // 4) — dropped, never fatal (RFC 9000 §6.2)
+    q = quic.feed(q, vn_pkt(q.scid, foreign, "ff00000102"), 1010)
+    testing.expect_eq(q.state, quic.QS_FLIGHT, "malformed VN dropped")
+    // well-formed VN with a foreign DCID — not ours: dropped
+    q = quic.feed(q, vn_pkt(foreign, foreign, "0000000200000003"), 1020)
+    testing.expect_eq(q.state, quic.QS_FLIGHT, "foreign-DCID VN dropped")
+    // addressed to us, no mutual version → connection error
+    q = quic.feed(q, vn_pkt(q.scid, foreign, "0000000200000003"), 1030)
+    testing.expect_eq(q.state, quic.QS_CLOSING, "no mutual version closes")
+    testing.expect_eq(q.close_code, quic.E_PROTOCOL_VIOLATION, "protocol violation code")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn unhexb(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "unhexb")
+    return b[0:len(b)]
+}
+
+// appkey installs a throwaway app-space tx keyset on a test conn so
+// build_out seals 1-RTT packets without a handshake — matching what
+// EV_KEYSET would deliver (test conns never receive under it).
+struct AppKeyed { q: quic.QConn, k: quic.QKeys }
+
+fn appkey(q: quic.QConn) -> AppKeyed {
+    [ik, _e] = tls.quic_initial_secrets(q.dcid)
+    [k, _e2] = quic.initial_derive(ik.server)
+    q.ktx[quic.SP_APP] = k
+    q.state = quic.QS_ESTAB
+    return AppKeyed{q: q, k: k}
+}
+
+// drain_app_frames pops every staged datagram and returns the
+// decoded frames across all of them plus the packet count.
+struct DScan { q: quic.QConn, frames: []quic.Frame, npkts: int }
+
+fn drain_app_frames(q: quic.QConn, k: quic.QKeys) -> DScan {
+    s := DScan{q: q, frames: mkslice(quic.Frame, 0), npkts: 0}
+    for len(quic.out_peek(s.q)) > 0 {
+        dg := quic.out_peek(s.q)
+        s.q = quic.out_next(s.q)
+        [xpk, xe] = quic.next_pkt(dg, 0, len(s.q.scid))
+        testing.expect(xe == nil, "emitted datagram parses")
+        [xup, xe2] = quic.unprotect(xpk, k, 0)
+        testing.expect(xe2 == nil, "emitted packet opens")
+        fs := frames_of(xup.payload)
+        // a packet must carry at least one frame — zero-frame
+        // datagrams are wire-illegal (RFC 9000 §12.4)
+        testing.expect(len(fs) > 0, "no zero-frame datagram emitted")
+        i := 0
+        for i < len(fs) {
+            s.frames = push(s.frames, fs[i])
+            i = i + 1
+        }
+        s.npkts = s.npkts + 1
+    }
+    return s
+}
+
+fn test_conn_send_limits_directional() {
+    q := dial_replay()
+    // asymmetric grants: server-bidi 99, client-bidi 2, client-uni
+    // 0 — each stream kind must take its own limit (RFC 9000 §18.2)
+    q.streams.def_send = 99
+    q.streams.def_send_br = 2
+    q.streams.def_send_uni = 0
+    q.streams.max_open_bidi = 4
+    q.streams.max_open_uni = 4
+    [o1, e1] = quic.open_stream(q, 0)
+    testing.expect(e1 == nil, "open bidi")
+    q = o1.q
+    i1 := quic.streams_find(q.streams, o1.sid)
+    testing.expect_eq(q.streams.ss[i1].max_send, 2, "client bidi takes remote limit")
+    [o2, e2] = quic.open_stream(q, 1)
+    testing.expect(e2 == nil, "open uni")
+    q = o2.q
+    i2 := quic.streams_find(q.streams, o2.sid)
+    testing.expect_eq(q.streams.ss[i2].max_send, 0, "client uni takes uni limit")
+    // server-initiated bidi takes the bidi-local limit
+    [st2, e3] = quic.stream_push(q.streams, 1, 0, unhexb("aa"), 0)
+    testing.expect(e3 == nil, "server bidi admitted")
+    q.streams = st2
+    i3 := quic.streams_find(q.streams, 1)
+    testing.expect_eq(q.streams.ss[i3].max_send, 99, "server bidi takes local limit")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn test_conn_data_blocked_no_spin() {
+    q := dial_replay()
+    // conn credit 0 with stream data pending: the emit path must
+    // produce ONE DATA_BLOCKED datagram — before the fix this
+    // flooded outq with 256 zero-frame packets per drive
+    ak := appkey(q)
+    q = ak.q
+    k := ak.k
+    q.streams.max_data_send = 0
+    q.streams.def_send_br = 64
+    q.streams.max_open_bidi = 4
+    [o, oe] = quic.open_stream(q, 0)
+    testing.expect(oe == nil, "open bidi")
+    q = o.q
+    [q3, we] = quic.write_stream(q, o.sid, unhexb("01020304"), 0)
+    testing.expect(we == nil, "write")
+    q = q3
+    q = quic.build_out(q, 100)
+    s := drain_app_frames(q, k)
+    q = s.q
+    testing.expect_eq(s.npkts, 1, "one blocked datagram, no flood")
+    testing.expect(has_frame(s.frames, quic.F_DATA_BLOCKED), "DATA_BLOCKED emitted")
+    testing.expect(len(q.recov.sp[quic.SP_APP].sent) <= 1, "sent tracking bounded")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn test_conn_stream_data_blocked() {
+    q := dial_replay()
+    // stream credit 4, conn credit plenty: one build emits the 4
+    // bytes the limit allows plus STREAM_DATA_BLOCKED(4) — once
+    ak := appkey(q)
+    q = ak.q
+    k := ak.k
+    q.streams.max_data_send = 1000
+    q.streams.def_send_br = 4
+    q.streams.max_open_bidi = 4
+    [o, oe] = quic.open_stream(q, 0)
+    testing.expect(oe == nil, "open bidi")
+    q = o.q
+    [q3, we] = quic.write_stream(q, o.sid, unhexb("0102030405060708090a"), 0)
+    testing.expect(we == nil, "write")
+    q = q3
+    q = quic.build_out(q, 100)
+    s := drain_app_frames(q, k)
+    q = s.q
+    testing.expect(has_frame(s.frames, quic.F_STREAM_BASE + 2), "stream data sent to credit")
+    testing.expect(has_frame(s.frames, quic.F_STREAM_DATA_BLOCKED), "STREAM_DATA_BLOCKED emitted")
+    testing.expect(s.npkts <= 2, "bounded emission")
+    // a second build owes nothing — deduped per limit value
+    q = quic.build_out(q, 200)
+    s3 := drain_app_frames(q, k)
+    q = s3.q
+    testing.expect_eq(s3.npkts, 0, "blocked deduped")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn test_conn_idle_timeout_no_rx() {
+    q := dial_replay()
+    q = quic.drive_wait(q, 1000, 4000)
+    testing.expect(len(quic.out_peek(q)) > 0, "initial emitted")
+    q = quic.out_next(q)
+    // a black-hole server never answers: the idle clock armed at
+    // the first send and PTO probes must not defer it forever
+    q = quic.drive(q, 1000 + q.idle_ms + 5000)
+    testing.expect_eq(q.state, quic.QS_CLOSED, "idle timeout closed the conn")
+    ev := quic.next_event(q)
+    testing.expect_eq(ev.kind, quic.EVQ_FAIL, "fail event surfaced")
+}
+
+fn test_conn_flow_refresh_emitted() {
+    q := dial_replay()
+    ak := appkey(q)
+    q = ak.q
+    k := ak.k
+    // drain > half the conn window (1 MiB) and > half each stream
+    // window (256 KiB) — MAX_DATA and MAX_STREAM_DATA are owed
+    big := mkslice(byte, 200000)
+    i := 0
+    for i < 3 {
+        sid := 1 + i * 4 // server-initiated bidi ids 1, 5, 9
+        [st2, pe] = quic.stream_push(q.streams, sid, 0, big, 0)
+        testing.expect(pe == nil, "push data")
+        q.streams = st2
+        sr := quic.read_stream(q, sid)
+        q = quic.stream_read_apply(q, sr)
+        i = i + 1
+    }
+    q = quic.build_out(q, 100)
+    s := drain_app_frames(q, k)
+    q = s.q
+    testing.expect(has_frame(s.frames, quic.F_MAX_DATA), "MAX_DATA emitted on consumption")
+    testing.expect(has_frame(s.frames, quic.F_MAX_STREAM_DATA), "MAX_STREAM_DATA emitted on consumption")
+    // limits moved to consumed + window — the advertised book agrees
+    i1 := quic.streams_find(q.streams, 1)
+    testing.expect_eq(q.streams.ss[i1].max_recv, 200000 + 262144, "stream limit refreshed")
+    testing.expect_eq(q.streams.max_data_recv, 600000 + 1048576, "conn limit refreshed")
+    q = quic.qclose(q, quic.E_NO_ERROR, "done", 100)
+}
+
+fn test_conn_poll_zero_nonblocking() {
+    // Regression: poll(0) — and any poll whose protocol deadline is
+    // already due — must not wait. A zero budget passed to
+    // set_recv_deadline_ms CLEARS SO_RCVTIMEO, so the read would
+    // park forever on a peer that never answers. (With the bug this
+    // test hangs and the suite watchdog fails it.)
+    roots := x509.Roots{cas: nil}
+    [_n, le] = roots.load_pem(os.readfile_("tests/tls/ca.pem"))
+    testing.expect(le == nil, "ca load")
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.roots = roots
+    cfg.server_name = "127.0.0.1"
+    [c, e] = quic.dial_udp("127.0.0.1", 9, cfg) // discard port — silent peer
+    testing.expect(e == nil, "dial_udp")
+    pe := c.poll(0)
+    testing.expect(pe == nil, "poll(0) returns without waiting")
+    testing.expect(!c.closed(), "conn still live after poll(0)")
+    c.shutdown()
 }
 
 fn main() {}

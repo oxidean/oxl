@@ -10,7 +10,7 @@ package quic
 //
 // Everything is bounded: sent tracking caps at CAP_SENT_PKTS per
 // space, the inbound ack set at CAP_ACK_RANGES ranges (oldest
-// ranges fold together), and PTO backoff at CAP_PTO_COUNT.
+// ranges drop), and PTO backoff at CAP_PTO_COUNT.
 // Time is always an explicit now-ms parameter — the adapter owns
 // the clock.
 
@@ -92,9 +92,10 @@ fn recov_new(max_ack_delay: int) -> Recov {
 
 // ---- inbound packet numbers (ack generation) ----------------------------------
 // sp_recv records an inbound packet number. Ranges are stored
-// closed [lo,hi] — the smallest range folds into its neighbor past
-// CAP_ACK_RANGES so the set stays bounded (an ack-eliciting burst
-// can stretch but never break the cap).
+// closed [lo,hi] — past CAP_ACK_RANGES the oldest range drops so
+// the set stays bounded. Folding ranges together would ACK packet
+// numbers never received (RFC 9000 §13.2.1 prefers truncation), so
+// an ack-eliciting burst evicts rather than merges.
 fn sp_recv(r: Recov, spi: int, pn: int, eliciting: int, now: int) -> Recov {
     s := r.sp[spi]
     if pn > s.largest_rx {
@@ -103,16 +104,7 @@ fn sp_recv(r: Recov, spi: int, pn: int, eliciting: int, now: int) -> Recov {
     }
     s.rx_ranges = rlist_add(s.rx_ranges, pn, pn + 1)
     for len(s.rx_ranges) > CAP_ACK_RANGES {
-        // fold the two oldest ranges together
-        lo := s.rx_ranges[0][0]
-        hi := s.rx_ranges[1][1]
-        rest := s.rx_ranges[2:len(s.rx_ranges)]
-        s.rx_ranges = push(mkslice([]int, 0), rpair(lo, hi))
-        i := 0
-        for i < len(rest) {
-            s.rx_ranges = push(s.rx_ranges, rest[i])
-            i = i + 1
-        }
+        s.rx_ranges = s.rx_ranges[1:len(s.rx_ranges)]
     }
     if eliciting != 0 {
         s.ack_pending = 1
@@ -128,9 +120,12 @@ fn sp_seen(r: Recov, spi: int, pn: int) -> bool {
 }
 
 // sp_ack_frame builds the owed ACK frame (or a PADDING frame when
-// nothing is owed). Delay is encoded in 2^ack_delay_exponent units —
-// we advertise the default exponent 3 (8 units per ms).
-fn sp_ack_frame(r: Recov, spi: int, now: int) -> Frame {
+// nothing is owed), bounded to budget encoded bytes. Delay is
+// encoded in 2^ack_delay_exponent microsecond units — we advertise
+// the default exponent 3, so the field carries delay*125 per ms.
+// When the full range set doesn't fit, oldest ranges drop first —
+// the newest ack information is the most valuable (RFC 9000 §13.2.1).
+fn sp_ack_frame(r: Recov, spi: int, now: int, budget: int) -> Frame {
     s := r.sp[spi]
     if s.ack_pending == 0 || s.largest_rx < 0 {
         return mkframe(F_PADDING)
@@ -141,7 +136,7 @@ fn sp_ack_frame(r: Recov, spi: int, now: int) -> Frame {
     if delay < 0 {
         delay = 0
     }
-    f.b = delay * 8 // exponent 3: units of 2^-3 ms — delay*8/ms
+    f.b = delay * 125 // exponent 3: units of 8µs — 125 per ms
     // convert the closed [lo,hi] rx set into descending [hi,lo] acks
     f.aranges = mkslice([]int, 0)
     i := len(s.rx_ranges) - 1
@@ -149,7 +144,37 @@ fn sp_ack_frame(r: Recov, spi: int, now: int) -> Frame {
         f.aranges = push(f.aranges, arpair(s.rx_ranges[i][1] - 1, s.rx_ranges[i][0]))
         i = i - 1
     }
+    for len(f.aranges) > 1 && ack_enc_len(f) > budget {
+        f.aranges = f.aranges[0:len(f.aranges) - 1]
+    }
     return f
+}
+
+// ack_enc_len is the encoded byte length of an ACK/ACK_ECN frame —
+// the same arithmetic ack_put performs, so the budget check can
+// shrink the range list before anything is written.
+fn ack_enc_len(f: Frame) -> int {
+    n := len(f.aranges) - 1
+    if n < 0 {
+        n = 0
+    }
+    sz := vlen(f.typ) + vlen(f.a) + vlen(f.b) + vlen(n)
+    if len(f.aranges) == 0 {
+        return sz + vlen(0)
+    }
+    sz = sz + vlen(f.aranges[0][0] - f.aranges[0][1])
+    prev_lo := f.aranges[0][1]
+    i := 1
+    for i < len(f.aranges) {
+        sz = sz + vlen(prev_lo - f.aranges[i][0] - 2)
+        sz = sz + vlen(f.aranges[i][0] - f.aranges[i][1])
+        prev_lo = f.aranges[i][1]
+        i = i + 1
+    }
+    if f.typ == F_ACK_ECN {
+        sz = sz + vlen(f.e0) + vlen(f.e1) + vlen(f.ecn)
+    }
+    return sz
 }
 
 // sp_ack_sent clears the owed-ack flag after an ACK frame leaves.
@@ -251,7 +276,11 @@ fn sp_on_ack(r: Recov, spi: int, aranges: [][]int, delay_ms: int, now: int) -> A
     res.r = cc_on_acked(res.r, res.acked, now)
     // loss detection on the survivors
     res = sp_detect_loss(res, spi, now)
-    res.r.pto_count = 0
+    if len(res.acked) > 0 {
+        // only an ACK that newly acknowledges packets resets the
+        // probe backoff (RFC 9002 §6.2.1)
+        res.r.pto_count = 0
+    }
     return res
 }
 
@@ -488,6 +517,12 @@ fn on_pto(r: Recov) -> Recov {
 // (Initial and Handshake discard — RFC 9002 §6.4 / RFC 9001 §4.9.1).
 fn sp_discard(r: Recov, spi: int) -> Recov {
     s := r.sp[spi]
+    // abandoned packets leave the flight — subtract this space's
+    // share before zeroing it or bytes_in_flight leaks (RFC 9002 §6.4)
+    r.bytes_in_flight = r.bytes_in_flight - s.in_flight_here
+    if r.bytes_in_flight < 0 {
+        r.bytes_in_flight = 0
+    }
     s.sent = mkslice(SentPkt, 0)
     s.in_flight_here = 0
     s.loss_time = -1

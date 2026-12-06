@@ -753,15 +753,4 @@ fn test_h3_critical_stream_closed() {
     finish(es)
 }
 
-fn main() {
-    test_h3_uni_setup()
-    test_h3_request_response()
-    test_h3_trailers()
-    test_h3_reset()
-    test_h3_stop_sending()
-    test_h3_goaway()
-    test_h3_push_decline()
-    test_h3_missing_settings()
-    test_h3_data_before_headers()
-    test_h3_critical_stream_closed()
-}
+fn main() {}

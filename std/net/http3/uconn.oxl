@@ -357,7 +357,7 @@ fn request_header_error(headers: []qpack.Header) -> err {
 // h3_ctrl_frame applies one control-stream frame: the first frame
 // MUST be SETTINGS (H3_MISSING_SETTINGS otherwise); GOAWAY carries
 // the largest request stream id the peer will process;
-// CANCEL_PUSH is parsed and ignored (we never enable push);
+// CANCEL_PUSH references a push id we never grant — H3_ID_ERROR;
 // everything request-scoped here is H3_FRAME_UNEXPECTED.
 fn h3_ctrl_frame(r: HQ, f: HFrame, now: int) -> HQ {
     if r.h.got_settings == 0 && f.typ != F_SETTINGS {
@@ -400,13 +400,13 @@ fn h3_ctrl_frame(r: HQ, f: HFrame, now: int) -> HQ {
         return r
     }
     if f.typ == F_CANCEL_PUSH {
-        // we never advertise push, so a server's cancel references
-        // nothing — parse for shape and move on
         cv := quic.vget(f.payload, 0)
         if cv.p < 0 || cv.p != len(f.payload) {
             return h3_fail(r, H3_FRAME_ERROR, "malformed CANCEL_PUSH", now)
         }
-        return r
+        // we never advertise MAX_PUSH_ID — every push id is unknown to
+        // us, and cancelling one is a connection error (RFC 9114 §7.2.3)
+        return h3_fail(r, H3_ID_ERROR, "CANCEL_PUSH for unknown push id", now)
     }
     if f.typ == F_MAX_PUSH_ID || f.typ == F_DATA || f.typ == F_HEADERS || f.typ == F_PUSH_PROMISE {
         return h3_fail(r, H3_FRAME_UNEXPECTED, "frame not allowed on control stream", now)
@@ -537,13 +537,15 @@ fn h3_role_data(r: HQ, i: int, data: []byte, fin: int, now: int) -> HQ {
             if len(s2.pump.buf) > 0 {
                 return h3_fail(r, H3_FRAME_ERROR, "request stream ended mid-frame", now)
             }
-            if s2.notified == 0 && len(po2.frames) == 0 {
+            if s2.notified == 0 {
                 s2.notified = 1
-                s2.fin = 1
-                r.h.streams[i] = s2
-                r.h = h3_ev(r.h, Event{stream_id: s2.sid, kind: EV_FIN, trailers: 0, fin: 1, code: 0, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
-            } else if s2.notified == 0 && fin != 0 && len(po2.frames) > 0 {
-                s2.notified = 1
+                if s2.fin == 0 {
+                    // wire FIN arrived but no emitted event carried it —
+                    // the trailing frame was skipped per §9 (greasing is
+                    // legal) — surface the stream end explicitly
+                    s2.fin = 1
+                    r.h = h3_ev(r.h, Event{stream_id: s2.sid, kind: EV_FIN, trailers: 0, fin: 1, code: 0, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+                }
                 r.h.streams[i] = s2
             }
         }
@@ -564,6 +566,15 @@ fn h3_stream_data(r: HQ, sid: int, now: int) -> HQ {
             return h3_fail(r, H3_STREAM_CREATION_ERROR, "server-initiated bidirectional stream", now)
         }
         if kind != quic.SID_UNI_SERVER {
+            if kind == quic.SID_UNI_CLIENT {
+                // our uni out-streams are all critical (control / QPACK
+                // enc / QPACK dec) — a STOP_SENDING on one aborts the
+                // connection (RFC 9114 §6.2.1)
+                st0 := quic.stream_state(r.q, sid)
+                if st0.ss_recv != 0 {
+                    return h3_fail(r, H3_CLOSED_CRITICAL_STREAM, "peer stopped a critical stream", now)
+                }
+            }
             // a request stream we no longer track — stale event
             return r
         }
@@ -583,6 +594,11 @@ fn h3_stream_data(r: HQ, sid: int, now: int) -> HQ {
     if st.rst_recv != 0 {
         if s.role == RS_CTRL || s.role == RS_QENC || s.role == RS_QDEC {
             return h3_fail(r, H3_CLOSED_CRITICAL_STREAM, "critical stream reset", now)
+        }
+        if s.role == RS_UNI {
+            // reset before the type varint — criticality is unknowable
+            // so the conn survives, but reclaim the pending slot
+            r.h.uni_pend = r.h.uni_pend - 1
         }
         if s.notified == 0 {
             s.notified = 1

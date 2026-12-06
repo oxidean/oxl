@@ -620,7 +620,7 @@ if "$PY" -c "import aioquic" >/dev/null 2>&1; then
         echo "FAIL h3 interop: local server did not start"
         exit 1
     fi
-    out=$(OXL_H3_PORT="$h3_port" "$TB/tests__h3_interop_test$EXE") || {
+    out=$(OXL_H3_PORT="$h3_port" with_timeout 120 "$TB/tests__h3_interop_test$EXE") || {
         echo "FAIL h3 interop: $out"
         tail -40 "$h3_log" >&2 || true
         kill "$h3_srv" 2>/dev/null || true

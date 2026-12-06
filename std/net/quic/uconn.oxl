@@ -1367,7 +1367,6 @@ fn app_close(q: QConn, code: int, reason: str, now: int) -> QConn {
         return q
     }
     q.close_app = 1
-    q.close_reason = mkslice(byte, 0)
     return fail(q, code, 0, reason, now)
 }
 

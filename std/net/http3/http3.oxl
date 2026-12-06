@@ -141,7 +141,7 @@ let MAX_FIELD_SECTION = 65536 // SETTINGS_MAX_FIELD_SECTION_SIZE we advertise
 
 let CAP_FRAME = 1048576 // largest single frame payload parsed anywhere
 
-let CAP_PUMP_BUF = 1048576 // per-stream reassembly ceiling (frame cap bounds it anyway)
+let CAP_PUMP_BUF = 1048592 // CAP_FRAME + 16 — headroom so a max-size frame's header+payload fits the reassembly buffer
 
 let CAP_EVENTS = 256 // pending consumer events
 

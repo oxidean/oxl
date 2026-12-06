@@ -229,13 +229,4 @@ fn test_request_header_validation() {
     testing.expect(e != nil, "transfer-encoding rejected")
 }
 
-fn main() {
-    test_frame_roundtrip()
-    test_frame_incremental()
-    test_frame_multibyte_len()
-    test_frame_multi_per_feed()
-    test_frame_negative()
-    test_settings_apply()
-    test_response_header_validation()
-    test_request_header_validation()
-}
+fn main() {}

@@ -57,12 +57,13 @@ class H3Proto(QuicConnectionProtocol):
                     req["data"] += h3_event.data
                 if h3_event.stream_ended:
                     self._respond(sid)
-            elif h3_event.stream_ended:
+            elif getattr(h3_event, "stream_ended", False):
                 self._respond(h3_event.stream_id)
 
     def _headers(self, ev):
+        # a client-sent trailer would re-enter here; unreachable today —
+        # this client only sends DATA after its request headers
         hdrs = dict(ev.headers)
-        self._bodies.setdefault(ev.stream_id, {})
         self._bodies[ev.stream_id] = {"path": hdrs.get(b":path", b"/"), "data": b""}
         if ev.stream_ended:
             self._respond(ev.stream_id)

@@ -79,7 +79,7 @@ struct Resp {
 
 // collect drives next_event until the request stream finishes
 // (fin on any event, reset, or conn close) — bounds the wait at
-// ~30 polls on top of the conn's own deadline.
+// 400 spins on top of the conn's own deadline.
 fn collect(c: mut http3.Conn, sid: int) -> Resp {
     r := Resp{status: 0, headers: mkslice(qpack.Header, 0), body: mkslice(byte, 0), trailers: mkslice(qpack.Header, 0), goaway: -1, reset_code: -1, done: 0}
     spins := 0

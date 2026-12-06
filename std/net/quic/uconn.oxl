@@ -82,6 +82,7 @@ struct QConn {
     close_frame: int,
     close_reason: []byte,
     app_close: int,
+    close_app: int, // OUR close rides F_CLOSE_APP (application code space)
     last_rx: int,
     last_tx: int,
     idle_ts: int, // idle clock anchor — last rx, or first send since
@@ -109,7 +110,7 @@ fn dial(cfg: tls.Config, scid_len: int) -> [QConn, err] {
 // predates the extension, so it dials with set_tp=0 AND relaxes
 // tp_required. Real peer tps are always validated when they land.
 fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
-    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ts: 0, tx_after_rx: 0, retry_seen: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    z := QConn{d: nil, cfg: cfg, dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: QV1, state: 0, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, close_sent: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, close_app: 0, last_rx: 0, last_tx: 0, idle_ts: 0, tx_after_rx: 0, retry_seen: 0, idle_ms: 30000, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
     if scid_len < 0 || scid_len > 20 {
         return z, errors.wrap("quic: scid length out of range", err_proto())
     }
@@ -126,7 +127,7 @@ fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
     z.odcid = dup(z.dcid)
     // advertise our receive-side budgets
     if set_tp != 0 {
-        tpenc := tls.qtp_encode(tp_client(z.scid, z.idle_ms, 1048576, 262144, 262144, 100, 3))
+        tpenc := tls.qtp_encode(tp_client(z.scid, z.idle_ms, 1048576, 262144, 262144, 100, 4))
         cfg.quic_tp = tpenc[0:len(tpenc)]
     }
     z.cfg = cfg
@@ -139,7 +140,9 @@ fn dialx(cfg: tls.Config, scid_len: int, set_tp: int) -> [QConn, err] {
     // with the receive advertisements we just encoded
     z.streams = streams_new(0, 1048576, 0, 262144, 0, 0)
     z.streams.our_max_bidi = 100
-    z.streams.our_max_uni = 3
+    // control + QPACK encoder + decoder leave one slot for a push
+    // stream the h3 layer declines (RFC 9114 §4.6 → STOP_SENDING)
+    z.streams.our_max_uni = 4
     z.streams.our_win_bidi = 100
     z.streams.our_win_uni = 3
     // Initial keys: AES-128-GCM over the DCID-derived secret
@@ -641,9 +644,16 @@ fn frame_do(q: QConn, f: Frame, spi: int, now: int) -> QConn {
         return qevent(q, EVQ_STREAM, f.sid)
     }
     if f.typ == F_STOP_SENDING {
-        [g2, _e2] = streams_get(q.streams, f.sid, 1)
+        [g2, e2] = streams_get(q.streams, f.sid, 1)
         q.streams = g2.st
-        return q
+        if e2 != nil {
+            return fail(q, E_STREAM_STATE, 0, "stop_sending unknown stream", now)
+        }
+        s2 := q.streams.ss[g2.i]
+        s2.ss_recv = 1
+        s2.ss_code = f.a
+        q.streams.ss[g2.i] = s2
+        return qevent(q, EVQ_STREAM, f.sid)
     }
     if f.typ == F_NEW_CONNECTION_ID {
         // the sequence number is peer-controlled — reject anything
@@ -1107,6 +1117,9 @@ fn send_space(q: QConn, spi: int, now: int) -> QConn {
     }
     if q.state == QS_CLOSING && spi == highest_armed(q) && q.close_sent == 0 {
         cf2 := mkframe(F_CLOSE)
+        if q.close_app != 0 {
+            cf2 = mkframe(F_CLOSE_APP)
+        }
         cf2.a = q.close_code
         cf2.b = q.close_frame
         cf2.data = q.close_reason
@@ -1281,6 +1294,52 @@ fn read_stream(q: QConn, sid: int) -> SRead {
     return stream_read(q.streams, sid)
 }
 
+// reset_stream aborts our send side of sid with an application
+// error code — the RESET_STREAM frame queues like any
+// retransmittable frame; bytes the peer already received still
+// count toward its books.
+fn reset_stream(q: QConn, sid: int, code: int) -> [QConn, err] {
+    [rs, e] = stream_reset_send(q.streams, sid)
+    if e != nil {
+        return q, e
+    }
+    q.streams = rs.st
+    f := mkframe(F_RESET_STREAM)
+    f.sid = sid
+    f.a = code
+    f.b = rs.fin
+    q.pending = push(q.pending, f)
+    return q, nil
+}
+
+// stop_sending asks the peer to stop writing on sid — the
+// STOP_SENDING frame carries the first code latched for the stream
+// (repeat calls are idempotent, matching the single frame the wire
+// may carry).
+fn stop_sending(q: QConn, sid: int, code: int) -> [QConn, err] {
+    [sp, e] = stream_stop_send(q.streams, sid, code)
+    if e != nil {
+        return q, e
+    }
+    q.streams = sp.st
+    f := mkframe(F_STOP_SENDING)
+    f.sid = sid
+    f.a = sp.code
+    q.pending = push(q.pending, f)
+    return q, nil
+}
+
+// stream_state reads back the cancel/receive flags the h3 layer
+// watches: peer RESET_STREAM and STOP_SENDING codes (-1 codes mean
+// none seen).
+fn stream_state(q: QConn, sid: int) -> QStream {
+    i := streams_find(q.streams, sid)
+    if i < 0 {
+        return mkqstream(sid, 0, 0)
+    }
+    return q.streams.ss[i]
+}
+
 // stream_read_back applies read_stream's table update — the conn
 // owns the streams table.
 fn stream_read_apply(q: QConn, r: SRead) -> QConn {
@@ -1297,6 +1356,17 @@ fn qclose(q: QConn, code: int, reason: str, now: int) -> QConn {
     if q.state == QS_CLOSED {
         return q
     }
+    return fail(q, code, 0, reason, now)
+}
+
+// app_close shuts down with an application-level CONNECTION_CLOSE
+// (frame type 0x1d) — HTTP/3 error codes live in the application
+// code space, not the transport's (RFC 9114 §8).
+fn app_close(q: QConn, code: int, reason: str, now: int) -> QConn {
+    if q.state == QS_CLOSED {
+        return q
+    }
+    q.close_app = 1
     return fail(q, code, 0, reason, now)
 }
 

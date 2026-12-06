@@ -1,0 +1,756 @@
+package main
+
+// HTTP/3 connection test — a scripted server, same replay model as
+// quic_conn_test: the recorded TLS flight establishes a real QUIC
+// conn, then the test plays the h3 peer by writing STREAM frames
+// into short-header packets under the client's read keys. Covers
+// control/QPACK uni-stream setup + SETTINGS, a request/response
+// exchange, trailers, stream reset, STOP_SENDING, GOAWAY, push
+// decline, and the critical-stream/missing-SETTINGS negatives.
+import "std/crypto/x509"
+
+import "std/encoding/hex"
+
+import "std/errors"
+
+import "std/net/http3"
+
+import "std/net/qpack"
+
+import "std/net/quic"
+
+import "std/net/tls"
+
+import "std/os"
+
+import "std/testing"
+
+fn hx(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "hx")
+    return b[0:len(b)]
+}
+
+fn rec_split(b: []byte) -> [][]byte {
+    out := mkslice([]byte, 0)
+    p := 0
+    for p + 5 <= len(b) {
+        n := b[p + 3] * 256 + b[p + 4]
+        out = push(out, b[p:p + 5 + n])
+        p = p + 5 + n
+    }
+    return out
+}
+
+fn open_rec(aead: int, key: []byte, iv: []byte, seq: int, rec: []byte) -> [tls.Inner, err] {
+    z := tls.Inner{ty: -1, pl: nil}
+    if len(rec) < 5 || rec[0] != 23 {
+        return z, errors.new("not an appdata record")
+    }
+    [pt, e] = tls.aead_open(aead, key, tls.nonce_of(iv, seq), rec[0:5], rec[5:len(rec)])
+    if e != nil {
+        return z, e
+    }
+    return tls.strip_inner(pt[0:len(pt)]), nil
+}
+
+fn srv_pkt(ptype: int, dcid: []byte, scid: []byte, ack_hi: int, crypto: []byte, pn: int, k: quic.QKeys, padto: int) -> []byte {
+    w := quic.mkwr()
+    if ack_hi >= 0 {
+        af := quic.mkframe(quic.F_ACK)
+        af.a = ack_hi
+        af.aranges = push(mkslice([]int, 0), quic.arpair(ack_hi, 0))
+        quic.frame_put(w, af)
+    }
+    if len(crypto) > 0 {
+        cf := quic.mkframe(quic.F_CRYPTO)
+        cf.off = 0
+        cf.data = crypto
+        quic.frame_put(w, cf)
+    }
+    pl := w.b
+    for padto > 0 && len(pl) < padto {
+        pl = push(pl, 0)
+    }
+    [dg, e] = quic.seal_long(ptype, quic.QV1, dcid, scid, mkslice(byte, 0), pn, 4, 0, pl, k)
+    testing.expect(e == nil, "seal server pkt")
+    return dg[0:len(dg)]
+}
+
+fn frames_of(pl: []byte) -> []quic.Frame {
+    r := quic.mkrd(pl)
+    out := mkslice(quic.Frame, 0)
+    for r.left() > 0 {
+        [nx, e] = quic.frame_next(r)
+        r = nx.r
+        if e != nil {
+            break
+        }
+        out = push(out, nx.f)
+    }
+    return out
+}
+
+// Established is a replayed-handshake QConn with stream grants
+// installed, ready for h3: the scripted server speaks through
+// srv_app packets built on its read keyset.
+struct Established { q: quic.QConn, scid: []byte, srvpn: int }
+
+// establish replays flight.hex into a fresh dialx conn — the same
+// steps as quic_conn_test's handshake, shortened to just what h3
+// needs: established state, HANDSHAKE_DONE, stream grants.
+fn establish() -> Established {
+    z := Established{q: quic.badconn(), scid: mkslice(byte, 0), srvpn: 0}
+    flight := hx(os.readfile_("tests/tls/flight.hex"))
+    recs := rec_split(flight)
+    roots := x509.Roots{cas: nil}
+    [n, le] = roots.load_pem(os.readfile_("tests/tls/ca.pem"))
+    testing.expect(le == nil && n == 1, "ca load")
+
+    tls.fixture_hook()
+    cfg := tls.default_cfg()
+    cfg.roots = roots
+    cfg.server_name = "127.0.0.1"
+    [q, e] = quic.dialx(cfg, 8, 0)
+    testing.expect(e == nil, "dial")
+    q.tp_required = 0
+
+    q = quic.drive_wait(q, 1000, 4000)
+    dg0 := quic.out_peek(q)
+    testing.expect(len(dg0) >= quic.MIN_DGRAM, "initial datagram padded")
+    q = quic.out_next(q)
+    [cpk, ce] = quic.next_pkt(dg0, 0, 0)
+    testing.expect(ce == nil, "client initial parses")
+
+    [ik, ie] = tls.quic_initial_secrets(cpk.dcid)
+    testing.expect(ie == nil, "initial secrets")
+    [ck, ie2] = quic.initial_derive(ik.client)
+    testing.expect(ie2 == nil, "client initial keys")
+    [sk, ie3] = quic.initial_derive(ik.server)
+    testing.expect(ie3 == nil, "server initial keys")
+    [upk, ue] = quic.unprotect(cpk, ck, 0)
+    testing.expect(ue == nil, "unprotect client initial")
+
+    scid := hx("0011223344556677")
+    sh := recs[0][5:len(recs[0])]
+    dg1 := srv_pkt(quic.PT_INITIAL, cpk.scid, scid, upk.pn, sh, 0, sk, 0)
+    q = quic.feed(q, dg1, 1010)
+    q = quic.drive_wait(q, 1020, 4000)
+    testing.expect(q.krx[quic.SP_HANDSHAKE].suite != 0, "hs rx armed")
+
+    [ki, ke] = q.d.key_iv(tls.EL_HANDSHAKE, tls.DIR_READ)
+    testing.expect(ke == nil, "hs key_iv")
+    aead := tls.suite_aead(q.d.suite)
+    seq := 0
+    ri := 1
+    hsbytes := mkslice(byte, 0)
+    for ri < len(recs) {
+        r := recs[ri]
+        if r[0] != 23 {
+            ri = ri + 1
+            continue
+        }
+        [inn, oe] = open_rec(aead, ki.key, ki.iv, seq, r)
+        if oe != nil {
+            break
+        }
+        seq = seq + 1
+        if inn.ty != 22 {
+            break
+        }
+        hsbytes = tls.bcat(hsbytes, inn.pl)
+        ri = ri + 1
+    }
+    testing.expect(len(hsbytes) > 100, "server flight bytes")
+
+    dg2 := srv_pkt(quic.PT_HANDSHAKE, cpk.scid, scid, -1, hsbytes, 0, q.krx[quic.SP_HANDSHAKE], 0)
+    q = quic.feed(q, dg2, 1030)
+    q = quic.drive_wait(q, 1040, 4000)
+
+    // drain the client's Finished flight, then drive to established
+    for len(quic.out_peek(q)) > 0 {
+        q = quic.out_next(q)
+    }
+    q = quic.drive_wait(q, 1050, 4000)
+    testing.expect(quic.established(q), "conn established")
+    ev := quic.next_event(q)
+    testing.expect_eq(ev.kind, quic.EVQ_CONN, "connected event")
+    q = quic.pop_event(q)
+
+    // stream grants a real server tp would advertise — h3 needs at
+    // least three client uni streams plus bidis for requests
+    q.streams.max_data_send = 1048576
+    q.streams.def_send = 262144
+    q.streams.def_send_br = 262144
+    q.streams.def_send_uni = 262144
+    q.streams.max_open_bidi = 100
+    q.streams.max_open_uni = 8
+
+    // HANDSHAKE_DONE in a short-header packet
+    w := quic.mkwr()
+    quic.frame_put(w, quic.mkframe(quic.F_HANDSHAKE_DONE))
+    [adg, ae] = quic.seal_short(q.scid, 0, 4, 0, 0, 0, w.b, q.krx[quic.SP_APP])
+    testing.expect(ae == nil, "seal app pkt")
+    q = quic.feed(q, adg[0:len(adg)], 1060)
+    q = quic.drive(q, 1070)
+    testing.expect_eq(q.hs_done, 1, "handshake done received")
+
+    z.q = q
+    z.scid = scid
+    z.srvpn = 1
+    return z
+}
+
+// srv_app packs frames into a server short-header packet (pn
+// advances per call — the client's duplicate filter requires it).
+fn srv_app(es: Established, frames: []quic.Frame) -> Established {
+    w := quic.mkwr()
+    i := 0
+    for i < len(frames) {
+        quic.frame_put(w, frames[i])
+        i = i + 1
+    }
+    [dg, e] = quic.seal_short(es.q.scid, es.srvpn, 4, 0, 0, 0, w.b, es.q.krx[quic.SP_APP])
+    testing.expect(e == nil, "seal app pkt")
+    es.srvpn = es.srvpn + 1
+    es.q = quic.feed(es.q, dg[0:len(dg)], 1080 + es.srvpn)
+    es.q = quic.drive(es.q, 1080 + es.srvpn)
+    return es
+}
+
+// sframe is one STREAM frame built for the scripted server.
+fn sframe(sid: int, off: int, data: []byte, fin: int) -> quic.Frame {
+    return quic.mkstreamf(sid, off, data, fin)
+}
+
+// finish closes the scripted conn and drains it — the TLS driver
+// task parks unless the conn reaches QS_CLOSED, and a parked task
+// pins the runtime's shutdown join (the process would never exit).
+fn finish(es: Established) {
+    q := quic.qclose(es.q, quic.E_NO_ERROR, "bye", 5000)
+    q = quic.drive(q, 5000 + 3 * (q.recov.smoothed_rtt + 4 * q.recov.rttvar + q.recov.max_ack_delay) + 10)
+    testing.expect_eq(q.state, quic.QS_CLOSED, "closed after drain")
+}
+
+// DrainOut is drain_outq's product — consumed conn plus frames.
+struct DrainOut { q: quic.QConn, frames: []quic.Frame }
+
+fn drain_outq(q: quic.QConn, scid_len: int) -> DrainOut {
+    z := DrainOut{q: q, frames: mkslice(quic.Frame, 0)}
+    for len(quic.out_peek(z.q)) > 0 {
+        dgx := quic.out_peek(z.q)
+        z.q = quic.out_next(z.q)
+        [xpk, xe] = quic.next_pkt(dgx, 0, scid_len)
+        if xe != nil {
+            continue
+        }
+        [xup, xe2] = quic.unprotect(xpk, z.q.ktx[quic.SP_APP], 0)
+        if xe2 != nil {
+            continue
+        }
+        fs := frames_of(xup.payload)
+        i := 0
+        for i < len(fs) {
+            z.frames = push(z.frames, fs[i])
+            i = i + 1
+        }
+    }
+    return z
+}
+
+fn stream_payload(fs: []quic.Frame, sid: int) -> []byte {
+    out := mkslice(byte, 0)
+    i := 0
+    for i < len(fs) {
+        if fs[i].typ >= quic.F_STREAM_BASE && fs[i].typ < quic.F_STREAM_BASE + 8 && fs[i].sid == sid {
+            j := 0
+            for j < len(fs[i].data) {
+                out = push(out, fs[i].data[j])
+                j = j + 1
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn has_frame(fs: []quic.Frame, t: int) -> bool {
+    i := 0
+    for i < len(fs) {
+        if fs[i].typ == t {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// server_uni writes a peer uni stream's preface + payload into a
+// STREAM frame list — stream ids 3, 7, 11... (SID_UNI_SERVER).
+fn server_uni(sid: int, typ: int, body: []byte) -> []quic.Frame {
+    w := quic.mkwr()
+    w.vput(typ)
+    w.put(body)
+    fs := mkslice(quic.Frame, 0)
+    fs = push(fs, sframe(sid, 0, w.b, 0))
+    return fs
+}
+
+// server_settings is the peer control stream's SETTINGS payload —
+// empty: every advertised field is optional.
+fn server_settings() -> []byte {
+    return mkslice(byte, 0)
+}
+
+fn ev_headers(h: []qpack.Header) -> []byte {
+    [block, e] = qpack.encode_headers(h)
+    testing.expect(e == nil, "encode response headers")
+    return block[0:len(block)]
+}
+
+fn test_h3_uni_setup() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    testing.expect(r.e == nil, "h3_setup")
+    h = r.h
+    testing.expect_eq(h.ctrl_out, 2, "control out sid 2")
+    testing.expect_eq(h.qenc_out, 6, "qpack enc out sid 6")
+    testing.expect_eq(h.qdec_out, 10, "qpack dec out sid 10")
+
+    es.q = quic.drive(es.q, 1090)
+    d := drain_outq(es.q, len(es.scid))
+    es.q = d.q
+    // the control stream carries type 0 + SETTINGS frame
+    ctrl := stream_payload(d.frames, 2)
+    testing.expect(len(ctrl) > 3, "control preface bytes")
+    testing.expect_eq(ctrl[0], 0, "control stream type")
+    testing.expect_eq(ctrl[1], http3.F_SETTINGS, "SETTINGS first")
+    // qpack streams carry just their type byte
+    qe := stream_payload(d.frames, 6)
+    testing.expect_eq(len(qe), 1, "enc preface len")
+    testing.expect_eq(qe[0], http3.USTREAM_QPACK_ENCODER, "enc type")
+    qd := stream_payload(d.frames, 10)
+    testing.expect_eq(len(qd), 1, "dec preface len")
+    testing.expect_eq(qd[0], http3.USTREAM_QPACK_DECODER, "dec type")
+
+    // server's control + QPACK streams; SETTINGS empty is legal
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    es = srv_app(es, server_uni(7, http3.USTREAM_QPACK_ENCODER, hx("")))
+    es = srv_app(es, server_uni(11, http3.USTREAM_QPACK_DECODER, hx("")))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+    testing.expect(r2.e == nil, "h3_poll")
+    testing.expect_eq(h.got_settings, 1, "peer settings in")
+    testing.expect_eq(h.ctrl_in, 3, "peer control sid")
+    testing.expect_eq(h.qenc_in, 7, "peer qenc sid")
+    testing.expect_eq(h.qdec_in, 11, "peer qdec sid")
+    finish(es)
+}
+
+// open_exchange drives one h3_open + response round-trip.
+fn test_h3_request_response() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    testing.expect(r.e == nil, "h3_setup")
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+    testing.expect_eq(h.got_settings, 1, "settings in")
+
+    // request: GET / on stream 0, HEADERS + fin
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: "/"})
+    hs = push(hs, qpack.Header{name: ":authority", value: "example.com"})
+    o := http3.h3_open(h, es.q, hs, 1)
+    es.q = o.q
+    h = o.h
+    testing.expect(o.e == nil, "h3_open")
+    testing.expect_eq(o.sid, 0, "request sid 0")
+    es.q = quic.drive(es.q, 1110)
+    d := drain_outq(es.q, len(es.scid))
+    es.q = d.q
+    req := stream_payload(d.frames, 0)
+    testing.expect_eq(req[0], http3.F_HEADERS, "request is HEADERS")
+    // the HEADERS payload is a qpack section — decodable standalone
+    [dec, dde] = qpack.new_decoder(65536, 65536)
+    testing.expect(dde == nil, "qpack decoder")
+    rd := quic.mkrd(req)
+    rd.vint()
+    ln := rd.vint()
+    [dh, dhe] = qpack.decode_headers(dec, rd.bytes(ln))
+    testing.expect(dhe == nil, "request section decodes")
+    testing.expect_eq(len(dh), 4, "four pseudo headers")
+    testing.expect(dh[0].name == ":method" && dh[0].value == "GET", "method on wire")
+
+    // response: HEADERS(:status 200, content-length 4) + DATA + fin
+    rh := mkslice(qpack.Header, 0)
+    rh = push(rh, qpack.Header{name: ":status", value: "200"})
+    rh = push(rh, qpack.Header{name: "content-length", value: "4"})
+    body := http3.frame_encode(http3.F_HEADERS, ev_headers(rh))
+    body = catb(body, http3.frame_encode(http3.F_DATA, hx("decafbad")))
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sframe(0, 0, body, 1)))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect(r3.e == nil, "response poll")
+
+    ev1 := http3.h3_next_event(h)
+    testing.expect_eq(ev1.kind, http3.EV_HEADERS, "headers event")
+    testing.expect_eq(ev1.code, 200, "status 200")
+    testing.expect_eq(ev1.fin, 0, "headers no fin")
+    h = http3.h3_pop_event(h)
+    ev2 := http3.h3_next_event(h)
+    testing.expect_eq(ev2.kind, http3.EV_DATA, "data event")
+    testing.expect_eq(len(ev2.payload), 4, "4 body bytes")
+    testing.expect_eq(ev2.fin, 1, "data carries fin")
+    h = http3.h3_pop_event(h)
+    testing.expect_eq(http3.h3_next_event(h).kind, 0, "events drained")
+    finish(es)
+}
+
+fn catb(a: []byte, b: []byte) -> []byte {
+    i := 0
+    for i < len(b) {
+        a = push(a, b[i])
+        i = i + 1
+    }
+    return a
+}
+
+fn test_h3_trailers() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: "/t"})
+    hs = push(hs, qpack.Header{name: ":authority", value: "example.com"})
+    o := http3.h3_open(h, es.q, hs, 1)
+    es.q = o.q
+    h = o.h
+    testing.expect(o.e == nil, "h3_open")
+
+    // HEADERS + DATA + trailing HEADERS, FIN on the stream end
+    rh := mkslice(qpack.Header, 0)
+    rh = push(rh, qpack.Header{name: ":status", value: "200"})
+    th := mkslice(qpack.Header, 0)
+    th = push(th, qpack.Header{name: "x-checksum", value: "abc"})
+    body := http3.frame_encode(http3.F_HEADERS, ev_headers(rh))
+    body = catb(body, http3.frame_encode(http3.F_DATA, hx("aa")))
+    body = catb(body, http3.frame_encode(http3.F_HEADERS, ev_headers(th)))
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sframe(0, 0, body, 1)))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect(r3.e == nil, "trailers poll")
+
+    ev1 := http3.h3_next_event(h)
+    testing.expect_eq(ev1.kind, http3.EV_HEADERS, "headers event")
+    testing.expect_eq(ev1.trailers, 0, "not trailers")
+    h = http3.h3_pop_event(h)
+    ev2 := http3.h3_next_event(h)
+    testing.expect_eq(ev2.kind, http3.EV_DATA, "data event")
+    testing.expect_eq(ev2.fin, 0, "no fin before trailers")
+    h = http3.h3_pop_event(h)
+    ev3 := http3.h3_next_event(h)
+    testing.expect_eq(ev3.kind, http3.EV_HEADERS, "trailers event")
+    testing.expect_eq(ev3.trailers, 1, "trailers flag")
+    testing.expect_eq(ev3.fin, 1, "trailers carry fin")
+    testing.expect(ev3.headers[0].name == "x-checksum", "trailer field")
+    h = http3.h3_pop_event(h)
+    finish(es)
+}
+
+fn test_h3_reset() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: "/"})
+    hs = push(hs, qpack.Header{name: ":authority", value: "example.com"})
+    o := http3.h3_open(h, es.q, hs, 1)
+    es.q = o.q
+    h = o.h
+
+    // server resets the request stream with H3_REQUEST_CANCELLED
+    rf := quic.mkframe(quic.F_RESET_STREAM)
+    rf.sid = 0
+    rf.a = http3.H3_REQUEST_CANCELLED
+    rf.b = 0
+    es = srv_app(es, push(mkslice(quic.Frame, 0), rf))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect(r3.e == nil, "reset poll")
+    ev := http3.h3_next_event(h)
+    testing.expect_eq(ev.kind, http3.EV_RESET, "reset event")
+    testing.expect_eq(ev.stream_id, 0, "reset sid")
+    testing.expect_eq(ev.code, http3.H3_REQUEST_CANCELLED, "reset code")
+    finish(es)
+}
+
+fn test_h3_stop_sending() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: "/"})
+    hs = push(hs, qpack.Header{name: ":authority", value: "example.com"})
+    o := http3.h3_open(h, es.q, hs, 1)
+    es.q = o.q
+    h = o.h
+
+    // server STOP_SENDING on the request stream — a request reject
+    sf := quic.mkframe(quic.F_STOP_SENDING)
+    sf.sid = 0
+    sf.a = http3.H3_REQUEST_REJECTED
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sf))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect(r3.e == nil, "stop poll")
+    ev := http3.h3_next_event(h)
+    testing.expect_eq(ev.kind, http3.EV_RESET, "stop_sending surfaces as reset")
+    testing.expect_eq(ev.code, http3.H3_REQUEST_REJECTED, "reject code")
+    finish(es)
+}
+
+fn test_h3_goaway() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: "/"})
+    hs = push(hs, qpack.Header{name: ":authority", value: "example.com"})
+    o := http3.h3_open(h, es.q, hs, 1)
+    es.q = o.q
+    h = o.h
+
+    // a second request — sid 4 — so GOAWAY's granted-id cutoff has
+    // something to reject (sid > last_processed is unprocessed)
+    o2 := http3.h3_open(h, es.q, hs, 1)
+    es.q = o2.q
+    h = o2.h
+    testing.expect_eq(o2.sid, 4, "second request sid 4")
+
+    // control stream continues at offset 3 — the type varint and
+    // empty SETTINGS frame already occupy [0,3)
+    w := quic.mkwr()
+    w.vput(0) // last processed stream id = 0 → sid 4 unprocessed
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sframe(3, 3, http3.frame_encode(http3.F_GOAWAY, w.b), 0)))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect(r3.e == nil, "goaway poll")
+    testing.expect_eq(h.goaway, 1, "goaway latched")
+    testing.expect_eq(h.goaway_id, 0, "goaway id 0")
+
+    // events: reset for stream 4, then the goaway fact
+    ev1 := http3.h3_next_event(h)
+    testing.expect_eq(ev1.kind, http3.EV_RESET, "stream 4 rejected")
+    testing.expect_eq(ev1.stream_id, 4, "rejected sid")
+    testing.expect_eq(ev1.code, http3.H3_REQUEST_REJECTED, "reject code")
+    h = http3.h3_pop_event(h)
+    ev2 := http3.h3_next_event(h)
+    testing.expect_eq(ev2.kind, http3.EV_GOAWAY, "goaway event")
+    testing.expect_eq(ev2.code, 0, "goaway id")
+    h = http3.h3_pop_event(h)
+
+    // a new request after GOAWAY must be refused locally
+    o3 := http3.h3_open(h, es.q, hs, 1)
+    es.q = o3.q
+    h = o3.h
+    testing.expect(o3.e != nil, "open after goaway refused")
+    finish(es)
+}
+
+fn test_h3_push_decline() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+
+    // server opens a push stream (type 0x01) — the client declines
+    // with STOP_SENDING H3_REQUEST_CANCELLED and drops the bytes
+    es = srv_app(es, server_uni(7, http3.USTREAM_PUSH, hx("00deadbeef")))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect(r3.e == nil, "push poll")
+    testing.expect_eq(h.closed, 0, "conn survives push")
+    i := h3_find_index(h, 7)
+    testing.expect(i >= 0, "push stream tracked")
+    testing.expect_eq(h.streams[i].role, http3.RS_PUSH, "push role")
+    testing.expect_eq(h.streams[i].declined, 1, "push declined")
+
+    es.q = quic.drive(es.q, 1130)
+    d := drain_outq(es.q, len(es.scid))
+    es.q = d.q
+    testing.expect(has_frame(d.frames, quic.F_STOP_SENDING), "stop_sending emitted for push")
+    j := 0
+    found := 0
+    for j < len(d.frames) {
+        if d.frames[j].typ == quic.F_STOP_SENDING && d.frames[j].sid == 7 {
+            testing.expect_eq(d.frames[j].a, http3.H3_REQUEST_CANCELLED, "cancel code")
+            found = 1
+        }
+        j = j + 1
+    }
+    testing.expect_eq(found, 1, "stop_sending targets push sid")
+
+    // more push bytes later just drop — no error, no event
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sframe(7, 5, hx("cafe"), 1)))
+    r4 := http3.h3_poll(h, es.q, 1140)
+    es.q = r4.q
+    h = r4.h
+    testing.expect(r4.e == nil, "push data poll")
+    testing.expect_eq(h.closed, 0, "conn still alive")
+    testing.expect_eq(http3.h3_next_event(h).kind, 0, "no consumer events")
+    finish(es)
+}
+
+fn h3_find_index(h: http3.H3, sid: int) -> int {
+    i := 0
+    for i < len(h.streams) {
+        if h.streams[i].sid == sid {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn test_h3_missing_settings() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+
+    // control stream whose FIRST frame is GOAWAY, not SETTINGS →
+    // H3_MISSING_SETTINGS and an application close
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_GOAWAY, hx("00"))))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+    testing.expect_eq(h.closed, 1, "conn failed")
+    testing.expect_eq(h.code, http3.H3_MISSING_SETTINGS, "missing settings code")
+
+    es.q = quic.drive(es.q, 1110)
+    d := drain_outq(es.q, len(es.scid))
+    es.q = d.q
+    testing.expect(has_frame(d.frames, quic.F_CLOSE_APP), "application close emitted")
+    finish(es)
+}
+
+fn test_h3_data_before_headers() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+    es = srv_app(es, server_uni(3, http3.USTREAM_CONTROL, http3.frame_encode(http3.F_SETTINGS, server_settings())))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: "/"})
+    hs = push(hs, qpack.Header{name: ":authority", value: "example.com"})
+    o := http3.h3_open(h, es.q, hs, 1)
+    es.q = o.q
+    h = o.h
+
+    // DATA frame before any response HEADERS → H3_FRAME_UNEXPECTED
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sframe(0, 0, http3.frame_encode(http3.F_DATA, hx("aa")), 0)))
+    r3 := http3.h3_poll(h, es.q, 1120)
+    es.q = r3.q
+    h = r3.h
+    testing.expect_eq(h.closed, 1, "conn failed")
+    testing.expect_eq(h.code, http3.H3_FRAME_UNEXPECTED, "frame unexpected code")
+    finish(es)
+}
+
+fn test_h3_critical_stream_closed() {
+    es := establish()
+    [h, he] = http3.h3_new()
+    testing.expect(he == nil, "h3_new")
+    r := http3.h3_setup(h, es.q)
+    es.q = r.q
+    h = r.h
+
+    // peer's control stream opens and then FINs — a critical
+    // stream ending is H3_CLOSED_CRITICAL_STREAM
+    w := quic.mkwr()
+    w.vput(http3.USTREAM_CONTROL)
+    w.put(http3.frame_encode(http3.F_SETTINGS, server_settings()))
+    es = srv_app(es, push(mkslice(quic.Frame, 0), sframe(3, 0, w.b, 1)))
+    r2 := http3.h3_poll(h, es.q, 1100)
+    es.q = r2.q
+    h = r2.h
+    testing.expect_eq(h.closed, 1, "conn failed")
+    testing.expect_eq(h.code, http3.H3_CLOSED_CRITICAL_STREAM, "critical close code")
+    finish(es)
+}
+
+fn main() {}

@@ -190,6 +190,11 @@ struct Session {
     ems: int, // extended_master_secret negotiated (1.2)
     r12pend: int, // 1.2 read keys staged — the peer's CCS arms ren
     session_id: []byte, // legacy_session_id we sent (echo check)
+    // no_sid suppresses the compat session_id draw in keygen — real
+    // QUIC connections MUST send an empty legacy_session_id
+    // (RFC 9001 §8.2); replayed fixtures (driver mode with no
+    // quic_tp) keep the draw so the pinned transcript matches.
+    no_sid: int,
     xsk: []byte, // x25519 private share (32B)
     xpk: []byte, // x25519 public share
     psk2: []byte, // p256 private share (32B)
@@ -393,7 +398,7 @@ fn client_tmo(c: net.Conn, cfg: Config, tmo_ms: int) -> [Conn, err] {
 // entry points (client_tmo) and the byte-stream driver (hs13_task)
 // so both transports start from identical state.
 fn mksession(hs_tmo: int) -> own Session {
-    return new(Session{suite: 0, ver: 0, aead: 0, hlen: 0, hf: sha256.new, th: nil, ch1: nil, rkey: nil, riv: nil, rseq: 0, ren: 0, wkey: nil, wiv: nil, wseq: 0, wen: 0, rsecret: nil, wsecret: nil, c_hs: nil, ks: KeySched{hf: sha256.new, hlen: 0, early: nil, hs: nil, master: nil, c_hs: nil, s_hs: nil, c_ap: nil, s_ap: nil}, hsbuf: mkslice(byte, 0), appbuf: mkslice(byte, 0), ccs: 0, notify: 0, wclosed: 0, random: nil, srandom: nil, ems: 0, r12pend: 0, session_id: nil, xsk: nil, xpk: nil, psk2: nil, ppk: nil, group: 0, gsk: nil, gsk_pub: nil, hrr: 0, cookie: nil, hver: 0, cr_seen: 0, cr_ctx: nil, cr_sa_seen: 0, cr_sigalgs: nil, cr_cas: nil, alpn: "", leaf: x509.Cert{raw: nil, version: 0, serial: nil, issuer: "", subject: "", issuer_der: nil, subject_der: nil, not_before: 0, not_after: 0, dns_names: nil, ip_addrs: nil, is_ca: 0, max_path: -1, ku: -1, eku: nil, sig_alg: 0, spki_alg: 0, spki: nil, skid: nil, akid: nil, sig: nil, tbs: nil}, has_leaf: 0, deadline: 0, hs_tmo: hs_tmo, capin: nil, capout: nil, drv: 0, d_in: nil, d_out: nil, dbufs: nil, wlev: 0, rlev: 0, dalert: -1, peer_tp: nil, devq: mkslice(DEvent, 0)})
+    return new(Session{suite: 0, ver: 0, aead: 0, hlen: 0, hf: sha256.new, th: nil, ch1: nil, rkey: nil, riv: nil, rseq: 0, ren: 0, wkey: nil, wiv: nil, wseq: 0, wen: 0, rsecret: nil, wsecret: nil, c_hs: nil, ks: KeySched{hf: sha256.new, hlen: 0, early: nil, hs: nil, master: nil, c_hs: nil, s_hs: nil, c_ap: nil, s_ap: nil}, hsbuf: mkslice(byte, 0), appbuf: mkslice(byte, 0), ccs: 0, notify: 0, wclosed: 0, random: nil, srandom: nil, ems: 0, r12pend: 0, session_id: nil, no_sid: 0, xsk: nil, xpk: nil, psk2: nil, ppk: nil, group: 0, gsk: nil, gsk_pub: nil, hrr: 0, cookie: nil, hver: 0, cr_seen: 0, cr_ctx: nil, cr_sa_seen: 0, cr_sigalgs: nil, cr_cas: nil, alpn: "", leaf: x509.Cert{raw: nil, version: 0, serial: nil, issuer: "", subject: "", issuer_der: nil, subject_der: nil, not_before: 0, not_after: 0, dns_names: nil, ip_addrs: nil, is_ca: 0, max_path: -1, ku: -1, eku: nil, sig_alg: 0, spki_alg: 0, spki: nil, skid: nil, akid: nil, sig: nil, tbs: nil}, has_leaf: 0, deadline: 0, hs_tmo: hs_tmo, capin: nil, capout: nil, drv: 0, d_in: nil, d_out: nil, dbufs: nil, wlev: 0, rlev: 0, dalert: -1, peer_tp: nil, devq: mkslice(DEvent, 0)})
 }
 
 // ---- io plumbing ----------------------------------------------------------

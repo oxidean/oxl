@@ -262,6 +262,10 @@ fn tp_client(scid: []byte, max_idle: int, max_data: int, sd_bidi: int, sd_uni: i
     out = push(out, tpv_wrap(TP_ACT_CID_LIM, CAP_PEER_CIDS))
     out = push(out, tls.Qtp{id: TP_MIGRATION_OFF, val: mkslice(byte, 0)})
     vw := mkwr()
+    // chosen_version then available_versions — the list must
+    // contain the chosen version or strict peers (aioquic) abort
+    // the handshake
+    vw.u32(QV1)
     vw.u32(QV1)
     out = push(out, tls.Qtp{id: TP_VERSIONS, val: vw.b})
     return out

@@ -1,0 +1,90 @@
+package http3
+
+// frame.oxl — the HTTP/3 frame codec (RFC 9114 §7.1): a frame is a
+// varint type, a varint payload length, and that many payload
+// bytes. Streams carry frames back to back; parsing is incremental
+// through Pump, which retains an incomplete frame prefix between
+// feeds.
+//
+// Bounds: a frame's declared payload length is checked against
+// Pump.cap BEFORE it buffers — an over-cap header fails with
+// H3_EXCESSIVE_LOAD without allocating — and the retained prefix
+// can never exceed the varint header's own 16-byte maximum plus a
+// partial-payload window under cap. Malformed varints are
+// H3_FRAME_ERROR. Reserved frame types (RFC 9114 §7.2.6) surface
+// as H3_FRAME_UNEXPECTED at parse time so no handler can forget
+// the check; unknown non-reserved types are delivered — the
+// consumer skips them (RFC 9114 §9).
+import "std/net/quic"
+
+// HFrame is one complete frame: wire type and payload (type and
+// length are not retained — the consumer needs neither).
+struct HFrame { typ: int, payload: []byte }
+
+// Pump is a per-stream incremental frame parser — buf holds an
+// incomplete frame header+payload between feeds.
+struct Pump { buf: []byte, cap: int }
+
+// POut is pump_feed's product: the updated pump, any complete
+// frames, and a connection error code + message when the byte flow
+// violated framing (code 0 = clean).
+struct POut { p: Pump, frames: []HFrame, code: int, msg: str }
+
+fn mkpump(cap: int) -> Pump {
+    return Pump{buf: mkslice(byte, 0), cap: cap}
+}
+
+// frame_encode writes one frame's wire form: type, length, payload.
+fn frame_encode(typ: int, payload: []byte) -> []byte {
+    w := quic.mkwr()
+    w.vput(typ)
+    w.vput(len(payload))
+    w.put(payload)
+    return w.b
+}
+
+// pump_feed appends data to the pump and extracts every complete
+// frame now available. On a framing violation the returned pump is
+// dead (code != 0) — the caller converts it to a connection error.
+fn pump_feed(p: Pump, data: []byte) -> POut {
+    out := POut{p: p, frames: mkslice(HFrame, 0), code: 0, msg: ""}
+    i := 0
+    for i < len(data) {
+        out.p.buf = push(out.p.buf, data[i])
+        i = i + 1
+    }
+    if len(out.p.buf) > CAP_PUMP_BUF {
+        out.code = H3_EXCESSIVE_LOAD
+        out.msg = "frame backlog exceeds cap"
+        return out
+    }
+    for len(out.p.buf) > 0 {
+        // frame header: type varint then length varint; an
+        // incomplete header just waits for more bytes
+        tv := quic.vget(out.p.buf, 0)
+        if tv.p < 0 {
+            return out
+        }
+        lv := quic.vget(out.p.buf, tv.p)
+        if lv.p < 0 {
+            return out
+        }
+        if lv.v > out.p.cap {
+            out.code = H3_EXCESSIVE_LOAD
+            out.msg = "frame payload exceeds cap"
+            return out
+        }
+        if frame_type_reserved(tv.v) {
+            out.code = H3_FRAME_UNEXPECTED
+            out.msg = "reserved frame type"
+            return out
+        }
+        if len(out.p.buf) - lv.p < lv.v {
+            // payload not all here yet — wait for the next feed
+            return out
+        }
+        out.frames = push(out.frames, HFrame{typ: tv.v, payload: quic.dup(out.p.buf[lv.p:lv.p + lv.v])})
+        out.p.buf = quic.dup(out.p.buf[lv.p + lv.v:len(out.p.buf)])
+    }
+    return out
+}

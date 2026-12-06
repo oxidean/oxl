@@ -3805,7 +3805,11 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                 id := g.tmpn
                 g.tmpn = g.tmpn + 1
                 sid := itoa(id)
-                tr := "struct o_args_" + sid + " { RtFnv a0;"
+                tr := "struct o_args_" + sid + " {"
+                if sc != nil {
+                    tr = tr + " void* a_sc;"
+                }
+                tr = tr + " RtFnv a0;"
                 il := g.ck.tyv[ft].args
                 i := 1
                 for il != nil {
@@ -3825,9 +3829,18 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                     i = i + 1
                     il = il.next
                 }
-                tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p; ((" + ret_c + " (*)(" + sig + "))a->a0.fp)(a->a0.env" + argl + "); return 0; }\n"
+                enter := ""
+                leave := ""
+                if sc != nil {
+                    enter = " rt_scope_enter((RtScope*)a->a_sc);"
+                    leave = " rt_scope_leave((RtScope*)a->a_sc);"
+                }
+                tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p;" + enter + " ((" + ret_c + " (*)(" + sig + "))a->a0.fp)(a->a0.env" + argl + ");" + leave + " return 0; }\n"
                 g.tramp = push(g.tramp, tr)
                 wln(g, "    { struct o_args_" + sid + "* a = rt_alloc(sizeof(struct o_args_" + sid + "));")
+                if sc != nil {
+                    wln(g, "      a->a_sc = (void*)" + gx(g, sc) + ";")
+                }
                 fv := gx(g, f)
                 wln(g, "      a->a0 = " + fv + ";")
                 i = 1
@@ -3905,6 +3918,9 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
             g.tmpn = g.tmpn + 1
             sid := itoa(id)
             tr := "struct o_args_" + sid + " {"
+            if sc != nil {
+                tr = tr + " void* a_sc;"
+            }
             // declared param types when resolvable (subst'd for insts;
             // the receiver slot leads for dotted methods), else expr ty
             let il: own check.IList = nil
@@ -3983,9 +3999,18 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                     body = callee + "(" + arefs + ");"
                 }
             }
-            tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p; " + body + " return 0; }\n"
+            enter := ""
+            leave := ""
+            if sc != nil {
+                enter = " rt_scope_enter((RtScope*)a->a_sc);"
+                leave = " rt_scope_leave((RtScope*)a->a_sc);"
+            }
+            tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p;" + enter + " " + body + leave + " return 0; }\n"
             g.tramp = push(g.tramp, tr)
             wln(g, "    { struct o_args_" + sid + "* a = rt_alloc(sizeof(struct o_args_" + sid + "));")
+            if sc != nil {
+                wln(g, "      a->a_sc = (void*)" + gx(g, sc) + ";")
+            }
             fills := gav_decl(g, args, fi2, bind, rnode, 0)
             if bind != nil {
                 ginst_queue(g, base, g.ck.fnsv[fi2].typarams, bind)

@@ -1,0 +1,21 @@
+package main
+
+// `[v, err] = f()` on a bound fn value must check the value's
+// signature, not the shadowed decl's — `probe` binds a `fn() -> int`
+// while the decl returns `[int, err]`, so the destructure is rejected
+// (previously resolved to the decl and emitted an RtFnv/struct
+// o_ret_probe ABI mismatch)
+fn probe() -> [int, err] {
+    return 1, nil
+}
+
+fn single() -> int {
+    return 2
+}
+
+fn main() {
+    probe := single
+    [v, e] = probe()
+    println(v + 1)
+    println(e == nil)
+}

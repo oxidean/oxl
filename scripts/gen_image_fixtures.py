@@ -149,6 +149,23 @@ def main():
     ])
     save(img, "webp_cache.webp", lossless=True, quality=100, method=6)
 
+    # webp_lossy_nonsq.webp: 24x16 six-band grid, lossy — non-square
+    # lossy decode coverage (stride/pitch handling). Top row:
+    # red | green | mid-gray; bottom row: blue | yellow | light-gray.
+    # The second macroblock relies on neighbor-edge intra prediction —
+    # coverage for the i16 mode renumbering fixed for #278.
+    img = Image.new("RGB", (24, 16))
+    img.putdata([
+        (255, 0, 0) if x < 8 and y < 8 else
+        (0, 0, 255) if x < 8 else
+        (0, 255, 0) if x < 16 and y < 8 else
+        (255, 255, 0) if x < 16 else
+        (150, 150, 150) if y < 8 else
+        (220, 220, 220)
+        for y in range(16) for x in range(24)
+    ])
+    save(img, "webp_lossy_nonsq.webp", quality=80)
+
 
 if __name__ == "__main__":
     main()

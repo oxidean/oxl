@@ -1578,6 +1578,18 @@ fn lref_p(g: mut G, n: str) -> str {
     return ""
 }
 
+// pure form of lref_p's bound test — no emission (safe for speculative probes)
+fn lbound_p(g: mut G, n: str) -> bool {
+    if genv_get(g.fsl, n) >= 0 {
+        return true
+    }
+    gn := check.qname(g.ck.cur_mod, n)
+    if gn != n && collections.map_has(g.ck.globals, gn) {
+        return true
+    }
+    return collections.map_has(g.ck.globals, n)
+}
+
 // the struct/enum name behind a ty (deref through own/ref/mut)
 fn laggr_name(g: mut G, t: int) -> str {
     t = gsub(g, t)
@@ -2468,14 +2480,26 @@ fn lav(g: mut G, args: ref parser.NList) -> own GAv {
         if k == 2 || k == 9 {
             an := check.callee_name(l.v)
             if len(an) > 0 {
-                q := check.resolve_named(g.ck, an)
-                // `E.V` paths land in ck.structs (every variant gets an
-                // `as`-payload struct entry) but a unit variant is a VALUE
-                // — `new(ExprKind.Nil)` boxes the enum, not the type.
-                // gev() splits them: variant paths eval, decl paths skip.
-                if collections.map_has(g.ck.structs, q) || collections.map_has(g.ck.enums, q) {
-                    if !gev(g, q).ok {
-                        isty = true
+                // a bound bare name shadows the decl path (`fn f(wbits:
+                // int)` over `struct wbits`) — value bindings win
+                // (issue #277). Dotted heads don't need the probe:
+                // field_expr resolves enum variants and import aliases
+                // before locals, so a bound head never changes what
+                // resolve_named finds.
+                bound := false
+                if k == 2 {
+                    bound = lbound_p(g, an)
+                }
+                if !bound {
+                    q := check.resolve_named(g.ck, an)
+                    // `E.V` paths land in ck.structs (every variant gets an
+                    // `as`-payload struct entry) but a unit variant is a VALUE
+                    // — `new(ExprKind.Nil)` boxes the enum, not the type.
+                    // gev() splits them: variant paths eval, decl paths skip.
+                    if collections.map_has(g.ck.structs, q) || collections.map_has(g.ck.enums, q) {
+                        if !gev(g, q).ok {
+                            isty = true
+                        }
                     }
                 }
             }

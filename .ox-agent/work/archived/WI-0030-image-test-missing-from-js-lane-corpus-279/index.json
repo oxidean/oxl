@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "WI-0030",
+  "title": "image_test missing from js lane corpus (#279)",
+  "state": "archived",
+  "profile": "normal",
+  "current_stage": "shipping",
+  "created_at": "2026-12-05T00:40:23Z",
+  "updated_at": "2026-12-05T01:33:59Z"
+}

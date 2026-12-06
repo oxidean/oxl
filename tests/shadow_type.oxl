@@ -1,0 +1,60 @@
+package main
+
+// Value bindings shadow type decls in call args: a param or local
+// named like a struct must still pass its value — the llvm lane's
+// type-position arg detection (`new(T)`/`mkchan(T)`) must not treat
+// the bound name as a type path and emit a zero constant for it
+// (issue #277). C and js lanes resolve the bound value either way.
+struct wbits { b: []byte, pos: int, n: int }
+
+fn pw2(k: int) -> int {
+    r := 1
+    i := 0
+    for i < k {
+        r = r * 2
+        i = i + 1
+    }
+    return r
+}
+
+// param `wbits` collides with `struct wbits` — `pw2(wbits)` must pass
+// the parameter's value, not a zeroed struct constant
+fn wpalette(pix: []int, ow: int, wbits: int, pal: []int) -> []int {
+    per := pw2(wbits)
+    bpp := 8 / per
+    mask := pw2(bpp) - 1
+    out := mkslice(int, ow)
+    x := 0
+    for x < ow {
+        src := pix[x / per]
+        g := src / 256 & 255
+        idx := g / pw2(x % per * bpp) & mask
+        if idx < len(pal) {
+            out[x] = pal[idx]
+        } else {
+            out[x] = 0
+        }
+        x = x + 1
+    }
+    return out
+}
+
+// local `wbits` collides the same way
+fn local_shadow() -> int {
+    wbits := 5
+    return pw2(wbits)
+}
+
+fn main() {
+    pix := mkslice(int, 2)
+    pix[0] = 4278190080
+    pix[1] = 4278255360
+    pal := mkslice(int, 2)
+    pal[0] = 65280
+    pal[1] = 33024
+    out := wpalette(pix, 16, 3, pal)
+    assert(out[0] == 65280)
+    assert(out[15] == 33024)
+    assert(local_shadow() == 32)
+    println("shadow type ok")
+}

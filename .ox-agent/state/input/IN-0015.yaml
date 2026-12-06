@@ -1,0 +1,14 @@
+schema_version: 1
+request_id: IN-0015
+work_item_id: WI-0030
+kind: approval
+question: Approve transition of WI-0030 (shipping → shipped)?
+action:
+    type: transition
+    work_item_id: WI-0030
+    target: shipped
+status: cancelled
+created_by: ox-agent
+answered_by: Jesse
+created_at: "2026-12-05T01:33:59Z"
+answered_at: "2026-12-05T01:48:29Z"

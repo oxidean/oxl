@@ -51,11 +51,14 @@ struct QStream {
     rst_recv: int,
     rst_code: int,
     stop_code: int, // STOP_SENDING sent (-1 none)
+    ss_recv: int, // peer sent STOP_SENDING on this stream
+    ss_code: int, // its app error code
     dead: int, // terminal — garbage-collected by streams_sweep
+    credited: int, // MAX_STREAMS bump already emitted for a dead peer stream
 }
 
 fn mkqstream(id: int, max_send: int, max_recv: int) -> QStream {
-    return QStream{id: id, tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, fin_q: 0, fin_off: -1, fin_sent: 0, fin_acked: 0, max_send: max_send, lost: mkslice([]int, 0), ack: mkslice([]int, 0), blocked: 0, rst_sent: 0, buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0, rx_hi: 0, rx_fin: -1, fin_recv: 0, consumed: 0, max_recv: max_recv, rst_recv: 0, rst_code: 0, stop_code: -1, dead: 0}
+    return QStream{id: id, tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, fin_q: 0, fin_off: -1, fin_sent: 0, fin_acked: 0, max_send: max_send, lost: mkslice([]int, 0), ack: mkslice([]int, 0), blocked: 0, rst_sent: 0, buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0, rx_hi: 0, rx_fin: -1, fin_recv: 0, consumed: 0, max_recv: max_recv, rst_recv: 0, rst_code: 0, stop_code: -1, ss_recv: 0, ss_code: 0, dead: 0, credited: 0}
 }
 
 // ---- connection table ----------------------------------------------------------
@@ -67,6 +70,8 @@ struct Streams {
     // our advertised receive budget
     max_data_recv: int,
     data_recv: int, // sum of rx_hi across streams
+    data_consumed: int, // sum of app-drained bytes (drives MAX_DATA)
+    recv_win: int, // the connection window we advertise (unchanged)
     // stream-count limits: peer's caps on streams WE open
     max_open_bidi: int,
     max_open_uni: int,
@@ -83,7 +88,7 @@ struct Streams {
 }
 
 fn streams_new(max_send: int, max_recv: int, def_send: int, def_recv: int, obidi: int, ouni: int) -> Streams {
-    return Streams{ss: mkslice(QStream, 0), max_data_send: max_send, data_sent: 0, max_data_recv: max_recv, data_recv: 0, max_open_bidi: obidi, max_open_uni: ouni, n_bidi: 0, n_uni: 0, our_max_bidi: 8, our_max_uni: 8, peer_bidi: 0, peer_uni: 0, def_send: def_send, def_recv: def_recv}
+    return Streams{ss: mkslice(QStream, 0), max_data_send: max_send, data_sent: 0, max_data_recv: max_recv, data_recv: 0, data_consumed: 0, recv_win: max_recv, max_open_bidi: obidi, max_open_uni: ouni, n_bidi: 0, n_uni: 0, our_max_bidi: 8, our_max_uni: 8, peer_bidi: 0, peer_uni: 0, def_send: def_send, def_recv: def_recv}
 }
 
 // streams_find locates stream id in the table (-1 absent).
@@ -366,6 +371,13 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
         st.data_recv = st.data_recv + delta
         s.rx_hi = end
     }
+    // already-delivered ranges clip to s.next — the buffer is
+    // relative to the first unconsumed byte, and a retransmission
+    // overlapping consumed offsets would index below zero
+    if off < s.next {
+        data = data[s.next - off:len(data)]
+        off = s.next
+    }
     // grow/mask-merge as CRecv does
     need := off + len(data) - s.next
     for len(s.buf) < need {
@@ -394,12 +406,12 @@ fn stream_push(st: Streams, sid: int, off: int, data: []byte, fin: int) -> [Stre
 }
 
 // SRead is stream_read's product: the updated table, contiguous
-// app bytes, and whether the FIN was consumed.
-struct SRead { st: Streams, data: []byte, fin: int }
+// app bytes, whether the FIN was consumed, and the stream read.
+struct SRead { st: Streams, data: []byte, fin: int, sid: int }
 
 // stream_read drains the app-visible prefix of a stream.
 fn stream_read(st: Streams, sid: int) -> SRead {
-    r := SRead{st: st, data: nil, fin: 0}
+    r := SRead{st: st, data: nil, fin: 0, sid: sid}
     i := streams_find(st, sid)
     if i < 0 {
         r.data = bzeros(0)
@@ -415,9 +427,70 @@ fn stream_read(st: Streams, sid: int) -> SRead {
     s.have = idup(s.have[n:len(s.have)])
     s.next = s.next + n
     s.consumed = s.consumed + n
+    r.st.data_consumed = r.st.data_consumed + n
     if s.rx_fin >= 0 && s.next >= s.rx_fin {
         r.fin = 1
     }
     r.st.ss[i] = s
     return r
+}
+
+// ---- cancel surfaces -------------------------------------------------------------
+// SReset is stream_reset_send's product — the updated table plus
+// the final size the RESET_STREAM frame must carry.
+struct SReset { st: Streams, fin: int }
+
+// stream_reset_send aborts the send side of sid: queued-but-unsent
+// bytes are dropped, the reset code is latched, and the returned
+// final size is the count of bytes the peer could have seen — the
+// RESET_STREAM frame the caller queues carries it. Writing after a
+// reset stays an error via stream_queue's rst_sent check.
+fn stream_reset_send(st: Streams, sid: int) -> [SReset, err] {
+    z := SReset{st: st, fin: 0}
+    [g, e] = streams_get(st, sid, 0)
+    z.st = g.st
+    if e != nil {
+        return z, e
+    }
+    s := z.st.ss[g.i]
+    if s.rst_sent != 0 {
+        return z, errors.wrap("quic: stream already reset", err_stream())
+    }
+    s.rst_sent = 1
+    s.fin_q = 1
+    s.fin_off = s.sent_hi
+    s.fin_sent = 1
+    // unsent payload and its retransmit marks die with the send side —
+    // sent-but-unacked bytes keep their ack bookkeeping so the
+    // transport's accounting stays honest (RFC 9000 §3.2: a reset
+    // stream's delivered bytes still count)
+    s.tx = bzeros(0)
+    s.tx_base = s.sent_hi
+    s.lost = mkslice([]int, 0)
+    z.st.ss[g.i] = s
+    z.fin = s.sent_hi
+    return z, nil
+}
+
+// SStop is stream_stop_send's product — the updated table plus the
+// latched app error code.
+struct SStop { st: Streams, code: int }
+
+// stream_stop_send records that a STOP_SENDING frame for sid is now
+// queued — repeat calls reuse the first code (the wire may carry
+// only one) and return it so the frame matches the latched state.
+fn stream_stop_send(st: Streams, sid: int, code: int) -> [SStop, err] {
+    z := SStop{st: st, code: code}
+    [g, e] = streams_get(st, sid, 0)
+    z.st = g.st
+    if e != nil {
+        return z, e
+    }
+    s := z.st.ss[g.i]
+    if s.stop_code < 0 {
+        s.stop_code = code
+    }
+    z.code = s.stop_code
+    z.st.ss[g.i] = s
+    return z, nil
 }

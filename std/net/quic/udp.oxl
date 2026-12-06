@@ -14,6 +14,10 @@ import "std/net/tls"
 
 /// Conn is a QUIC client connection over a connected UDP socket.
 /// Zero value is unusable — dial_udp builds it.
+let POLL_SLICE = 25 // poll()'s socket-wait granularity — bounds how
+// long an asynchronously-produced TLS driver event can sit before
+// the post-read drive() drains and flushes it
+
 struct Conn {
     u: net.UDPConn,
     q: QConn,
@@ -38,6 +42,14 @@ fn dial_udp(host: str, port: int, cfg: tls.Config) -> [Conn, err] {
     }
     z = Conn{u: u, q: q, buf: mkslice(byte, MAX_DGRAM)}
     z.q = drive(z.q, now_ms())
+    // the driver task emits the ClientHello flight asynchronously —
+    // wait for it deterministically: without this the first poll
+    // parks on the socket while the flight sits queued unflushed
+    spins := 0
+    for len(z.q.outq) == 0 && len(z.q.err_msg) == 0 && !z.q.d.done() && spins < 100 {
+        z.q = drive_wait(z.q, now_ms(), 100)
+        spins = spins + 1
+    }
     fe := z.flush()
     if fe != nil {
         u.close()
@@ -50,7 +62,7 @@ fn dial_udp(host: str, port: int, cfg: tls.Config) -> [Conn, err] {
 // badconn is a dead conn for dial_udp's error returns — its state
 // is QS_CLOSED so every accessor reports terminal.
 fn badconn() -> QConn {
-    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, last_rx: 0, last_tx: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
+    q := QConn{d: nil, cfg: tls.default_cfg(), dcid: nil, scid: nil, odcid: nil, retry_scid: nil, peer_scid: nil, token: nil, version: 0, state: QS_CLOSED, ktx: nil, krx: nil, kphase: 0, cs: nil, cr: nil, recov: recov_new(25), streams: streams_new(0, 0, 0, 0, 0, 0), pending: mkslice(Frame, 0), outq: mkslice([]byte, 0), events: mkslice(QEv, 0), peer: peer_tp_zero(), rst_toks: mkslice([]byte, 0), peer_cids: mkslice([]byte, 0), peer_toks: mkslice([]byte, 0), new_tok: nil, tp_required: 1, hs_done: 0, i_disc: 0, h_disc: 0, probe_init: 0, probe_hs: 0, drain_until: -1, close_code: 0, close_frame: 0, close_reason: nil, app_close: 0, close_app: 0, last_rx: 0, last_tx: 0, idle_ms: 0, err_msg: "", m_s: mkslice([]int, 0), m_f: mkslice(Frame, 0)}
     return q
 }
 
@@ -97,7 +109,18 @@ fn (c mut Conn) poll(tmo_ms: int) -> err {
             budget = rem
         }
     }
-    de := c.u.set_recv_deadline_ms(budget)
+    // Slice the socket wait: the TLS driver task emits events
+    // asynchronously — a handshake flight it produces in response to
+    // the datagram just fed lands in its out-channel AFTER drive()
+    // has drained. A single budget-long read would park while the
+    // reply flight sits unflushed (a real interop stall: the peer
+    // retransmits, we sleep on). POLL_SLICE bounds how long driver
+    // progress can linger — callers loop poll() anyway.
+    slice := budget
+    if slice > POLL_SLICE {
+        slice = POLL_SLICE
+    }
+    de := c.u.set_recv_deadline_ms(slice)
     if de != nil {
         return de
     }
@@ -153,6 +176,29 @@ fn (c mut Conn) read_stream(sid: int) -> SRead {
     return r
 }
 
+/// reset_stream aborts our send side of sid with an application
+/// error code — queued unsent bytes are dropped; pump() puts the
+/// RESET_STREAM frame on the wire.
+fn (c mut Conn) reset_stream(sid: int, code: int) -> err {
+    [q2, e] = reset_stream(c.q, sid, code)
+    c.q = q2
+    return e
+}
+
+/// stop_sending asks the peer to abandon sid's receive direction —
+/// the first code latched for the stream wins (the wire carries one).
+fn (c mut Conn) stop_sending(sid: int, code: int) -> err {
+    [q2, e] = stop_sending(c.q, sid, code)
+    c.q = q2
+    return e
+}
+
+/// stream_state reads sid's cancel flags — peer STOP_SENDING and
+/// RESET_STREAM sightings the application layer acts on.
+fn (c ref Conn) stream_state(sid: int) -> QStream {
+    return stream_state(c.q, sid)
+}
+
 /// established reports handshake completion — after the EVQ_CONN
 /// event the peer's transport parameters and ALPN are live.
 fn (c ref Conn) established() -> bool {
@@ -186,6 +232,15 @@ fn (c ref Conn) closed() -> bool {
 /// moving until closed().
 fn (c mut Conn) close(code: int, reason: str) -> err {
     c.q = qclose(c.q, code, reason, now_ms())
+    c.q = drive(c.q, now_ms())
+    return c.flush()
+}
+
+/// close_app shuts down with an application-level CONNECTION_CLOSE
+/// (frame type 0x1d) — HTTP/3 error codes live in the application
+/// code space (RFC 9114 §8); poll() drives the drain to closed().
+fn (c mut Conn) close_app(code: int, reason: str) -> err {
+    c.q = app_close(c.q, code, reason, now_ms())
     c.q = drive(c.q, now_ms())
     return c.flush()
 }

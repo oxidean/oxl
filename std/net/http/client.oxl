@@ -30,6 +30,10 @@ import "std/net/tls"
 
 import "std/net/http2"
 
+import "std/net/http3"
+
+import "std/net/qpack"
+
 /// xconn is the connection do_once talks over — net.Conn (http) and
 /// tls.Conn (https) both satisfy it; rawfd stays reachable through the
 /// box so the fd-level timeout builtins keep working on either
@@ -1190,6 +1194,185 @@ fn (cl ref Client) http2_exchange(req: Request, u: Url, conn: mut http2.Conn) ->
     return response, nil
 }
 
+fn http3_headers(headers: []qpack.Header) -> []Header {
+    out := mkslice(Header, 0)
+    i := 0
+    for i < len(headers) {
+        if len(headers[i].name) == 0 || byteat(headers[i].name, 0) != 58 {
+            out = push(out, Header{name: headers[i].name, value: headers[i].value})
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// do_once_h3 performs one request/response exchange over HTTP/3 —
+/// there is no cleartext or proxied variant: QUIC is the whole
+/// transport, so "3" and "3-prior-knowledge" both mean a direct
+/// QUIC dial to the origin with the h3 ALPN.
+fn (cl ref Client) do_once_h3(req: Request, u: Url) -> [Response, err] {
+    bad := Response{status: 0, reason: "", headers: mkslice(Header, 0), body: "", ctype: "", chunked: false, trailers: mkslice(Header, 0)}
+    ve := valid_http2_request(req)
+    if ve != nil {
+        return bad, ve
+    }
+    if u.secure == 0 {
+        return bad, errors.new("http: HTTP/3 requires an https URL")
+    }
+    pxy := req.proxy
+    if len(pxy) == 0 {
+        pxy = proxy_from_env(u.host, u.secure)
+    }
+    if len(pxy) > 0 && pxy != "direct" {
+        return bad, errors.new("http: HTTP/3 through a proxy is not supported")
+    }
+    cfg := cl.tlscfg
+    if len(cfg.server_name) == 0 {
+        cfg.server_name = u.host
+    }
+    if len(cfg.alpn) == 0 {
+        cfg.alpn = push(mkslice(str, 0), http3.ALPN_H3)
+    }
+    [conn, de] = http3.dial_udp(u.host, u.port, cl.tmo, cfg)
+    if de != nil {
+        return bad, de
+    }
+    [response, re] = cl.http3_exchange(req, u, conn)
+    se := conn.shutdown()
+    if re != nil {
+        return bad, re
+    }
+    if se != nil {
+        return bad, se
+    }
+    return response, nil
+}
+
+fn (cl ref Client) http3_exchange(req: Request, u: Url, conn: mut http3.Conn) -> [Response, err] {
+    bad := Response{status: 0, reason: "", headers: mkslice(Header, 0), body: "", ctype: "", chunked: false, trailers: mkslice(Header, 0)}
+    req_headers := mkslice(qpack.Header, 0)
+    req_headers = push(req_headers, qpack.Header{name: ":method", value: req.method})
+    req_headers = push(req_headers, qpack.Header{name: ":scheme", value: scheme_name(u)})
+    req_headers = push(req_headers, qpack.Header{name: ":path", value: u.path})
+    req_headers = push(req_headers, qpack.Header{name: ":authority", value: url_authority(u)})
+    if req.decompress {
+        has_ae := false
+        j := 0
+        for j < len(req.headers) {
+            if lwr(req.headers[j].name) == "accept-encoding" {
+                has_ae = true
+            }
+            j = j + 1
+        }
+        if !has_ae {
+            req_headers = push(req_headers, qpack.Header{name: "accept-encoding", value: "gzip"})
+        }
+    }
+    if len(req.body) > 0 {
+        req_headers = push(req_headers, qpack.Header{name: "content-length", value: itoa(len(req.body))})
+    }
+    i := 0
+    for i < len(req.headers) {
+        req_headers = push(req_headers, qpack.Header{name: lwr(req.headers[i].name), value: req.headers[i].value})
+        i = i + 1
+    }
+    [id, oe] = conn.open_stream(req_headers, len(req.body) == 0)
+    if oe != nil {
+        return bad, oe
+    }
+    if len(req.body) > 0 {
+        se := conn.send_body(id, req.body as []byte)
+        if se != nil {
+            return bad, se
+        }
+    }
+    response := Response{status: 0, reason: "", headers: mkslice(Header, 0), body: "", ctype: "", chunked: false, trailers: mkslice(Header, 0)}
+    body := bytes.newbuffer()
+    complete := false
+    for !complete {
+        [event, ee] = conn.next_event()
+        if ee != nil {
+            return bad, ee
+        }
+        if event.kind == http3.EV_GOAWAY {
+            if event.code < id {
+                return bad, errors.new("http: HTTP/3 peer did not process stream")
+            }
+            continue
+        }
+        if event.kind == http3.EV_CLOSE {
+            return bad, errors.new("http: HTTP/3 connection closed mid-request")
+        }
+        if event.stream_id != id {
+            return bad, errors.new("http: unexpected HTTP/3 stream event")
+        }
+        if event.kind == http3.EV_RESET {
+            return bad, errors.new("http: HTTP/3 stream reset")
+        }
+        if event.kind == http3.EV_FIN {
+            complete = true
+        }
+        if event.kind == http3.EV_HEADERS {
+            if event.trailers != 0 {
+                response.trailers = http3_headers(event.headers)
+                if event.fin != 0 {
+                    complete = true
+                }
+            } else if event.code >= 200 {
+                response.status = event.code
+                response.headers = http3_headers(event.headers)
+                response.ctype = response.header("content-type")
+                if event.fin != 0 {
+                    complete = true
+                }
+            }
+        } else if event.kind == http3.EV_DATA {
+            if body.len() + len(event.payload) > GUNZIP_MAX {
+                return bad, errors.new("http: HTTP/3 body exceeds 64MiB limit")
+            }
+            [_, be] = body.write(event.payload)
+            if be != nil {
+                return bad, be
+            }
+            if event.fin != 0 {
+                complete = true
+            }
+        }
+    }
+    raw := body.str()
+    content_length := ""
+    have_length := false
+    i = 0
+    for i < len(response.headers) {
+        if lwr(response.headers[i].name) == "content-length" {
+            if have_length && content_length != response.headers[i].value {
+                return bad, errors.new("http: conflicting HTTP/3 content-length")
+            }
+            content_length = response.headers[i].value
+            have_length = true
+        }
+        i = i + 1
+    }
+    if have_length {
+        if len(content_length) == 0 || len(content_length) > 18 {
+            return bad, errors.new("http: invalid HTTP/3 content-length")
+        }
+        [want, we] = strconv.atoi(content_length)
+        if we != nil || want < 0 || want != len(raw) {
+            return bad, errors.new("http: HTTP/3 content-length mismatch")
+        }
+    }
+    if req.decompress && lwr(response.header("content-encoding")) == "gzip" {
+        [decoded, ge] = gunzip_capped(raw)
+        if ge != nil {
+            return bad, errors.new("http: gzip decode: " + errors.msg(ge))
+        }
+        raw = decoded
+    }
+    response.body = raw
+    return response, nil
+}
+
 fn (cl ref Client) do_once(req: Request) -> [Response, err] {
     if req.http_version == "2" || req.http_version == "2-prior-knowledge" {
         [u, ue] = parse_url(req.url)
@@ -1198,6 +1381,14 @@ fn (cl ref Client) do_once(req: Request) -> [Response, err] {
             return bad, ue
         }
         return cl.do_once_h2(req, u, req.http_version == "2-prior-knowledge")
+    }
+    if req.http_version == "3" || req.http_version == "3-prior-knowledge" {
+        [u, ue] = parse_url(req.url)
+        if ue != nil {
+            bad := Response{status: 0, reason: "", headers: mkslice(Header, 0), body: "", ctype: "", chunked: false, trailers: mkslice(Header, 0)}
+            return bad, ue
+        }
+        return cl.do_once_h3(req, u)
     }
     return cl.do_once_http1(req)
 }

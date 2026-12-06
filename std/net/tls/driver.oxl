@@ -157,6 +157,12 @@ fn hs13_new(cfg: Config) -> [own HDrive, err] {
 fn hs13_task(cfg: Config, in: chan own DChunk, out: chan own DEvent, state: shared) {
     c := new(Conn{inner: net.Conn{fd: -1, st: dead_st, g: 0}, st: dead_st, g: 0, s: mksession(0)})
     c.s.drv = 1
+    if len(cfg.quic_tp) > 0 {
+        // real QUIC conn — legacy_session_id MUST be empty
+        // (RFC 9001 §8.2); fixture replays have no quic_tp and keep
+        // the §D.4 compat draw
+        c.s.no_sid = 1
+    }
     c.s.d_in = in
     c.s.d_out = out
     c.s.dbufs = mkslice([]byte, EL_COUNT)

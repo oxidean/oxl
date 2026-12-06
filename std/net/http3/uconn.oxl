@@ -1,0 +1,1033 @@
+package http3
+
+// uconn.oxl — the HTTP/3 connection. H3 is the socket-free state
+// machine: it sits on a quic.QConn, translates transport events
+// (stream data, resets, closes) into request-level events, and
+// never touches a clock or socket — h3_poll/h3_setup/h3_open take
+// and return the QConn so deterministic tests drive it in memory.
+// Conn is the UDP adapter that owns poll() and the deadline.
+import "std/errors"
+
+import "std/net/quic"
+
+import "std/net/qpack"
+
+import "std/net/tls"
+
+// HStream tracks one inbound-visible stream: role (request /
+// control / push / qpack / unknown-uni), its frame pump where the
+// role carries frames, the uni-type prefix bytes until classified,
+// and the response framing state for request streams.
+struct HStream {
+    sid: int,
+    role: int,
+    pump: Pump,
+    prebuf: []byte, // uni stream type bytes pending a full varint
+    got_headers: int, // final (non-1xx) response HEADERS seen
+    got_trailers: int, // trailing HEADERS seen — only FIN may follow
+    fin: int, // QUIC stream FIN consumed
+    notified: int, // a terminal event (reset/fin) already delivered
+    declined: int, // push stream we refused (STOP_SENDING sent)
+}
+
+// Event is one consumer-visible fact — mirroring the http2 Conn's
+// event shape: headers/data carry their content, resets and the
+// goaway/close facts carry their code.
+struct Event {
+    stream_id: int,
+    kind: int,
+    trailers: int,
+    fin: int,
+    code: int,
+    headers: []qpack.Header,
+    payload: []byte,
+}
+
+fn empty_event() -> Event {
+    return Event{stream_id: 0, kind: 0, trailers: 0, fin: 0, code: 0, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)}
+}
+
+// H3 is the socket-free state machine over quic.QConn.
+struct H3 {
+    dec: own qpack.Decoder,
+    streams: []HStream,
+    // our three uni streams (-1 until opened)
+    ctrl_out: int,
+    qenc_out: int,
+    qdec_out: int,
+    // peer's (-1 until classified)
+    ctrl_in: int,
+    qenc_in: int,
+    qdec_in: int,
+    uni_pend: int, // peer uni streams awaiting their type varint
+    got_settings: int,
+    peer_max_field: int, // peer SETTINGS_MAX_FIELD_SECTION_SIZE (-1 none)
+    events: []Event,
+    goaway: int,
+    goaway_id: int,
+    closed: int,
+    code: int,
+    msg: str,
+}
+
+// HQ threads (h, q) pairs through ops that can fail — the language
+// multi-return is [T, err]-only so both travellers ride one record.
+struct HQ { q: quic.QConn, h: H3, e: err }
+
+// HOpen is h3_open's product — the pair plus the new request stream.
+struct HOpen { q: quic.QConn, h: H3, sid: int, e: err }
+
+fn h3_new() -> [H3, err] {
+    z := H3{dec: nil, streams: mkslice(HStream, 0), ctrl_out: -1, qenc_out: -1, qdec_out: -1, ctrl_in: -1, qenc_in: -1, qdec_in: -1, uni_pend: 0, got_settings: 0, peer_max_field: -1, events: mkslice(Event, 0), goaway: 0, goaway_id: 4611686018427387903, closed: 0, code: 0, msg: ""}
+    [d, e] = qpack.new_decoder(MAX_FIELD_SECTION, MAX_FIELD_SECTION)
+    if e != nil {
+        return z, e
+    }
+    z.dec = d
+    return z, nil
+}
+
+// our_settings is the client's SETTINGS payload: zero QPACK table
+// and zero blocked streams (the literal/static profile), and the
+// field-section bound we hold the peer's encoder to.
+fn our_settings() -> []byte {
+    w := quic.mkwr()
+    w.vput(SET_QPACK_MAX_TABLE_CAPACITY)
+    w.vput(qpack.SETTING_MAX_TABLE_CAPACITY)
+    w.vput(SET_MAX_FIELD_SECTION_SIZE)
+    w.vput(MAX_FIELD_SECTION)
+    w.vput(SET_QPACK_BLOCKED_STREAMS)
+    w.vput(qpack.SETTING_BLOCKED_STREAMS)
+    return w.b
+}
+
+fn h3_find(h: H3, sid: int) -> int {
+    i := 0
+    for i < len(h.streams) {
+        if h.streams[i].sid == sid {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+// h3_ev queues a consumer event — the backlog is bounded, and an
+// overflow is itself a connection error (H3_EXCESSIVE_LOAD).
+fn h3_ev(h: H3, ev: Event) -> H3 {
+    if len(h.events) >= CAP_EVENTS {
+        h.closed = 1
+        h.code = H3_EXCESSIVE_LOAD
+        h.msg = "event backlog exceeded"
+        return h
+    }
+    h.events = push(h.events, ev)
+    return h
+}
+
+// h3_next_event pops the oldest queued event (kind 0 = none).
+fn h3_next_event(h: H3) -> Event {
+    if len(h.events) == 0 {
+        return empty_event()
+    }
+    return h.events[0]
+}
+
+fn h3_pop_event(h: H3) -> H3 {
+    if len(h.events) > 0 {
+        h.events = h.events[1:len(h.events)]
+    }
+    return h
+}
+
+// h3_fail turns an h3-level protocol violation into an application
+// CONNECTION_CLOSE (RFC 9114 §8) and latches the terminal state.
+fn h3_fail(r: HQ, code: int, msg: str, now: int) -> HQ {
+    if r.h.closed != 0 {
+        return r
+    }
+    r.h.closed = 1
+    r.h.code = code
+    r.h.msg = msg
+    r.q = quic.app_close(r.q, code, msg, now)
+    r.h = h3_ev(r.h, Event{stream_id: 0, kind: EV_CLOSE, trailers: 0, fin: 0, code: code, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+    return r
+}
+
+// h3_setup opens the client's three unidirectional streams and
+// writes each preface: the control stream carries its type varint
+// and our SETTINGS frame (RFC 9114 §6.2.1 — the first frame MUST be
+// SETTINGS); the two QPACK streams carry only their type varints —
+// the literal/static profile emits no encoder instructions and
+// requires no decoder acknowledgments (every section we encode has
+// Required Insert Count 0).
+fn h3_setup(h: H3, q: quic.QConn) -> HQ {
+    r := HQ{q: q, h: h, e: nil}
+    [o1, e1] = quic.open_stream(r.q, 1)
+    r.q = o1.q
+    if e1 != nil {
+        r.e = errors.wrap("http3: open control stream", e1)
+        return r
+    }
+    r.h.ctrl_out = o1.sid
+    w := quic.mkwr()
+    w.vput(USTREAM_CONTROL)
+    w.put(frame_encode(F_SETTINGS, our_settings()))
+    [q1, w1] = quic.write_stream(r.q, r.h.ctrl_out, w.b, 0)
+    r.q = q1
+    if w1 != nil {
+        r.e = errors.wrap("http3: write control preface", w1)
+        return r
+    }
+    [o2, e2] = quic.open_stream(r.q, 1)
+    r.q = o2.q
+    if e2 != nil {
+        r.e = errors.wrap("http3: open qpack encoder stream", e2)
+        return r
+    }
+    r.h.qenc_out = o2.sid
+    w2 := quic.mkwr()
+    w2.vput(USTREAM_QPACK_ENCODER)
+    [q2, w2e] = quic.write_stream(r.q, r.h.qenc_out, w2.b, 0)
+    r.q = q2
+    if w2e != nil {
+        r.e = errors.wrap("http3: write qpack encoder preface", w2e)
+        return r
+    }
+    [o3, e3] = quic.open_stream(r.q, 1)
+    r.q = o3.q
+    if e3 != nil {
+        r.e = errors.wrap("http3: open qpack decoder stream", e3)
+        return r
+    }
+    r.h.qdec_out = o3.sid
+    w3 := quic.mkwr()
+    w3.vput(USTREAM_QPACK_DECODER)
+    [q3, w3e] = quic.write_stream(r.q, r.h.qdec_out, w3.b, 0)
+    r.q = q3
+    if w3e != nil {
+        r.e = errors.wrap("http3: write qpack decoder preface", w3e)
+        return r
+    }
+    return r
+}
+
+// apply_settings parses a SETTINGS payload — (id, value) varint
+// pairs — into peer state. Reserved identifiers are
+// H3_SETTINGS_ERROR; duplicates likewise (RFC 9114 §7.2.4).
+fn apply_settings(h: H3, payload: []byte) -> [H3, err] {
+    seen := mkslice(int, 0)
+    pos := 0
+    for pos < len(payload) {
+        iv := quic.vget(payload, pos)
+        if iv.p < 0 {
+            return h, errors.wrap("http3: truncated SETTINGS id", err_proto())
+        }
+        vv := quic.vget(payload, iv.p)
+        if vv.p < 0 {
+            return h, errors.wrap("http3: truncated SETTINGS value", err_proto())
+        }
+        pos = vv.p
+        if setting_reserved(iv.v) {
+            return h, errors.wrap("http3: reserved SETTINGS identifier", err_proto())
+        }
+        if len(seen) >= CAP_SETTINGS {
+            return h, errors.wrap("http3: SETTINGS too large", err_cap())
+        }
+        j := 0
+        for j < len(seen) {
+            if seen[j] == iv.v {
+                return h, errors.wrap("http3: duplicate SETTINGS identifier", err_proto())
+            }
+            j = j + 1
+        }
+        seen = push(seen, iv.v)
+        if iv.v == SET_MAX_FIELD_SECTION_SIZE {
+            h.peer_max_field = vv.v
+        }
+        // QPACK_MAX_TABLE_CAPACITY / BLOCKED_STREAMS constrain OUR
+        // encoder — the static profile never uses either, so the
+        // values are accepted and ignored; unknown ids are ignored
+        // outright (RFC 9114 §7.2.4.1).
+    }
+    return h, nil
+}
+
+// valid_response_headers enforces the response field-section rules
+// (RFC 9114 §4.3.2, mirroring the h2 checks): pseudo-fields first,
+// :status exactly once and three digits in the first block, no
+// connection-specific names anywhere. status_out returns the
+// parsed code (0 for trailers).
+fn valid_response_headers(headers: []qpack.Header, trailers: bool) -> [int, err] {
+    status_code := 0
+    status_seen := false
+    pseudo_done := false
+    i := 0
+    for i < len(headers) {
+        h := headers[i]
+        pseudo := len(h.name) > 0 && byteat(h.name, 0) == 58
+        if pseudo && pseudo_done {
+            return 0, errors.wrap("http3: pseudo-header after regular header", err_proto())
+        }
+        if !pseudo {
+            pseudo_done = true
+        }
+        if h.name == "connection" || h.name == "proxy-connection" || h.name == "keep-alive" || h.name == "transfer-encoding" || h.name == "upgrade" || h.name == "te" && h.value != "trailers" {
+            return 0, errors.wrap("http3: connection-specific response header", err_proto())
+        }
+        if pseudo {
+            if trailers || h.name != ":status" {
+                return 0, errors.wrap("http3: unexpected response pseudo-header", err_proto())
+            }
+            if status_seen || len(h.value) != 3 {
+                return 0, errors.wrap("http3: invalid response :status", err_proto())
+            }
+            sb := h.value as []byte
+            if sb[0] < 48 || sb[0] > 57 || sb[1] < 48 || sb[1] > 57 || sb[2] < 48 || sb[2] > 57 {
+                return 0, errors.wrap("http3: invalid response :status", err_proto())
+            }
+            status_code = (sb[0] - 48) * 100 + (sb[1] - 48) * 10 + sb[2] - 48
+            status_seen = true
+        }
+        i = i + 1
+    }
+    if !trailers {
+        if !status_seen || status_code < 100 || status_code >= 600 || status_code == 101 {
+            return 0, errors.wrap("http3: missing or invalid response :status", err_proto())
+        }
+    }
+    return status_code, nil
+}
+
+// request_header_error validates an outgoing request field section
+// (RFC 9114 §4.3.1): required pseudo-headers exactly once, pseudo
+// before regular, no connection-specific names.
+fn request_header_error(headers: []qpack.Header) -> err {
+    pseudo_done := false
+    method_seen := false
+    scheme_seen := false
+    path_seen := false
+    authority_seen := false
+    i := 0
+    for i < len(headers) {
+        h := headers[i]
+        pseudo := len(h.name) > 0 && byteat(h.name, 0) == 58
+        if pseudo && pseudo_done {
+            return errors.wrap("http3: pseudo-header after regular header", err_proto())
+        }
+        if !pseudo {
+            pseudo_done = true
+            if h.name == "connection" || h.name == "proxy-connection" || h.name == "keep-alive" || h.name == "transfer-encoding" || h.name == "upgrade" {
+                return errors.wrap("http3: connection-specific request header", err_proto())
+            }
+            if h.name == "te" && h.value != "trailers" {
+                return errors.wrap("http3: invalid TE request header", err_proto())
+            }
+        } else if h.name == ":method" {
+            if method_seen {
+                return errors.wrap("http3: duplicate :method", err_proto())
+            }
+            method_seen = true
+        } else if h.name == ":scheme" {
+            if scheme_seen {
+                return errors.wrap("http3: duplicate :scheme", err_proto())
+            }
+            scheme_seen = true
+        } else if h.name == ":path" {
+            if path_seen {
+                return errors.wrap("http3: duplicate :path", err_proto())
+            }
+            path_seen = true
+        } else if h.name == ":authority" {
+            if authority_seen {
+                return errors.wrap("http3: duplicate :authority", err_proto())
+            }
+            authority_seen = true
+        } else {
+            return errors.wrap("http3: invalid request pseudo-header", err_proto())
+        }
+        i = i + 1
+    }
+    if !method_seen || !scheme_seen || !path_seen || !authority_seen {
+        return errors.wrap("http3: missing required request pseudo-header", err_proto())
+    }
+    return nil
+}
+
+// h3_ctrl_frame applies one control-stream frame: the first frame
+// MUST be SETTINGS (H3_MISSING_SETTINGS otherwise); GOAWAY carries
+// the largest request stream id the peer will process;
+// CANCEL_PUSH is parsed and ignored (we never enable push);
+// everything request-scoped here is H3_FRAME_UNEXPECTED.
+fn h3_ctrl_frame(r: HQ, f: HFrame, now: int) -> HQ {
+    if r.h.got_settings == 0 && f.typ != F_SETTINGS {
+        return h3_fail(r, H3_MISSING_SETTINGS, "first control frame was not SETTINGS", now)
+    }
+    if f.typ == F_SETTINGS {
+        if r.h.got_settings != 0 {
+            return h3_fail(r, H3_FRAME_UNEXPECTED, "duplicate SETTINGS", now)
+        }
+        [h2, se] = apply_settings(r.h, f.payload)
+        r.h = h2
+        if se != nil {
+            return h3_fail(r, H3_SETTINGS_ERROR, errors.msg(se), now)
+        }
+        r.h.got_settings = 1
+        return r
+    }
+    if f.typ == F_GOAWAY {
+        gv := quic.vget(f.payload, 0)
+        if gv.p < 0 || gv.p != len(f.payload) {
+            return h3_fail(r, H3_FRAME_ERROR, "malformed GOAWAY", now)
+        }
+        if r.h.goaway != 0 && gv.v > r.h.goaway_id {
+            return h3_fail(r, H3_GENERAL_PROTOCOL_ERROR, "GOAWAY stream id increased", now)
+        }
+        r.h.goaway = 1
+        r.h.goaway_id = gv.v
+        // request streams beyond the granted id will never be
+        // processed — surface each as a rejection
+        i := 0
+        for i < len(r.h.streams) {
+            s := r.h.streams[i]
+            if s.role == RS_REQUEST && s.notified == 0 && s.sid > gv.v {
+                r.h.streams[i].notified = 1
+                r.h = h3_ev(r.h, Event{stream_id: s.sid, kind: EV_RESET, trailers: 0, fin: 0, code: H3_REQUEST_REJECTED, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+            }
+            i = i + 1
+        }
+        r.h = h3_ev(r.h, Event{stream_id: 0, kind: EV_GOAWAY, trailers: 0, fin: 0, code: gv.v, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+        return r
+    }
+    if f.typ == F_CANCEL_PUSH {
+        // we never advertise push, so a server's cancel references
+        // nothing — parse for shape and move on
+        cv := quic.vget(f.payload, 0)
+        if cv.p < 0 || cv.p != len(f.payload) {
+            return h3_fail(r, H3_FRAME_ERROR, "malformed CANCEL_PUSH", now)
+        }
+        return r
+    }
+    if f.typ == F_MAX_PUSH_ID || f.typ == F_DATA || f.typ == F_HEADERS || f.typ == F_PUSH_PROMISE {
+        return h3_fail(r, H3_FRAME_UNEXPECTED, "frame not allowed on control stream", now)
+    }
+    // unknown non-reserved control frames are skipped (§9)
+    return r
+}
+
+// h3_req_frame applies one request-stream frame: HEADERS decodes
+// through QPACK into a headers or trailers event, DATA into a data
+// event; ordering violations are connection errors per RFC 9114
+// §4.1. `last` is set when this frame is the stream's final byte
+// content (the QUIC FIN landed in the same drain).
+fn h3_req_frame(r: HQ, i: int, f: HFrame, last: bool, now: int) -> HQ {
+    s := r.h.streams[i]
+    if s.got_trailers != 0 {
+        return h3_fail(r, H3_FRAME_UNEXPECTED, "frame after trailers", now)
+    }
+    if f.typ == F_HEADERS {
+        [decoded, de] = qpack.decode_headers(r.h.dec, f.payload)
+        if de != nil {
+            return h3_fail(r, H3_QPACK_DECOMPRESSION_FAILED, "field section decode: " + errors.msg(de), now)
+        }
+        trailers := 0
+        if s.got_headers != 0 {
+            trailers = 1
+        }
+        [status, ve] = valid_response_headers(decoded, trailers != 0)
+        if ve != nil {
+            return h3_fail(r, H3_MESSAGE_ERROR, errors.msg(ve), now)
+        }
+        fin := 0
+        if last {
+            fin = 1
+            s.fin = 1
+        }
+        if trailers != 0 {
+            s.got_trailers = 1
+        } else if status >= 200 {
+            s.got_headers = 1
+        } else if fin != 0 {
+            // a 1xx block cannot end the stream — no final response
+            return h3_fail(r, H3_MESSAGE_ERROR, "stream ended before final headers", now)
+        }
+        r.h.streams[i] = s
+        r.h = h3_ev(r.h, Event{stream_id: s.sid, kind: EV_HEADERS, trailers: trailers, fin: fin, code: status, headers: decoded, payload: mkslice(byte, 0)})
+        return r
+    }
+    if f.typ == F_DATA {
+        if s.got_headers == 0 {
+            return h3_fail(r, H3_FRAME_UNEXPECTED, "DATA before response headers", now)
+        }
+        fin := 0
+        if last {
+            fin = 1
+            s.fin = 1
+        }
+        r.h.streams[i] = s
+        r.h = h3_ev(r.h, Event{stream_id: s.sid, kind: EV_DATA, trailers: 0, fin: fin, code: 0, headers: mkslice(qpack.Header, 0), payload: f.payload})
+        return r
+    }
+    if f.typ == F_PUSH_PROMISE {
+        // the client never sent MAX_PUSH_ID — every promised push
+        // id exceeds the grant (RFC 9114 §7.2.5)
+        return h3_fail(r, H3_ID_ERROR, "PUSH_PROMISE with no push budget", now)
+    }
+    if f.typ == F_SETTINGS || f.typ == F_GOAWAY || f.typ == F_MAX_PUSH_ID || f.typ == F_CANCEL_PUSH {
+        return h3_fail(r, H3_FRAME_UNEXPECTED, "control frame on request stream", now)
+    }
+    // unknown non-reserved frames are skipped (§9)
+    return r
+}
+
+// h3_role_data routes drained bytes into the per-role consumer:
+// the control pump, the QPACK decoder's encoder-stream feed, or a
+// request pump. `i` indexes r.h.streams.
+fn h3_role_data(r: HQ, i: int, data: []byte, fin: int, now: int) -> HQ {
+    s := r.h.streams[i]
+    if s.role == RS_CTRL {
+        po := pump_feed(s.pump, data)
+        r.h.streams[i].pump = po.p
+        if po.code != 0 {
+            return h3_fail(r, po.code, po.msg, now)
+        }
+        k := 0
+        for k < len(po.frames) {
+            r = h3_ctrl_frame(r, po.frames[k], now)
+            if r.e != nil || r.h.closed != 0 {
+                return r
+            }
+            k = k + 1
+        }
+        if fin != 0 && len(r.h.streams[i].pump.buf) > 0 {
+            return h3_fail(r, H3_FRAME_ERROR, "control stream ended mid-frame", now)
+        }
+        return r
+    }
+    if s.role == RS_QENC {
+        fe := qpack.feed_encoder_stream(r.h.dec, data)
+        if fe != nil {
+            return h3_fail(r, H3_QPACK_ENCODER_STREAM_ERROR, "encoder stream: " + errors.msg(fe), now)
+        }
+        return r
+    }
+    if s.role == RS_QDEC || s.role == RS_PUSH || s.role == RS_OTHER {
+        // our QPACK profile requires no decoder instructions —
+        // peer bytes here are drained and dropped; push and
+        // unknown uni streams are dropped likewise
+        return r
+    }
+    if s.role == RS_REQUEST {
+        po2 := pump_feed(s.pump, data)
+        r.h.streams[i].pump = po2.p
+        if po2.code != 0 {
+            return h3_fail(r, po2.code, po2.msg, now)
+        }
+        k := 0
+        for k < len(po2.frames) {
+            last := fin != 0 && k == len(po2.frames) - 1 && len(r.h.streams[i].pump.buf) == 0
+            r = h3_req_frame(r, i, po2.frames[k], last, now)
+            if r.e != nil || r.h.closed != 0 {
+                return r
+            }
+            k = k + 1
+        }
+        if fin != 0 {
+            s2 := r.h.streams[i]
+            if len(s2.pump.buf) > 0 {
+                return h3_fail(r, H3_FRAME_ERROR, "request stream ended mid-frame", now)
+            }
+            if s2.notified == 0 && len(po2.frames) == 0 {
+                s2.notified = 1
+                s2.fin = 1
+                r.h.streams[i] = s2
+                r.h = h3_ev(r.h, Event{stream_id: s2.sid, kind: EV_FIN, trailers: 0, fin: 1, code: 0, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+            } else if s2.notified == 0 && fin != 0 && len(po2.frames) > 0 {
+                s2.notified = 1
+                r.h.streams[i] = s2
+            }
+        }
+        return r
+    }
+    return r
+}
+
+// h3_stream_data handles one EVQ_STREAM: register or look up the
+// stream record, drain contiguous bytes, classify uni streams on
+// their type varint, then route the rest per role. Cancel signals
+// (RESET_STREAM, STOP_SENDING) surface as EV_RESET stream events.
+fn h3_stream_data(r: HQ, sid: int, now: int) -> HQ {
+    i := h3_find(r.h, sid)
+    if i < 0 {
+        kind := sid % 4
+        if kind == quic.SID_BIDI_SERVER {
+            return h3_fail(r, H3_STREAM_CREATION_ERROR, "server-initiated bidirectional stream", now)
+        }
+        if kind != quic.SID_UNI_SERVER {
+            // a request stream we no longer track — stale event
+            return r
+        }
+        if r.h.uni_pend >= CAP_UNI_PEND || len(r.h.streams) >= CAP_STREAMS {
+            return h3_fail(r, H3_STREAM_CREATION_ERROR, "uni stream backlog exceeded", now)
+        }
+        r.h.uni_pend = r.h.uni_pend + 1
+        r.h.streams = push(r.h.streams, HStream{sid: sid, role: RS_UNI, pump: mkpump(0), prebuf: mkslice(byte, 0), got_headers: 0, got_trailers: 0, fin: 0, notified: 0, declined: 0})
+        i = len(r.h.streams) - 1
+    }
+    s := r.h.streams[i]
+    rd := quic.read_stream(r.q, sid)
+    r.q = quic.stream_read_apply(r.q, rd)
+    st := quic.stream_state(r.q, sid)
+    // peer resets kill any stream; on a critical uni stream a reset
+    // is a connection error (RFC 9114 §6.2.1)
+    if st.rst_recv != 0 {
+        if s.role == RS_CTRL || s.role == RS_QENC || s.role == RS_QDEC {
+            return h3_fail(r, H3_CLOSED_CRITICAL_STREAM, "critical stream reset", now)
+        }
+        if s.notified == 0 {
+            s.notified = 1
+            r.h.streams[i] = s
+            r.h = h3_ev(r.h, Event{stream_id: sid, kind: EV_RESET, trailers: 0, fin: 0, code: st.rst_code, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+        }
+        return r
+    }
+    // STOP_SENDING on a request stream's send side: the peer wants
+    // the request aborted — surface as a stream reset event
+    if st.ss_recv != 0 && s.role == RS_REQUEST && s.notified == 0 {
+        s.notified = 1
+        r.h.streams[i] = s
+        r.h = h3_ev(r.h, Event{stream_id: sid, kind: EV_RESET, trailers: 0, fin: 0, code: st.ss_code, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+        return r
+    }
+    // classify a pending uni stream on its type varint
+    if s.role == RS_UNI {
+        j := 0
+        for j < len(rd.data) {
+            s.prebuf = push(s.prebuf, rd.data[j])
+            j = j + 1
+        }
+        tv := quic.vget(s.prebuf, 0)
+        if tv.p < 0 {
+            if len(s.prebuf) > 8 {
+                return h3_fail(r, H3_FRAME_ERROR, "uni stream type varint overlong", now)
+            }
+            r.h.streams[i] = s
+            if rd.fin != 0 {
+                return h3_fail(r, H3_STREAM_CREATION_ERROR, "uni stream ended before type", now)
+            }
+            return r
+        }
+        r.h.uni_pend = r.h.uni_pend - 1
+        rest := s.prebuf[tv.p:len(s.prebuf)]
+        s.prebuf = mkslice(byte, 0)
+        if tv.v == USTREAM_CONTROL {
+            if r.h.ctrl_in >= 0 {
+                return h3_fail(r, H3_STREAM_CREATION_ERROR, "duplicate control stream", now)
+            }
+            s.role = RS_CTRL
+            s.pump = mkpump(CAP_FRAME)
+            r.h.ctrl_in = sid
+        } else if tv.v == USTREAM_PUSH {
+            // declined: the client never advertised MAX_PUSH_ID —
+            // STOP_SENDING asks the transport to make it stop;
+            // bytes already arrived are dropped
+            s.role = RS_PUSH
+            s.declined = 1
+            [q2, se] = quic.stop_sending(r.q, sid, H3_REQUEST_CANCELLED)
+            r.q = q2
+            if se != nil {
+                return h3_fail(r, H3_GENERAL_PROTOCOL_ERROR, "push decline failed", now)
+            }
+        } else if tv.v == USTREAM_QPACK_ENCODER {
+            if r.h.qenc_in >= 0 {
+                return h3_fail(r, H3_STREAM_CREATION_ERROR, "duplicate qpack encoder stream", now)
+            }
+            s.role = RS_QENC
+            r.h.qenc_in = sid
+        } else if tv.v == USTREAM_QPACK_DECODER {
+            if r.h.qdec_in >= 0 {
+                return h3_fail(r, H3_STREAM_CREATION_ERROR, "duplicate qpack decoder stream", now)
+            }
+            s.role = RS_QDEC
+            r.h.qdec_in = sid
+        } else {
+            s.role = RS_OTHER
+        }
+        r.h.streams[i] = s
+        if len(rest) > 0 {
+            r = h3_role_data(r, i, rest, 0, now)
+            if r.e != nil || r.h.closed != 0 {
+                return r
+            }
+        }
+        s = r.h.streams[i]
+    } else {
+        r = h3_role_data(r, i, rd.data, rd.fin, now)
+        if r.e != nil || r.h.closed != 0 {
+            return r
+        }
+        s = r.h.streams[i]
+    }
+    // FIN on a critical uni stream is a connection error; on
+    // RS_UNI classified above it lands here too
+    if rd.fin != 0 && (s.role == RS_CTRL || s.role == RS_QENC || s.role == RS_QDEC) {
+        return h3_fail(r, H3_CLOSED_CRITICAL_STREAM, "critical stream ended", now)
+    }
+    if rd.fin != 0 {
+        s.fin = 1
+        r.h.streams[i] = s
+    }
+    return r
+}
+
+// h3_poll drains every queued transport event into h3 state and
+// consumer events — call it after each feed/drive of the QConn.
+fn h3_poll(h: H3, q: quic.QConn, now: int) -> HQ {
+    r := HQ{q: q, h: h, e: nil}
+    for true {
+        ev := quic.next_event(r.q)
+        if ev.kind == 0 {
+            return r
+        }
+        r.q = quic.pop_event(r.q)
+        if ev.kind == quic.EVQ_STREAM {
+            r = h3_stream_data(r, ev.sid, now)
+            if r.e != nil {
+                return r
+            }
+        } else if ev.kind == quic.EVQ_CLOSE {
+            r.h = h3_ev(r.h, Event{stream_id: 0, kind: EV_CLOSE, trailers: 0, fin: 0, code: r.q.close_code, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+        } else if ev.kind == quic.EVQ_FAIL {
+            r.h = h3_ev(r.h, Event{stream_id: 0, kind: EV_CLOSE, trailers: 0, fin: 0, code: r.q.close_code, headers: mkslice(qpack.Header, 0), payload: mkslice(byte, 0)})
+        }
+        // EVQ_CONN precedes h3 state, EVQ_FIN carries no sid, and
+        // EVQ_TOKEN is a resumption detail — none reach consumers
+    }
+    return r
+}
+
+// h3_open starts a request stream: HEADERS frame carrying the
+// qpack-encoded field section; fin ends the send side (GET-style
+// requests carry no body).
+fn h3_open(h: H3, q: quic.QConn, headers: []qpack.Header, fin: int) -> HOpen {
+    o := HOpen{q: q, h: h, sid: -1, e: nil}
+    if h.closed != 0 {
+        o.e = errors.wrap("http3: connection closed", err_closed())
+        return o
+    }
+    if h.goaway != 0 {
+        o.e = errors.wrap("http3: connection draining (GOAWAY)", err_closed())
+        return o
+    }
+    if len(h.streams) >= CAP_STREAMS {
+        o.e = errors.wrap("http3: stream table full", err_cap())
+        return o
+    }
+    ve := request_header_error(headers)
+    if ve != nil {
+        o.e = ve
+        return o
+    }
+    [block, be] = qpack.encode_headers(headers)
+    if be != nil {
+        o.e = be
+        return o
+    }
+    if h.peer_max_field >= 0 && len(block) > h.peer_max_field {
+        o.e = errors.wrap("http3: request headers exceed peer limit", err_cap())
+        return o
+    }
+    [op, oe] = quic.open_stream(o.q, 0)
+    o.q = op.q
+    if oe != nil {
+        o.e = errors.wrap("http3: open request stream", oe)
+        return o
+    }
+    o.sid = op.sid
+    wire := frame_encode(F_HEADERS, block)
+    [q2, we] = quic.write_stream(o.q, o.sid, wire, fin)
+    o.q = q2
+    if we != nil {
+        o.e = errors.wrap("http3: write HEADERS", we)
+        return o
+    }
+    o.h.streams = push(o.h.streams, HStream{sid: o.sid, role: RS_REQUEST, pump: mkpump(CAP_FRAME), prebuf: mkslice(byte, 0), got_headers: 0, got_trailers: 0, fin: 0, notified: 0, declined: 0})
+    return o
+}
+
+// h3_body queues a DATA frame and the send-side FIN on a request
+// stream — the one-shot request body path.
+fn h3_body(h: H3, q: quic.QConn, sid: int, payload: []byte) -> HQ {
+    r := HQ{q: q, h: h, e: nil}
+    i := h3_find(r.h, sid)
+    if i < 0 || r.h.streams[i].role != RS_REQUEST {
+        r.e = errors.wrap("http3: invalid request stream", err_stream())
+        return r
+    }
+    wire := frame_encode(F_DATA, payload)
+    [q2, we] = quic.write_stream(r.q, sid, wire, 1)
+    r.q = q2
+    if we != nil {
+        r.e = errors.wrap("http3: write DATA", we)
+        return r
+    }
+    return r
+}
+
+// h3_abort cancels a request stream both directions — RESET_STREAM
+// on our send side, STOP_SENDING on the receive side — with the
+// same h3 error code (RFC 9114 §4.1).
+fn h3_abort(h: H3, q: quic.QConn, sid: int, code: int) -> HQ {
+    r := HQ{q: q, h: h, e: nil}
+    i := h3_find(r.h, sid)
+    if i >= 0 && r.h.streams[i].notified == 0 {
+        s := r.h.streams[i]
+        s.notified = 1
+        r.h.streams[i] = s
+    }
+    [q2, e1] = quic.reset_stream(r.q, sid, code)
+    r.q = q2
+    if e1 != nil {
+        r.e = errors.wrap("http3: reset request stream", e1)
+        return r
+    }
+    [q3, e2] = quic.stop_sending(r.q, sid, code)
+    r.q = q3
+    if e2 != nil {
+        r.e = errors.wrap("http3: stop request stream", e2)
+        return r
+    }
+    return r
+}
+
+// ---- the socket adapter -------------------------------------------------------
+// Conn is an H3 bound to quic.Conn's UDP transport — the public
+// client surface mirroring http2.Conn's shape.
+struct Conn {
+    u: quic.Conn,
+    h: H3,
+    deadline_ms: int,
+}
+
+// drive_pump moves any staged datagrams and drains transport
+// events into h3 state — every public op ends here.
+fn (c mut Conn) drive_pump() -> err {
+    pe := c.u.pump()
+    if pe != nil {
+        return pe
+    }
+    r := h3_poll(c.h, c.u.q, now_ms())
+    c.u.q = r.q
+    c.h = r.h
+    return r.e
+}
+
+// wait_conn drives the handshake until EVQ_CONN lands — events are
+// popped and dropped here since nothing pre-establishment is a
+// consumer fact.
+fn (c mut Conn) wait_conn() -> err {
+    for !c.u.established() {
+        if c.u.failed() {
+            return errors.new("http3: quic: " + c.u.err_msg())
+        }
+        if c.u.closed() {
+            return errors.wrap("http3: quic closed during handshake", err_closed())
+        }
+        rem := c.deadline_ms - now_ms()
+        if rem <= 0 {
+            return errors.new("http3: handshake deadline exceeded")
+        }
+        for true {
+            ev := c.u.next_event()
+            if ev.kind == 0 {
+                break
+            }
+        }
+        pe := c.u.poll(rem)
+        if pe != nil {
+            return pe
+        }
+    }
+    return nil
+}
+
+// await_settings drives until the peer's control-stream SETTINGS
+// has landed — a client must see it before requests go out
+// (RFC 9114 §7.2.4); missing/duplicate/misplaced settings are the
+// connection errors h3_poll raises.
+fn (c mut Conn) await_settings() -> err {
+    for c.h.got_settings == 0 {
+        if c.h.closed != 0 {
+            return errors.new("http3: " + c.h.msg)
+        }
+        if c.u.failed() {
+            return errors.new("http3: quic: " + c.u.err_msg())
+        }
+        if c.u.closed() {
+            return errors.wrap("http3: connection closed before SETTINGS", err_closed())
+        }
+        rem := c.deadline_ms - now_ms()
+        if rem <= 0 {
+            return errors.new("http3: SETTINGS deadline exceeded")
+        }
+        pe := c.u.poll(rem)
+        if pe != nil {
+            return pe
+        }
+        r := h3_poll(c.h, c.u.q, now_ms())
+        c.u.q = r.q
+        c.h = r.h
+        if r.e != nil {
+            return r.e
+        }
+    }
+    return nil
+}
+
+/// dial_udp opens an HTTP/3 connection: QUIC handshake with the h3
+/// ALPN, our control+QPACK uni streams, then the peer's SETTINGS —
+/// the conn is request-ready on return or err.
+fn dial_udp(host: str, port: int, tmo_ms: int, cfg: tls.Config) -> [own Conn, err] {
+    if tmo_ms <= 0 {
+        return nil, errors.new("http3: timeout must be positive")
+    }
+    if len(cfg.server_name) == 0 {
+        cfg.server_name = host
+    }
+    if len(cfg.alpn) == 0 {
+        cfg.alpn = push(mkslice(str, 0), ALPN_H3)
+    }
+    [u, ue] = quic.dial_udp(host, port, cfg)
+    if ue != nil {
+        return nil, ue
+    }
+    [h, he] = h3_new()
+    if he != nil {
+        u.shutdown()
+        return nil, he
+    }
+    c := new(Conn{u: u, h: h, deadline_ms: now_ms() + tmo_ms})
+    e := c.wait_conn()
+    if e != nil {
+        c.u.shutdown()
+        return nil, e
+    }
+    if c.u.alpn() != ALPN_H3 {
+        c.u.shutdown()
+        return nil, errors.new("http3: peer did not negotiate " + ALPN_H3)
+    }
+    r := h3_setup(c.h, c.u.q)
+    c.u.q = r.q
+    c.h = r.h
+    if r.e != nil {
+        c.u.shutdown()
+        return nil, r.e
+    }
+    e = c.u.pump()
+    if e != nil {
+        c.u.shutdown()
+        return nil, e
+    }
+    e = c.await_settings()
+    if e != nil {
+        c.u.shutdown()
+        return nil, e
+    }
+    return c, nil
+}
+
+/// open_stream starts a request stream — headers are the h3 field
+/// section (pseudo-headers included); end_stream closes the send
+/// side for bodiless requests.
+fn (c mut Conn) open_stream(headers: []qpack.Header, end_stream: bool) -> [int, err] {
+    fin := 0
+    if end_stream {
+        fin = 1
+    }
+    o := h3_open(c.h, c.u.q, headers, fin)
+    c.u.q = o.q
+    c.h = o.h
+    if o.e != nil {
+        return -1, o.e
+    }
+    e := c.drive_pump()
+    if e != nil {
+        return -1, e
+    }
+    return o.sid, nil
+}
+
+/// send_body queues payload as a DATA frame and ends the send side.
+fn (c mut Conn) send_body(sid: int, payload: []byte) -> err {
+    r := h3_body(c.h, c.u.q, sid, payload)
+    c.u.q = r.q
+    c.h = r.h
+    if r.e != nil {
+        return r.e
+    }
+    return c.drive_pump()
+}
+
+/// abort_stream cancels a request both directions with an h3 code.
+fn (c mut Conn) abort_stream(sid: int, code: int) -> err {
+    r := h3_abort(c.h, c.u.q, sid, code)
+    c.u.q = r.q
+    c.h = r.h
+    if r.e != nil {
+        return r.e
+    }
+    return c.drive_pump()
+}
+
+/// next_event returns the oldest consumer event, polling the
+/// transport until one is produced or the conn deadline lands.
+fn (c mut Conn) next_event() -> [Event, err] {
+    bad := empty_event()
+    for true {
+        if len(c.h.events) > 0 {
+            ev := h3_next_event(c.h)
+            c.h = h3_pop_event(c.h)
+            return ev, nil
+        }
+        if c.h.closed != 0 {
+            return bad, errors.new("http3: " + c.h.msg)
+        }
+        if c.u.failed() {
+            return bad, errors.new("http3: quic: " + c.u.err_msg())
+        }
+        if c.u.closed() {
+            return bad, errors.wrap("http3: connection closed", err_closed())
+        }
+        rem := c.deadline_ms - now_ms()
+        if rem <= 0 {
+            return bad, errors.new("http3: read deadline exceeded")
+        }
+        pe := c.u.poll(rem)
+        if pe != nil {
+            return bad, pe
+        }
+        r := h3_poll(c.h, c.u.q, now_ms())
+        c.u.q = r.q
+        c.h = r.h
+        if r.e != nil {
+            return bad, r.e
+        }
+    }
+    return bad, errors.new("http3: invalid connection state")
+}
+
+/// shutdown sends an application CONNECTION_CLOSE (H3_NO_ERROR) —
+/// close_app flushes the datagram before the socket drops — then
+/// shuts the socket. The one-shot client teardown; named shutdown
+/// because the transport calls suspend, so `close` could not
+/// satisfy io.Closer anyway.
+fn (c mut Conn) shutdown() -> err {
+    if !c.u.closed() && !c.u.failed() {
+        e := c.u.close_app(H3_NO_ERROR, "")
+        if e != nil {
+            c.u.shutdown()
+            return e
+        }
+    }
+    return c.u.shutdown()
+}

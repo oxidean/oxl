@@ -1,0 +1,241 @@
+package main
+
+// HTTP/3 frame layer unit tests — the Pump's incremental varint
+// codec, SETTINGS/GOAWAY payload handling, response/request field
+// validation, and the malformed-input negatives. The connection
+// machine itself lives in h3_conn_test.oxl; here only wire shapes.
+import "std/encoding/hex"
+
+import "std/net/http3"
+
+import "std/net/qpack"
+
+import "std/testing"
+
+fn hx(s: str) -> []byte {
+    [b, e] = hex.decode(s)
+    testing.expect(e == nil, "hx")
+    return b[0:len(b)]
+}
+
+fn test_frame_roundtrip() {
+    // HEADERS type 0x01, payload aabb → 01 02 aabb
+    wire := http3.frame_encode(http3.F_HEADERS, hx("aabb"))
+    testing.expect_eq(len(wire), 4, "headers wire len")
+    testing.expect_eq(wire[0], 1, "headers type byte")
+    testing.expect_eq(wire[1], 2, "headers len byte")
+    p := http3.mkpump(http3.CAP_FRAME)
+    po := http3.pump_feed(p, wire)
+    testing.expect_eq(po.code, 0, "headers feed clean")
+    testing.expect_eq(len(po.frames), 1, "one frame out")
+    testing.expect_eq(po.frames[0].typ, http3.F_HEADERS, "headers type")
+    testing.expect_eq(len(po.frames[0].payload), 2, "headers payload")
+    testing.expect_eq(len(po.p.buf), 0, "pump drained")
+}
+
+fn test_frame_incremental() {
+    // feed a frame one byte at a time — only the last byte completes it
+    wire := http3.frame_encode(http3.F_DATA, hx("deadbeef"))
+    p := http3.mkpump(http3.CAP_FRAME)
+    got := 0
+    i := 0
+    for i < len(wire) {
+        po := http3.pump_feed(p, wire[i:i + 1])
+        p = po.p
+        testing.expect_eq(po.code, 0, "byte feed clean")
+        if i == len(wire) - 1 {
+            testing.expect_eq(len(po.frames), 1, "frame completes on last byte")
+            got = 1
+        } else {
+            testing.expect_eq(len(po.frames), 0, "no frame before last byte")
+        }
+        i = i + 1
+    }
+    testing.expect_eq(got, 1, "frame delivered")
+}
+
+fn test_frame_multibyte_len() {
+    // a 300-byte DATA payload needs a 2-byte length varint
+    payload := mkslice(byte, 300)
+    payload[0] = 55
+    payload[299] = 66
+    wire := http3.frame_encode(http3.F_DATA, payload)
+    testing.expect_eq(wire[1] / 64, 1, "2-byte length varint")
+    p := http3.mkpump(http3.CAP_FRAME)
+    po := http3.pump_feed(p, wire)
+    testing.expect_eq(po.code, 0, "multibyte clean")
+    testing.expect_eq(len(po.frames), 1, "one multibyte frame")
+    testing.expect_eq(len(po.frames[0].payload), 300, "payload intact")
+    testing.expect_eq(po.frames[0].payload[299], 66, "last byte intact")
+}
+
+fn test_frame_multi_per_feed() {
+    // HEADERS + DATA + grease-type frame in one feed, in order
+    w := http3.frame_encode(http3.F_HEADERS, hx("00"))
+    w = catb(w, http3.frame_encode(27, hx("ff")))   // grease type 0x1b? no — just unknown
+    w = catb(w, http3.frame_encode(http3.F_DATA, hx("c0ffee")))
+    p := http3.mkpump(http3.CAP_FRAME)
+    po := http3.pump_feed(p, w)
+    testing.expect_eq(po.code, 0, "multi clean")
+    testing.expect_eq(len(po.frames), 3, "three frames out")
+    testing.expect_eq(po.frames[0].typ, http3.F_HEADERS, "first headers")
+    testing.expect_eq(po.frames[1].typ, 27, "unknown passes through")
+    testing.expect_eq(po.frames[2].typ, http3.F_DATA, "third data")
+}
+
+fn catb(a: []byte, b: []byte) -> []byte {
+    i := 0
+    for i < len(b) {
+        a = push(a, b[i])
+        i = i + 1
+    }
+    return a
+}
+
+fn test_frame_negative() {
+    // declared length over the pump cap → H3_EXCESSIVE_LOAD before buffering
+    p := http3.mkpump(8)
+    po := http3.pump_feed(p, hx("0040ff")) // DATA len=16383, cap 8
+    testing.expect_eq(po.code, http3.H3_EXCESSIVE_LOAD, "over-cap length")
+
+    // reserved frame types (RFC 9114 §7.2.6) → H3_FRAME_UNEXPECTED
+    p = http3.mkpump(http3.CAP_FRAME)
+    po = http3.pump_feed(p, hx("0200")) // 0x02 = h2 PRIORITY
+    testing.expect_eq(po.code, http3.H3_FRAME_UNEXPECTED, "reserved type 0x02")
+    p = http3.mkpump(http3.CAP_FRAME)
+    po = http3.pump_feed(p, hx("0600")) // 0x06 = h2 PING
+    testing.expect_eq(po.code, http3.H3_FRAME_UNEXPECTED, "reserved type 0x06")
+
+    // truncated payload stays buffered — no frame, no error, no panic
+    p = http3.mkpump(http3.CAP_FRAME)
+    po = http3.pump_feed(p, hx("0004dead"))
+    testing.expect_eq(po.code, 0, "truncated payload waits")
+    testing.expect_eq(len(po.frames), 0, "truncated delivers nothing")
+    testing.expect_eq(len(po.p.buf), 4, "truncated retained")
+}
+
+fn test_settings_apply() {
+    // (0x01, 0) (0x06, 4400→1024) (0x07, 0)
+    [h, e] = http3.h3_new()
+    testing.expect(e == nil, "h3_new")
+    payload := hx("01000644000700")
+    [h2, se] = http3.apply_settings(h, payload)
+    testing.expect(se == nil, "settings apply")
+    testing.expect_eq(h2.peer_max_field, 1024, "peer field cap")
+
+    // reserved identifiers are H3_SETTINGS_ERROR-class failures
+    [h3b, se2] = http3.apply_settings(h, hx("0000"))
+    testing.expect(se2 != nil, "reserved id 0x00")
+    [h4, se3] = http3.apply_settings(h3b, hx("0200"))
+    testing.expect(se3 != nil, "reserved id 0x02")
+    [h5, se4] = http3.apply_settings(h4, hx("0500"))
+    testing.expect(se4 != nil, "reserved id 0x05")
+
+    // duplicate identifier
+    [h6, se5] = http3.apply_settings(h5, hx("01000100"))
+    testing.expect(se5 != nil, "duplicate id")
+
+    // truncated value varint
+    [h7, se6] = http3.apply_settings(h6, hx("01"))
+    testing.expect(se6 != nil, "truncated settings")
+    testing.expect_eq(h7.got_settings, 0, "state unchanged")
+}
+
+fn hdr(name: str, value: str) -> qpack.Header {
+    return qpack.Header{name: name, value: value}
+}
+
+fn test_response_header_validation() {
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, hdr(":status", "200"))
+    hs = push(hs, hdr("content-length", "5"))
+    [st, e] = http3.valid_response_headers(hs, false)
+    testing.expect(e == nil && st == 200, "clean 200")
+
+    // missing :status
+    hsn := mkslice(qpack.Header, 0)
+    hsn = push(hsn, hdr("content-length", "5"))
+    [st2, e2] = http3.valid_response_headers(hsn, false)
+    testing.expect(e2 != nil && st2 == 0, "missing status rejected")
+
+    // pseudo after regular
+    hsb := mkslice(qpack.Header, 0)
+    hsb = push(hsb, hdr("content-length", "5"))
+    hsb = push(hsb, hdr(":status", "200"))
+    [st3, e3] = http3.valid_response_headers(hsb, false)
+    testing.expect(e3 != nil && st3 == 0, "late pseudo rejected")
+
+    // connection-specific header
+    hsc := mkslice(qpack.Header, 0)
+    hsc = push(hsc, hdr(":status", "200"))
+    hsc = push(hsc, hdr("connection", "keep-alive"))
+    [st4, e4] = http3.valid_response_headers(hsc, false)
+    testing.expect(e4 != nil && st4 == 0, "connection header rejected")
+
+    // trailers forbid pseudo-headers entirely
+    hst := mkslice(qpack.Header, 0)
+    hst = push(hst, hdr(":status", "200"))
+    [st5, e5] = http3.valid_response_headers(hst, true)
+    testing.expect(e5 != nil && st5 == 0, "trailer pseudo rejected")
+
+    // :status must be exactly three digits
+    hss := mkslice(qpack.Header, 0)
+    hss = push(hss, hdr(":status", "20"))
+    [st6, e6] = http3.valid_response_headers(hss, false)
+    testing.expect(e6 != nil && st6 == 0, "short status rejected")
+
+    // 1xx status is valid as an interim response
+    hsi := mkslice(qpack.Header, 0)
+    hsi = push(hsi, hdr(":status", "103"))
+    [st7, e7] = http3.valid_response_headers(hsi, false)
+    testing.expect(e7 == nil && st7 == 103, "interim 103 allowed")
+}
+
+fn test_request_header_validation() {
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, hdr(":method", "GET"))
+    hs = push(hs, hdr(":scheme", "https"))
+    hs = push(hs, hdr(":path", "/"))
+    hs = push(hs, hdr(":authority", "example.com"))
+    e := http3.request_header_error(hs)
+    testing.expect(e == nil, "clean request")
+
+    // missing :path
+    hsb := mkslice(qpack.Header, 0)
+    hsb = push(hsb, hdr(":method", "GET"))
+    hsb = push(hsb, hdr(":scheme", "https"))
+    hsb = push(hsb, hdr(":authority", "example.com"))
+    e = http3.request_header_error(hsb)
+    testing.expect(e != nil, "missing :path rejected")
+
+    // duplicate pseudo
+    hsd := mkslice(qpack.Header, 0)
+    hsd = push(hsd, hdr(":method", "GET"))
+    hsd = push(hsd, hdr(":method", "POST"))
+    hsd = push(hsd, hdr(":scheme", "https"))
+    hsd = push(hsd, hdr(":path", "/"))
+    hsd = push(hsd, hdr(":authority", "x"))
+    e = http3.request_header_error(hsd)
+    testing.expect(e != nil, "duplicate :method rejected")
+
+    // connection-specific request header
+    hsc := mkslice(qpack.Header, 0)
+    hsc = push(hsc, hdr(":method", "GET"))
+    hsc = push(hsc, hdr(":scheme", "https"))
+    hsc = push(hsc, hdr(":path", "/"))
+    hsc = push(hsc, hdr(":authority", "x"))
+    hsc = push(hsc, hdr("transfer-encoding", "chunked"))
+    e = http3.request_header_error(hsc)
+    testing.expect(e != nil, "transfer-encoding rejected")
+}
+
+fn main() {
+    test_frame_roundtrip()
+    test_frame_incremental()
+    test_frame_multibyte_len()
+    test_frame_multi_per_feed()
+    test_frame_negative()
+    test_settings_apply()
+    test_response_header_validation()
+    test_request_header_validation()
+}

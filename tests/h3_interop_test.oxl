@@ -1,0 +1,278 @@
+package main
+
+// HTTP/3 interop test — the oxl h3 client against a real aioquic
+// server (tests/h3_server.py, pinned aioquic==1.9.2). Exercises the
+// full path: QUIC handshake with ALPN "h3", uni-stream setup +
+// SETTINGS exchange, request HEADERS, DATA bodies both directions,
+// trailers, GOAWAY, and the http.Client "3" selection path.
+//
+// run.sh provides OXL_H3_PORT; the server cert chains to
+// tests/tls/ca.pem with SAN localhost/127.0.0.1.
+import "std/crypto/x509"
+
+import "std/errors"
+
+import "std/net/http"
+
+import "std/net/http3"
+
+import "std/net/qpack"
+
+import "std/net/tls"
+
+import "std/os"
+
+import "std/testing"
+
+// read_file retries the builtin read — under the --test runner's
+// spawned thread pool a relative-path fopen occasionally comes back
+// empty; a few quick retries absorb the flake (files themselves are
+// verified intact).
+fn read_file(path: str) -> str {
+    i := 0
+    s := ""
+    for i < 10 && len(s) == 0 {
+        s = os.readfile_(path)
+        i = i + 1
+    }
+    return s
+}
+
+fn test_roots() -> x509.Roots {
+    roots := x509.Roots{cas: nil}
+    text := read_file("tests/tls/ca.pem")
+    [n, re] = roots.load_pem(text)
+    testing.expect(re == nil && n == 1, "ca load n=" + itoa(n) + " len=" + itoa(len(text)) + " re=" + errors.msg(re))
+    return roots
+}
+
+fn h3cfg() -> tls.Config {
+    cfg := tls.default_cfg()
+    cfg.roots = test_roots()
+    cfg.server_name = "localhost"
+    return cfg
+}
+
+fn port() -> int {
+    return atoi(os.getenv("OXL_H3_PORT"))
+}
+
+fn get_headers(path: str) -> []qpack.Header {
+    hs := mkslice(qpack.Header, 0)
+    hs = push(hs, qpack.Header{name: ":method", value: "GET"})
+    hs = push(hs, qpack.Header{name: ":scheme", value: "https"})
+    hs = push(hs, qpack.Header{name: ":path", value: path})
+    hs = push(hs, qpack.Header{name: ":authority", value: "localhost"})
+    return hs
+}
+
+// Resp accumulates one request's events until its fin.
+struct Resp {
+    status: int,
+    headers: []qpack.Header,
+    body: []byte,
+    trailers: []qpack.Header,
+    goaway: int,
+    reset_code: int,
+    done: int,
+}
+
+// collect drives next_event until the request stream finishes
+// (fin on any event, reset, or conn close) — bounds the wait at
+// ~30 polls on top of the conn's own deadline.
+fn collect(c: mut http3.Conn, sid: int) -> Resp {
+    r := Resp{status: 0, headers: mkslice(qpack.Header, 0), body: mkslice(byte, 0), trailers: mkslice(qpack.Header, 0), goaway: -1, reset_code: -1, done: 0}
+    spins := 0
+    for r.done == 0 && spins < 400 {
+        spins = spins + 1
+        [ev, e] = c.next_event()
+        if e != nil {
+            r.done = 1
+            break
+        }
+        if ev.kind == http3.EV_GOAWAY {
+            r.goaway = ev.code
+            continue
+        }
+        if ev.stream_id != sid {
+            continue
+        }
+        if ev.kind == http3.EV_HEADERS {
+            if ev.trailers != 0 {
+                r.trailers = ev.headers
+            } else {
+                r.status = ev.code
+                r.headers = ev.headers
+            }
+            if ev.fin != 0 {
+                r.done = 1
+            }
+        } else if ev.kind == http3.EV_DATA {
+            i := 0
+            for i < len(ev.payload) {
+                r.body = push(r.body, ev.payload[i])
+                i = i + 1
+            }
+            if ev.fin != 0 {
+                r.done = 1
+            }
+        } else if ev.kind == http3.EV_FIN {
+            r.done = 1
+        } else if ev.kind == http3.EV_RESET {
+            r.reset_code = ev.code
+            r.done = 1
+        } else if ev.kind == http3.EV_CLOSE {
+            r.done = 1
+        }
+    }
+    return r
+}
+
+fn dial() -> [own http3.Conn, err] {
+    return http3.dial_udp("127.0.0.1", port(), 10000, h3cfg())
+}
+
+fn test_h3_interop_get() {
+    [c, e] = dial()
+    testing.expect(e == nil, "dial")
+    testing.expect(c != nil, "conn")
+    [sid, oe] = c.open_stream(get_headers("/"), true)
+    testing.expect(oe == nil, "open")
+    r := collect(c, sid)
+    testing.expect_eq(r.done, 1, "response complete")
+    testing.expect_eq(r.status, 200, "status 200")
+    testing.expect_eq(len(r.body), 8, "body len")
+    testing.expect_eq(r.reset_code, -1, "no reset")
+    se := c.shutdown()
+    testing.expect(se == nil, "shutdown")
+}
+
+fn test_h3_interop_echo() {
+    [c, e] = dial()
+    testing.expect(e == nil, "dial")
+    hs := get_headers("/echo")
+    hs[0].value = "POST"
+    hs = push(hs, qpack.Header{name: "content-length", value: "9"})
+    [sid, oe] = c.open_stream(hs, false)
+    testing.expect(oe == nil, "open")
+    se := c.send_body(sid, "echo me!!" as []byte)
+    testing.expect(se == nil, "send_body")
+    r := collect(c, sid)
+    testing.expect_eq(r.done, 1, "echo complete")
+    testing.expect_eq(r.status, 200, "echo 200")
+    testing.expect(r.body as str == "echo me!!", "echo body")
+    se2 := c.shutdown()
+    testing.expect(se2 == nil, "shutdown")
+}
+
+fn test_h3_interop_trailers() {
+    [c, e] = dial()
+    testing.expect(e == nil, "dial")
+    [sid, oe] = c.open_stream(get_headers("/trailers"), true)
+    testing.expect(oe == nil, "open")
+    r := collect(c, sid)
+    testing.expect_eq(r.done, 1, "trailers complete")
+    testing.expect_eq(r.status, 200, "trailers 200")
+    testing.expect(r.body as str == "abc", "trailers body")
+    testing.expect_eq(len(r.trailers), 1, "one trailer")
+    testing.expect(r.trailers[0].name == "x-trailer" && r.trailers[0].value == "yes", "trailer field")
+    se := c.shutdown()
+    testing.expect(se == nil, "shutdown")
+}
+
+fn test_h3_interop_status404() {
+    [c, e] = dial()
+    testing.expect(e == nil, "dial")
+    [sid, oe] = c.open_stream(get_headers("/status404"), true)
+    testing.expect(oe == nil, "open")
+    r := collect(c, sid)
+    testing.expect_eq(r.status, 404, "404 status")
+    testing.expect(r.body as str == "not found", "404 body")
+    se := c.shutdown()
+    testing.expect(se == nil, "shutdown")
+}
+
+fn test_h3_interop_big() {
+    [c, e] = dial()
+    testing.expect(e == nil, "dial")
+    [sid, oe] = c.open_stream(get_headers("/big"), true)
+    testing.expect(oe == nil, "open")
+    r := collect(c, sid)
+    testing.expect_eq(r.done, 1, "big complete")
+    testing.expect_eq(r.status, 200, "big 200")
+    testing.expect_eq(len(r.body), 204800, "big body 200KB")
+    i := 0
+    ok := 1
+    for i < len(r.body) {
+        if r.body[i] != 98 {
+            ok = 0
+        }
+        i = i + 1
+    }
+    testing.expect_eq(ok, 1, "big body all 'b'")
+    se := c.shutdown()
+    testing.expect(se == nil, "shutdown")
+}
+
+fn test_h3_interop_goaway() {
+    [c, e] = dial()
+    testing.expect(e == nil, "dial")
+    [sid, oe] = c.open_stream(get_headers("/goaway"), true)
+    testing.expect(oe == nil, "open")
+    r := collect(c, sid)
+    testing.expect_eq(r.done, 1, "goaway response complete")
+    testing.expect_eq(r.status, 200, "goaway 200")
+    testing.expect(r.body as str == "hello h3", "goaway body")
+    se := c.shutdown()
+    testing.expect(se == nil, "shutdown")
+}
+
+fn test_http_client_h3() {
+    cl := http.new_client(10000)
+    cl.tlscfg = h3cfg()
+    req := http.request_get("https://localhost:" + itoa(port()) + "/")
+    req.http_version = "3"
+    req.proxy = "direct"
+    [resp, e] = cl.do(req)
+    testing.expect(e == nil, "client do")
+    testing.expect_eq(resp.status, 200, "client 200")
+    testing.expect(resp.body == "hello h3", "client body")
+    testing.expect(resp.chunked == false, "no chunked on h3")
+
+    // POST echo through the client path
+    req2 := http.request_post("https://localhost:" + itoa(port()) + "/echo", "text/plain", "post-body")
+    req2.http_version = "3"
+    req2.proxy = "direct"
+    [resp2, e2] = cl.do(req2)
+    testing.expect(e2 == nil, "client post")
+    testing.expect_eq(resp2.status, 200, "post 200")
+    testing.expect(resp2.body == "post-body", "post echo")
+
+    // trailers through the client path
+    req3 := http.request_get("https://localhost:" + itoa(port()) + "/trailers")
+    req3.http_version = "3"
+    req3.proxy = "direct"
+    [resp3, e3] = cl.do(req3)
+    testing.expect(e3 == nil, "client trailers")
+    testing.expect_eq(resp3.status, 200, "trailers 200")
+    testing.expect_eq(len(resp3.trailers), 1, "client trailer count")
+    testing.expect(resp3.trailers[0].name == "x-trailer", "client trailer name")
+}
+
+fn test_h3_negative() {
+    // cleartext URL through the h3 path is rejected before dialing
+    cl := http.new_client(10000)
+    req := http.request_get("http://localhost:" + itoa(port()) + "/")
+    req.http_version = "3"
+    req.proxy = "direct"
+    [_, e] = cl.do(req)
+    testing.expect(e != nil, "http URL over h3 rejected")
+
+    // wrong server name — the cert is localhost/127.0.0.1
+    cfg := h3cfg()
+    cfg.server_name = "wrong.invalid"
+    [_, de] = http3.dial_udp("127.0.0.1", port(), 5000, cfg)
+    testing.expect(de != nil, "bad server name rejected")
+}
+
+fn main() {}

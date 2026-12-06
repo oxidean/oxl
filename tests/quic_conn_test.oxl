@@ -215,6 +215,11 @@ fn test_conn_handshake_replay() {
                 continue
             }
             off = off + xpk.pkt_len
+            // RFC 9000 §7.3: once the server's first Initial lands,
+            // every packet we send must carry ITS scid — misaddressed
+            // packets get dropped by real peers (this regressed
+            // silently: replay peers never checked the field)
+            testing.expect(quic.bequal(xpk.dcid, scid), "client pkt dcid adopted")
             k := q.ktx[quic.SP_INITIAL]
             if xpk.ptype == quic.PT_HANDSHAKE {
                 k = q.ktx[quic.SP_HANDSHAKE]

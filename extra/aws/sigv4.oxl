@@ -20,6 +20,8 @@ import "std/encoding/hex"
 
 import "std/net/http"
 
+import "std/net/url"
+
 /// lwr lowercases ASCII — header names canonicalize lowercase.
 fn lwr(s: str) -> str {
     b := s as []byte
@@ -90,11 +92,24 @@ fn canonical_query(q: str) -> str {
             continue
         }
         eq := find(p, "=")
-        if eq < 0 {
-            ps = push(ps, Pair{k: uri_encode(p), v: ""})
-        } else {
-            ps = push(ps, Pair{k: uri_encode(substr(p, 0, eq)), v: uri_encode(substr(p, eq + 1, len(p)))})
+        raw_k := p
+        raw_v := ""
+        if eq >= 0 {
+            raw_k = substr(p, 0, eq)
+            raw_v = substr(p, eq + 1, len(p))
         }
+        // params may arrive pre-encoded — decode once before the
+        // SigV4 encode or %XX double-encodes into a signature the
+        // wire request-target never matches
+        [dk, e1] = url.queryunescape(raw_k)
+        if e1 != nil {
+            dk = raw_k
+        }
+        [dv, e2] = url.queryunescape(raw_v)
+        if e2 != nil {
+            dv = raw_v
+        }
+        ps = push(ps, Pair{k: uri_encode(dk), v: uri_encode(dv)})
     }
     sort.sortfn(ps, pair_lt)
     out := ""
@@ -113,6 +128,13 @@ fn canonical_query(q: str) -> str {
 /// list out of canon_headers (multi-returns are [T, err] only).
 struct CanonH { block: str, signed: str }
 
+/// client_managed_header mirrors http.Client's managed set — the
+/// client owns these names on the wire, so a signed caller copy
+/// diverges the signature from what AWS sees.
+fn client_managed_header(n: str) -> bool {
+    return n == "connection" || n == "content-length" || n == "transfer-encoding" || n == "keep-alive" || n == "upgrade" || n == "te" || n == "trailer" || n == "proxy-authorization" || n == "proxy-connection"
+}
+
 /// canon_headers produces the canonical-headers block plus the signed
 /// header list. `host` (the URL authority) is folded in here — the
 /// http client owns the wire Host header, but SigV4 still signs it.
@@ -122,23 +144,36 @@ fn canon_headers(host: str, headers: []http.Header) -> CanonH {
     i := 0
     for i < len(headers) {
         n := lwr(strings.trim(headers[i].name))
-        if n == "host" {
-            // caller-supplied host never wins — client-managed
-            continue
+        // caller-supplied managed names never sign — the client owns
+        // them on the wire
+        if n != "host" && !client_managed_header(n) {
+            ps = push(ps, Pair{k: n, v: minify_hdr(headers[i].value)})
         }
-        ps = push(ps, Pair{k: n, v: minify_hdr(headers[i].value)})
         i = i + 1
     }
     sort.sortfn(ps, pair_lt)
+    // fold same-name headers into one comma-joined value — AWS
+    // canonicalizes a unique-name list
+    ded := mkslice(Pair, 0)
+    i = 0
+    for i < len(ps) {
+        p := ps[i]
+        for i + 1 < len(ps) && ps[i + 1].k == p.k {
+            p.v = p.v + "," + ps[i + 1].v
+            i = i + 1
+        }
+        ded = push(ded, p)
+        i = i + 1
+    }
     block := ""
     signed := ""
     i = 0
-    for i < len(ps) {
-        block = block + ps[i].k + ":" + ps[i].v + "\n"
+    for i < len(ded) {
+        block = block + ded[i].k + ":" + ded[i].v + "\n"
         if i > 0 {
             signed = signed + ";"
         }
-        signed = signed + ps[i].k
+        signed = signed + ded[i].k
         i = i + 1
     }
     return CanonH{block: block, signed: signed}

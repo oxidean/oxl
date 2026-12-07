@@ -14,6 +14,8 @@ import "std/net/http"
 
 import "std/net/url"
 
+import "std/unicode/utf8"
+
 import "std/encoding/json"
 
 import "std/slices"
@@ -81,23 +83,33 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
     if u.secure == 0 && u.port != 80 || u.secure != 0 && u.port != 443 {
         host = u.host + ":" + itoa(u.port)
     }
-    upath := path
-    if len(upath) <= 1 {
-        // "", "/" — sign the endpoint's own path so an override
-        // carrying a prefix (…/emulator) still matches the wire
-        upath = u.path
-        // u.path may itself carry a query for exotic endpoints
-        q := find(upath, "?")
-        if q >= 0 {
-            if len(qstr) == 0 {
-                qstr = substr(upath, q + 1, len(upath))
-            }
-            upath = substr(upath, 0, q)
+    upath := u.path
+    // u.path may itself carry a query for exotic endpoints — fold it
+    // into the signed/sent query, keep only the path prefix
+    q := find(upath, "?")
+    if q >= 0 {
+        if len(qstr) == 0 {
+            qstr = substr(upath, q + 1, len(upath))
         }
+        upath = substr(upath, 0, q)
     }
-    full := ep
+    extra := ""
+    if len(path) > 1 {
+        // REST-family callers sign a path joined under the endpoint's
+        // prefix — it must reach the wire the same way it signs
+        extra = path
+    }
+    upath = upath + extra
+    // rebuild the URL from the endpoint minus its embedded query so
+    // the wire request-target matches the signed canonical query
+    base := ep
+    eq := find(base, "?")
+    if eq >= 0 {
+        base = substr(base, 0, eq)
+    }
+    full := base + extra
     if len(qstr) > 0 {
-        full = ep + "?" + qstr
+        full = full + "?" + qstr
     }
     signed := sign_headers(s.cred, region_or(s.cfg), service, "POST", upath, qstr, host, headers, body, now_ms() / 1000)
     req := http.Request{method: "POST", url: full, headers: signed, body: body, redirects: 0, decompress: false, proxy: "", http_version: ""}
@@ -119,13 +131,29 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
     return bad, errors.new("aws: unreachable retry loop")
 }
 
+/// aws_code_normalize reduces an AWS error-type token to the bare
+/// code: strips a namespace prefix (ns#Code) and the trailing
+/// ":detail" suffix x-amzn-errortype can carry.
+fn aws_code_normalize(code: str) -> str {
+    c := code
+    hash := find(c, "#")
+    if hash >= 0 {
+        c = substr(c, hash + 1, len(c))
+    }
+    colon := find(c, ":")
+    if colon >= 0 {
+        c = substr(c, 0, colon)
+    }
+    return c
+}
+
 /// is_throttle_code reports whether an AWS error code asks for a
 /// retry — shared by both protocol classifiers.
 fn is_throttle_code(code: str) -> bool {
     if strings.contains(code, "Throttling") {
         return true
     }
-    return code == "RequestLimitExceeded" || code == "ProvisionedThroughputExceededException" || code == "LimitExceededException" || code == "PriorRequestNotComplete" || code == "TransactionInProgressException" || code == "RequestThrottledException"
+    return code == "RequestLimitExceeded" || code == "ProvisionedThroughputExceededException" || code == "LimitExceededException" || code == "PriorRequestNotComplete" || code == "TransactionInProgressException" || code == "RequestThrottledException" || code == "ThrottledException" || code == "RequestThrottled" || code == "TooManyRequestsException" || code == "SlowDown" || code == "BandwidthLimitExceeded" || code == "EC2ThrottledException"
 }
 
 /// form_encode renders the query-protocol body: Action + Version +
@@ -285,11 +313,53 @@ fn xml_unescape(s: str) -> str {
                 i = i + 6
                 continue
             }
+            if i + 2 < len(s) && byteat(s, i + 1) == 35 {
+                // numeric character reference &#NN; or &#xHH;
+                j := i + 2
+                base := 10
+                if j < len(s) && (byteat(s, j) == 120 || byteat(s, j) == 88) {
+                    base = 16
+                    j = j + 1
+                }
+                cp := 0
+                nd := 0
+                for j < len(s) && byteat(s, j) != 59 {
+                    d := ent_digit(byteat(s, j), base)
+                    if d < 0 {
+                        break
+                    }
+                    cp = cp * base + d
+                    j = j + 1
+                    nd = nd + 1
+                }
+                if nd > 0 && j < len(s) && byteat(s, j) == 59 {
+                    out = out + utf8.encode(cp)
+                    i = j + 1
+                    continue
+                }
+            }
         }
         out = out + substr(s, i, i + 1)
         i = i + 1
     }
     return out
+}
+
+/// ent_digit parses one decimal or hex digit of a numeric character
+/// reference — -1 when c is not a digit of the base.
+fn ent_digit(c: int, base: int) -> int {
+    d := -1
+    if c >= 48 && c <= 57 {
+        d = c - 48
+    } else if c >= 97 && c <= 102 {
+        d = c - 87
+    } else if c >= 65 && c <= 70 {
+        d = c - 55
+    }
+    if d < 0 || d >= base {
+        return -1
+    }
+    return d
 }
 
 /// query_error parses the query-protocol error shape
@@ -356,11 +426,7 @@ fn json_retryable(status: int, body: str, headers: []http.Header) -> bool {
                 code = t.s
             }
         }
-        hash := find(code, "#")
-        if hash >= 0 {
-            code = substr(code, hash + 1, len(code))
-        }
-        return is_throttle_code(code)
+        return is_throttle_code(aws_code_normalize(code))
     }
     return false
 }
@@ -390,10 +456,7 @@ fn json_error(service: str, status: int, headers: []http.Header, body: str) -> e
     if m != nil {
         msg = m.s
     }
-    hash := find(code, "#")
-    if hash >= 0 {
-        code = substr(code, hash + 1, len(code))
-    }
+    code = aws_code_normalize(code)
     if len(code) == 0 {
         code = "HTTP " + itoa(status)
     }
@@ -420,7 +483,12 @@ fn (s ref Sess) json10_call(service: str, target_prefix: str, op: str, payload: 
         return nil, e
     }
     if resp.status >= 200 && resp.status < 300 {
-        return json.jparse(resp.body), nil
+        j := json.jparse(resp.body)
+        tb := strings.trim(resp.body)
+        if j != nil && j.kind == 0 && len(tb) > 0 && tb != "null" {
+            return nil, aws_error(service, resp.status, "SerializationError", "aws: " + service + " response body is not valid JSON", "")
+        }
+        return j, nil
     }
     return nil, json_error(service, resp.status, resp.headers, resp.body)
 }

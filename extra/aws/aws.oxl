@@ -232,7 +232,10 @@ fn resolve_credentials(cfg: Config) -> [Credentials, err] {
     path := creds_file_path(os.getenv)
     text := ""
     if len(path) > 0 && os.exists(path) {
-        [t, _te] = read_text(path)
+        [t, te] = read_text(path)
+        if te != nil {
+            return Credentials{access_key: "", secret_key: "", session_token: "", source: ""}, errors.new("aws: credentials: reading " + path + ": " + errors.msg(te))
+        }
         text = t
     }
     return resolve_with(cfg, os.getenv, path, text)

@@ -122,9 +122,29 @@ fn test_sigv4_query_sorted() {
     q := aws.canonical_query("b=2&a=1&a=0")
     testing.expect(q == "a=0&a=1&b=2", "canonical query sort")
     q2 := aws.canonical_query("x=a%20b&y=z")
-    testing.expect(q2 == "x=a%2520b&y=z", "query re-encodes")
+    testing.expect(q2 == "x=a%20b&y=z", "query decodes then encodes")
+    q3 := aws.canonical_query("x=a b&y=z+w")
+    testing.expect(q3 == "x=a%20b&y=z%20w", "raw query encodes")
     p := aws.encode_path("/a b/c-d")
     testing.expect(p == "/a%20b/c-d", "path encode keeps slash")
+}
+
+fn test_errtype_normalize() {
+    testing.expect(aws.aws_code_normalize("ConditionalCheckFailedException:") == "ConditionalCheckFailedException", "strip colon suffix")
+    testing.expect(aws.aws_code_normalize("com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException") == "ProvisionedThroughputExceededException", "strip namespace")
+    testing.expect(aws.aws_code_normalize("ns#ThrottlingException:detail") == "ThrottlingException", "strip both")
+    testing.expect(aws.is_throttle_code(aws.aws_code_normalize("ProvisionedThroughputExceededException:")) == true, "throttle retry after normalize")
+    testing.expect(aws.is_throttle_code("TooManyRequestsException") == true, "throttle TooManyRequests")
+    testing.expect(aws.is_throttle_code("SlowDown") == true, "throttle SlowDown")
+    hs := mkslice(http.Header, 3)
+    hs[0] = http.Header{name: "X-Accept", value: "a"}
+    hs[1] = http.Header{name: "x-accept", value: "b"}
+    hs[2] = http.Header{name: "Connection", value: "close"}
+    ch := aws.canon_headers("example.com", hs)
+    testing.expect(ch.block == "host:example.com\nx-accept:a,b\n", "canon dedupes + drops managed")
+    testing.expect(ch.signed == "host;x-accept", "signed unique names")
+    u := aws.xml_unescape("a &#65; &#x42; &amp; c &#x263A;")
+    testing.expect(u == "a A B & c ☺", "numeric entities decode")
 }
 
 fn test_amzdate() {

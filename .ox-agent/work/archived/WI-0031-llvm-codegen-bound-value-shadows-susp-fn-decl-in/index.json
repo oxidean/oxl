@@ -2,10 +2,10 @@
   "schema_version": 1,
   "id": "WI-0031",
   "title": "llvm codegen: bound value shadows susp fn decl in callee position (#283)",
-  "state": "shipping",
+  "state": "archived",
   "profile": "normal",
   "current_stage": "shipping",
   "created_at": "2026-12-05T22:32:41Z",
-  "updated_at": "2026-12-05T23:16:23Z",
+  "updated_at": "2026-12-07T02:08:55Z",
   "git_baseline": "14a950e484b12a6af688972cbedf6f9da0fecd0e"
 }

@@ -233,7 +233,9 @@ fn resolve_credentials(cfg: Config) -> [Credentials, err] {
     text := ""
     if len(path) > 0 && os.exists(path) {
         // the file leg only answers when static and env can't — an
-        // unreadable file must not shadow higher-precedence creds
+        // unreadable file must not shadow higher-precedence creds.
+        // `need` mirrors resolve_with's static/env leg-entry tests —
+        // keep them in sync if the chain's precedence moves
         need := true
         if len(cfg.access_key) > 0 || len(cfg.secret_key) > 0 {
             need = false

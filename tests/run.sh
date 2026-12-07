@@ -3410,7 +3410,7 @@ echo "== extras: aws sdk =="
 # through a capture transport, attr-value round-trips, typed errors,
 # and retry/backoff — all offline, no emulator.
 out=$("$TB/tests__extra_aws$EXE")
-for t in test_sigv4_postvanilla test_sigv4_keychain test_sigv4_query_sorted test_errtype_normalize test_amzdate test_creds_static_wins test_creds_env_beats_file test_creds_file test_creds_errors test_form_encode test_sns_create_topic test_sns_publish_subscribe_list test_sqs_flow test_attrv_roundtrip test_ddb_requests test_ddb_cond_and_update test_query_error test_retry test_backoff test_endpoint_default; do
+for t in test_sigv4_postvanilla test_sigv4_keychain test_sigv4_query_sorted test_errtype_normalize test_send_url_shapes test_amzdate test_creds_static_wins test_creds_env_beats_file test_creds_file test_creds_errors test_form_encode test_sns_create_topic test_sns_publish_subscribe_list test_sqs_flow test_attrv_roundtrip test_ddb_requests test_ddb_cond_and_update test_query_error test_retry test_backoff test_endpoint_default; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL extra/aws: $out"; exit 1; }
 done
 # the service packages also compile standalone inside the extra module

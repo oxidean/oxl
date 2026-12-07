@@ -83,17 +83,15 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
     if u.secure == 0 && u.port != 80 || u.secure != 0 && u.port != 443 {
         host = u.host + ":" + itoa(u.port)
     }
-    upath := u.path
     // u.path may itself carry a query for exotic endpoints — merge it
-    // into the signed/sent query, keep only the path prefix
-    q := find(upath, "?")
+    // into the signed/sent query
+    q := find(u.path, "?")
     if q >= 0 {
         if len(qstr) == 0 {
-            qstr = substr(upath, q + 1, len(upath))
+            qstr = substr(u.path, q + 1, len(u.path))
         } else {
-            qstr = qstr + "&" + substr(upath, q + 1, len(upath))
+            qstr = qstr + "&" + substr(u.path, q + 1, len(u.path))
         }
-        upath = substr(upath, 0, q)
     }
     extra := ""
     if len(path) > 1 {
@@ -102,13 +100,18 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
         extra = path
     }
     // rebuild the URL from the endpoint minus a path-embedded query —
-    // a '?' inside the authority (no '/' after scheme://) belongs to
-    // the host token parse_url already absorbed, so leave it alone
+    // a '?' inside the authority (no '/' between the authority and the
+    // '?') belongs to the host token parse_url already absorbed, so
+    // leave it alone
     base := ep
     eq := find(base, "?")
     if eq >= 0 {
-        ds := find(base, "//")
-        if ds >= 0 && find(substr(base, ds + 2, eq), "/") >= 0 {
+        ds := find(base, "://")
+        start := 0
+        if ds >= 0 {
+            start = ds + 3
+        }
+        if find(substr(base, start, eq), "/") >= 0 {
             base = substr(base, 0, eq)
         }
     }
@@ -120,7 +123,7 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
     // will be — derive it from the built URL so the two can never
     // diverge (a "/" endpoint prefix must not sign "//x" for "/x")
     [fu, _fe] = http.parse_url(full)
-    upath = fu.path
+    upath := fu.path
     q2 := find(upath, "?")
     if q2 >= 0 {
         upath = substr(upath, 0, q2)

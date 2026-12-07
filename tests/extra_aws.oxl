@@ -147,6 +147,47 @@ fn test_errtype_normalize() {
     testing.expect(u == "a A B & c ☺", "numeric entities decode")
 }
 
+fn test_send_url_shapes() {
+    hs := mkslice(http.Header, 0)
+    cap_reset()
+    cap_script(200, "<OK/>")
+    s := mk_sess()
+    // root endpoint + a REST-style path joins without a double slash
+    [_r1, e1] = s.send("svc", "/v1/q", "", hs, "", aws.query_retryable)
+    testing.expect(e1 == nil, "send err")
+    testing.expect(CAP.reqs[0].url == "http://localhost:4566/v1/q", "root endpoint join")
+    // a prefixed emulator endpoint keeps the prefix on the wire
+    c2 := aws.new_config("us-east-1")
+    c2.endpoint = "http://localhost:4566/emu"
+    s2 := aws.new_session_cred(c2, aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"})
+    s2.t = FakeT{id: 2}
+    cap_reset()
+    cap_script(200, "<OK/>")
+    [_r2, e2] = s2.send("svc", "/v1/q", "", hs, "", aws.query_retryable)
+    testing.expect(e2 == nil, "send2 err")
+    testing.expect(CAP.reqs[0].url == "http://localhost:4566/emu/v1/q", "prefixed endpoint join")
+    // an endpoint-embedded query merges with the caller's query
+    c3 := aws.new_config("us-east-1")
+    c3.endpoint = "http://localhost:4566/emu?b=2"
+    s3 := aws.new_session_cred(c3, aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"})
+    s3.t = FakeT{id: 3}
+    cap_reset()
+    cap_script(200, "<OK/>")
+    [_r3, e3] = s3.send("svc", "/", "a=1", hs, "", aws.query_retryable)
+    testing.expect(e3 == nil, "send3 err")
+    testing.expect(CAP.reqs[0].url == "http://localhost:4566/emu?a=1&b=2", "merged endpoint query")
+    // a scheme-less endpoint folds a path-embedded query the same way
+    c4 := aws.new_config("us-east-1")
+    c4.endpoint = "localhost:4566/p?x=1"
+    s4 := aws.new_session_cred(c4, aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"})
+    s4.t = FakeT{id: 4}
+    cap_reset()
+    cap_script(200, "<OK/>")
+    [_r4, e4] = s4.send("svc", "/v1", "", hs, "", aws.query_retryable)
+    testing.expect(e4 == nil, "send4 err")
+    testing.expect(CAP.reqs[0].url == "localhost:4566/p/v1?x=1", "schemeless query fold")
+}
+
 fn test_amzdate() {
     testing.expect(aws.amz_date(0) == "19700101T000000Z", "epoch 0")
     testing.expect(aws.amz_date(1440938160) == "20150830T123600Z", "vector date")

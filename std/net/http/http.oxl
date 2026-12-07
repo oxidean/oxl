@@ -11,6 +11,9 @@ package http
 // Resp — the status becomes the response's HTTP status line and the body
 // is sent as text/plain. Client side: `get`/`post` or a `Client` with a
 // dial/read budget; `https://` URLs dial TLS through std/net/tls (X7).
+// Requests needing caller headers — auth, X-Amz-Target, conditional or
+// idempotency headers — are built with `build_request`/`request_get`/
+// `request_post` and dispatched through `Client.do` (client.oxl).
 import "std/net"
 
 import "std/errors"
@@ -456,6 +459,8 @@ fn new_client(tmo: int) -> Client {
 /// `new_client` value behaves exactly as it always has. The ctype
 /// argument lands as a content-type header (CR/LF in it is dropped,
 /// same as before — header injection isn't a formatting choice).
+/// Callers needing headers beyond content-type build a Request with
+/// `build_request` and call `do` directly.
 fn (cl ref Client) request(method: str, url: str, ctype: str, body: str) -> [Resp, err] {
     bad := Resp{status: 0, body: "", ctype: ""}
     req := Request{method: method, url: url, headers: mkslice(Header, 0), body: body, redirects: 0, decompress: false, proxy: "direct", http_version: ""}

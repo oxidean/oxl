@@ -453,6 +453,62 @@ fn main() {
     expect(http.is_loopback_host("127.1") == false, "127.1 shorthand not loopback")
     expect(http.is_loopback_host("localhost.evil.com") == false, "localhost suffix not loopback")
 
+    // -- build_request: caller headers under legacy defaults --------
+    // the issue #298 surface — header-driven APIs need arbitrary
+    // caller headers; the builder pins the flat-API policy (no
+    // redirect follow, no decompression ad, direct connect)
+    bhs := mkslice(http.Header, 0)
+    bhs = push(bhs, http.Header{name: "x-amz-target", value: "DynamoDB_20120810.ListTables"})
+    bhs = push(bhs, http.bearer_auth("sigv4-token"))
+    bhs = push(bhs, http.Header{name: "x-custom", value: "probe-2"})
+    brq := http.build_request("GET", base + "/hdrcheck", bhs, "")
+    [rb, eb] = cl.do(brq)
+    ck(eb, "build_request get")
+    expect(rb.status == 200, "build_request status")
+    expect(find(rb.body, "x-amz-target: DynamoDB_20120810.ListTables") >= 0, "x-amz-target on wire")
+    expect(find(rb.body, "authorization: Bearer sigv4-token") >= 0, "bearer via build_request")
+    expect(find(rb.body, "x-custom: probe-2") >= 0, "custom header via build_request")
+    expect(find(rb.body, "host: 127.0.0.1:" + itoa(PORT)) >= 0, "managed host still set")
+    expect(find(rb.body, "connection: close") >= 0, "managed connection still set")
+    expect(find(rb.body, "accept-encoding") < 0, "decompress off — no accept-encoding ad")
+
+    // POST body: content-length stays client-managed from the body
+    // length; content-type rides as an ordinary caller header
+    bph := mkslice(http.Header, 0)
+    bph = push(bph, http.Header{name: "content-type", value: "application/x-amz-json-1.0"})
+    bpq := http.build_request("POST", base + "/hdrcheck", bph, "{\"k\":1}")
+    [rbp, ebp] = cl.do(bpq)
+    ck(ebp, "build_request post")
+    expect(find(rbp.body, "content-length: 7") >= 0, "managed content-length from body")
+    expect(find(rbp.body, "content-type: application/x-amz-json-1.0") >= 0, "caller content-type on wire")
+
+    // legacy parity: redirects 0 delivers the 302 itself — the same
+    // path through request_get would follow to /final
+    brd := http.build_request("GET", base + "/redir", mkslice(http.Header, 0), "")
+    [rbr, ebr] = cl.do(brd)
+    ck(ebr, "build_request redir")
+    expect(rbr.status == 302, "build_request does not follow redirects")
+
+    // policy fields stay tunable after build — flipping redirects
+    // on gets the follow behavior on the same constructor
+    brd.redirects = -1
+    [rbf, ebf] = cl.do(brd)
+    ck(ebf, "build_request redir follow")
+    expect(rbf.status == 200, "build_request redirect followed after tuning")
+
+    // injection negatives still err inside do(): the builder takes
+    // headers verbatim, the client enforces before the wire
+    bxh := mkslice(http.Header, 0)
+    bxh = push(bxh, http.Header{name: "host", value: "evil.example"})
+    bxq := http.build_request("GET", base + "/hdrcheck", bxh, "")
+    [_rbx, ebx] = cl.do(bxq)
+    expect(ebx != nil, "managed host rejected via build_request")
+    bxh2 := mkslice(http.Header, 0)
+    bxh2 = push(bxh2, http.Header{name: "x-bad", value: "a\r\nb"})
+    bxq2 := http.build_request("GET", base + "/hdrcheck", bxh2, "")
+    [_rbx2, ebx2] = cl.do(bxq2)
+    expect(ebx2 != nil, "CRLF value rejected via build_request")
+
     println("httpclient rich done")
     exit(0)
 }

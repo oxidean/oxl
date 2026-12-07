@@ -1,0 +1,15 @@
+schema_version: 1
+request_id: IN-0017
+work_item_id: WI-0033
+kind: approval
+question: Approve transition of WI-0033 (shipping → shipped)?
+action:
+    type: transition
+    work_item_id: WI-0033
+    target: shipped
+status: approved
+answer: approved
+created_by: ox-agent
+answered_by: devin
+created_at: "2026-12-07T16:23:18Z"
+answered_at: "2026-12-07T16:23:26Z"

@@ -591,12 +591,12 @@ printf '%s\n' "$out" >&2
 for t in test_conn_handshake_replay; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC conn: $out"; exit 1; }
 done
-out=$("$TB/tests__h3_frame_test$EXE") || { echo "FAIL h3 frame: $out"; exit 1; }
+out=$(with_timeout 120 "$TB/tests__h3_frame_test$EXE" | tee /dev/stderr) || { echo "FAIL h3 frame: $out"; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_frame_roundtrip test_frame_incremental test_frame_multibyte_len test_frame_multi_per_feed test_frame_negative test_settings_apply test_response_header_validation test_request_header_validation; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL h3 frame: $out"; exit 1; }
 done
-out=$("$TB/tests__h3_conn_test$EXE") || { echo "FAIL h3 conn: $out"; exit 1; }
+out=$(with_timeout 120 "$TB/tests__h3_conn_test$EXE" | tee /dev/stderr) || { echo "FAIL h3 conn: $out"; exit 1; }
 printf '%s\n' "$out" >&2
 for t in test_h3_uni_setup test_h3_request_response test_h3_trailers test_h3_reset test_h3_stop_sending test_h3_goaway test_h3_push_decline test_h3_missing_settings test_h3_data_before_headers test_h3_critical_stream_closed; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL h3 conn: $out"; exit 1; }
@@ -620,7 +620,7 @@ if "$PY" -c "import aioquic" >/dev/null 2>&1; then
         echo "FAIL h3 interop: local server did not start"
         exit 1
     fi
-    out=$(OXL_H3_PORT="$h3_port" with_timeout 120 "$TB/tests__h3_interop_test$EXE") || {
+    out=$(OXL_H3_PORT="$h3_port" with_timeout 120 "$TB/tests__h3_interop_test$EXE" | tee /dev/stderr) || {
         echo "FAIL h3 interop: $out"
         tail -40 "$h3_log" >&2 || true
         kill "$h3_srv" 2>/dev/null || true

@@ -974,6 +974,12 @@ static void *task_wrap_frame(void *p) {
     } else {
         trapped = 1;
     }
+    /* same post-trap fixup run_task needs: a longjmp may have left
+     * tls_task NULL and tls_scope on a torn-down inner scope — a defer
+     * that traps would take the foreign-thread abort path instead of
+     * re-landing here */
+    tls_task = t;
+    tls_scope = t->scope;
     task_defers_drain(t);
     tls_task = NULL;
     if (t->sel) rt_select_arm(t);

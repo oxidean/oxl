@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "WI-0036",
+  "title": "rt.mjs: settle_common trap-in-defer escapes uncaught — JS lane parity (issue #304)",
+  "state": "intake",
+  "profile": "normal",
+  "current_stage": "intake",
+  "created_at": "2026-12-07T23:44:10Z",
+  "git_baseline": "9b6abe68b96aa225bd5b3f5e33e3892c0c787cc3"
+}

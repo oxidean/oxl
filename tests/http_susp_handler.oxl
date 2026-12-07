@@ -34,8 +34,9 @@ fn boom() {
 }
 
 // susp-declared twin of Handler — the legal iface rewrap arm: a susp
-// source slot is already an RtSuspDesc (a ready-shim desc here, since
-// App.route is sync), so the conversion forwards it unchanged
+// source slot is already an RtSuspDesc (the real o_poll_App.route
+// desc, since App.route is transitively susp), so the conversion
+// forwards it unchanged
 interface SuspH { susp route(method: str, path: str, body: str) -> http.Resp }
 
 // route is transitively susp through BOTH branches: http.get carries
@@ -164,8 +165,8 @@ fn main() {
     ck(e2, "second dial route")
     testing.expect(r2.status == 200, "second dial status")
 
-    // iface->iface rewrap into the susp slot: SuspH's ready-shim desc
-    // (sync impl behind it) forwards straight through
+    // iface->iface rewrap into the susp slot: SuspH's susp desc
+    // forwards straight through
     [cr, ce] = get_retry("http://127.0.0.1:18347/dial")
     ck(ce, "conv route")
     testing.expect(cr.status == 200, "conv status " + itoa(cr.status) + " " + cr.body)

@@ -91,27 +91,35 @@ structs are not generic.
 
 ## Limits (v0.2)
 
-- **Vtable-reachable methods may not suspend** — a method that
-  transitively suspends (`spawn`/`select`/`recv`/`send`/`sleep`) is a
-  compile error when some interface declares that method *and* the
-  receiver type satisfies it, since vtable calls carry no task frame.
+- **Interface methods suspend only when declared `susp`** — `susp` is a
+  contextual marker inside `interface {}` bodies:
+
+  ```oxl
+  interface Handler { susp route(method: str, path: str, body: str) -> Resp }
+  ```
+
+  A `susp`-declared slot carries a `RtSuspDesc` descriptor
+  (`{poll, make, res_off}`) instead of a bare thunk, so a call through
+  the interface allocates the impl's task frame and drives it like any
+  other susp call. Satisfaction:
+
+  | iface method | impl method | result |
+  |---|---|---|
+  | `susp` | susp | real susp dispatch via descriptor |
+  | `susp` | sync | ready-shim frame — sync impls still satisfy |
+  | non-`susp` | sync | plain thunk |
+  | non-`susp` | susp | compile error — signature mismatch |
+
+  A susp impl matched to a non-`susp` iface method stays a compile
+  error naming the claiming interface. Calling a `susp`-declared method
+  through an interface value makes the caller susp by *declaration*,
+  even when the dynamic impl turns out synchronous. `spawn`/`goin` on a
+  susp vtable call is rejected — wrap it in a susp fn and spawn that
+  (`spawnBlocking` of a susp fn, e.g. `http.serve`'s `route_serve`, is
+  the supported shape: the parking task holds only its own
+  blocking-pool thread).
   Methods no interface can dispatch — e.g. `http.Client.get` — may
-  suspend normally; the checker reports the claiming interface in the
-  diagnostic when the ban applies.
-  The boundary is deliberate, not a missing feature: a vtable slot is
-  an indirect call, and indirect calls have no task frame to suspend
-  into. Designing around it:
-  - Keep interface methods synchronous over non-suspending primitives
-    — blocking `extern fn`s (`rt_sock_*`, `rt_lookup_*`) and `usleep`
-    backoff are the honest substrate; a transport `send` that polls a
-    non-blocking socket with `usleep` fits the vtable contract.
-  - Do the suspending orchestration in code that knows the concrete
-    type — direct calls suspend normally, so a caller holding
-    `*MyTransport` (not the interface) can `await`-style suspend
-    through it; only the vtable hop is banned.
-  - Split the seam: the interface carries the synchronous query
-    surface (`dial`, `read_ready`, `write`) while retry/backoff
-    policy lives in concrete-type wrappers above it.
+  suspend normally without any marker.
 - No associated types, no interface generics, no embedding; structs
   aren't generic, so only *method* ty params pin through a vtab slot.
 - A fn-valued struct field `x.m` shadows a method `m` — `x.m()` calls

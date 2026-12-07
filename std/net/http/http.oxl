@@ -3,7 +3,7 @@ package http
 // std/net/http — HTTP/1.1 server + client over std/net. Import with
 // `import "std/net/http"` and hand `serve` a Handler:
 //
-//   interface Handler { route(method: str, path: str, body: str) -> Resp }
+//   interface Handler { susp route(method: str, path: str, body: str) -> Resp }
 //   fn (a App) route(method: str, path: str, body: str) -> Resp { ... }
 //   fn main() { serve(8080, App{}) }
 //
@@ -40,8 +40,12 @@ struct Resp { status: int, body: str, ctype: str }
 struct ReqRead { status: int, req: str, body: str }
 
 /// request handler — implement `route` on your app struct and pass it
-/// to `serve`; dispatched per connection on the blocking pool
-interface Handler { route(method: str, path: str, body: str) -> Resp }
+/// to `serve`; dispatched per connection on the blocking pool. `route`
+/// is susp-declared, so the impl may suspend (net.dial_timeout, channel
+/// ops, sleep) — the task parks its own blocking-pool thread. A
+/// non-suspending impl still satisfies the interface through the
+/// ready-shim slot.
+interface Handler { susp route(method: str, path: str, body: str) -> Resp }
 
 fn status_text(status: int) -> str {
     if status == 200 {

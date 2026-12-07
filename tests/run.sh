@@ -1421,6 +1421,13 @@ out=$("$RB/tests__httpclient_rich$EXE")
 printf '%s
 ' "$out" >&2
 grep -q "httpclient rich done" <<<"$out" || { echo "FAIL httpclient rich: $out"; exit 1; }
+# issue #299: a susp Handler.route impl performs real network I/O inside
+# serve's dispatch — the descriptor slot drives its frame on the
+# blocking-pool task while a sync impl still fits via the ready-shim
+out=$(with_timeout 30 "$RB/tests__http_susp_handler$EXE")
+printf '%s
+' "$out" >&2
+grep -q "susp handler done" <<<"$out" || { echo "FAIL susp handler: $out"; exit 1; }
 
 echo "== oxl test: websocket client (#220) =="
 "$PY" tests/websocket_peer.py "$scratch/ws-ports" >"$scratch/ws-peer.log" 2>&1 &

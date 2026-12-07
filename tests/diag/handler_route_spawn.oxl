@@ -1,0 +1,15 @@
+package main
+
+// issue #299 follow-through: Handler.route is susp-declared, so a
+// direct `spawn`/`goin` on the vtable call stays rejected — the serve
+// path's `spawnBlocking route_serve(...)` (a susp fn wrapping the
+// call) is the supported shape.
+import "std/net/http"
+
+fn work(h: http.Handler, m: str) {
+    spawn h.route(m, "/", "")
+}
+
+fn main() {
+    println("x")
+}

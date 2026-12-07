@@ -48,11 +48,15 @@ interface xconn {
 /// it; duplicates and ordering are preserved.
 struct Header { name: str, value: str }
 
-/// Request is one outgoing HTTP request. `headers` are EXTRA headers —
-/// Host, Content-Length, Connection and Transfer-Encoding are managed
-/// by the client and caller values for them are rejected (a caller
-/// content-length that disagrees with the body is a request-smuggling
-/// primitive, not a feature). Values with CR/LF are rejected outright.
+/// Request is one outgoing HTTP request — the supported client-side
+/// shape: build one with `build_request` (legacy-flat policy) or
+/// `request_get`/`request_post` (rich defaults), tune the policy
+/// fields, and dispatch through `Client.do`. `headers` are EXTRA
+/// headers — Host, Content-Length, Connection and Transfer-Encoding
+/// are managed by the client and caller values for them are rejected
+/// (a caller content-length that disagrees with the body is a
+/// request-smuggling primitive, not a feature). Values with CR/LF are
+/// rejected outright.
 struct Request {
     method: str,
     url: str,
@@ -102,9 +106,10 @@ fn (r ref Response) header(name: str) -> str {
 
 /// request_get/request_post build the common Request shapes with the
 /// rich defaults turned on: redirect following (CLIENT_REDIRECTS
-/// budget), gzip decompression, and env proxy lookup. Everything else
-/// is a struct literal away — set redirects/decompress/proxy per
-/// request.
+/// budget), gzip decompression, and env proxy lookup. For the
+/// legacy-flat policy instead (no redirect follow, no decompression,
+/// direct connect) use `build_request`; everything else is a struct
+/// literal away — set redirects/decompress/proxy per request.
 fn request_get(url: str) -> Request {
     return Request{method: "GET", url: url, headers: mkslice(Header, 0), body: "", redirects: -1, decompress: true, proxy: "", http_version: ""}
 }
@@ -115,6 +120,27 @@ fn request_post(url: str, ctype: str, body: str) -> Request {
         hs = push(hs, Header{name: "content-type", value: ctype})
     }
     return Request{method: "POST", url: url, headers: hs, body: body, redirects: -1, decompress: true, proxy: "", http_version: ""}
+}
+
+/// build_request is the request constructor for caller-supplied
+/// headers — arbitrary methods and `[]Header` in one call, which is
+/// what header-driven APIs need (AWS `X-Amz-Target`, SigV4
+/// `Authorization`/`x-amz-date`/`x-amz-content-sha256`, conditional
+/// and idempotency headers). The pinned policy matches the legacy
+/// flat API exactly: redirects 0 (never follow), decompress false
+/// (no accept-encoding advertisement, no gunzip), proxy "direct"
+/// (env ignored), http_version "" (HTTP/1.1). Tune any policy field
+/// on the returned struct before dispatch through `Client.do`.
+///
+/// `headers` pass through verbatim — this function validates
+/// nothing. `do` enforces wire safety on every protocol path:
+/// client-managed names (host, content-length, connection,
+/// transfer-encoding, keep-alive, upgrade, te, trailer,
+/// proxy-authorization, proxy-connection) are rejected, and every
+/// name/value must pass the RFC 7230 token/field-content checks —
+/// CR/LF injection errors rather than being sanitized.
+fn build_request(method: str, url: str, headers: []Header, body: str) -> Request {
+    return Request{method: method, url: url, headers: headers, body: body, redirects: 0, decompress: false, proxy: "direct", http_version: ""}
 }
 
 /// basic_auth is the Authorization header for HTTP Basic — base64 of
@@ -1787,11 +1813,14 @@ fn gunzip_capped(src: str) -> [str, err] {
     return out as str, nil
 }
 
-/// do runs req through the redirect policy — each hop is a fresh
-/// do_once exchange; the loop is bounded by redirects (0 = never
-/// follow, the legacy behavior). A redirect without Location is
-/// delivered as the final response; one that fails to resolve
-/// returns the err — the caller sees exactly what the wire said.
+/// do is the client dispatch entry: build a Request with
+/// `build_request`/`request_get`/`request_post` (or a literal), pass
+/// it here, and read the full Response — headers, trailers, framing
+/// facts included. Each redirect hop is a fresh do_once exchange;
+/// the loop is bounded by redirects (0 = never follow, the legacy
+/// behavior). A redirect without Location is delivered as the final
+/// response; one that fails to resolve returns the err — the caller
+/// sees exactly what the wire said.
 fn (cl ref Client) do(req: Request) -> [Response, err] {
     bad := Response{status: 0, reason: "", headers: mkslice(Header, 0), body: "", ctype: "", chunked: false, trailers: mkslice(Header, 0)}
     cur := req

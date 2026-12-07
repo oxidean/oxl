@@ -40,7 +40,8 @@ issue #298 is an *undocumented* surface, not an enforced one.
   proxy-authorization, proxy-connection are client-owned; caller
   values are rejected before the wire.
 - `header_value_ok` (client.oxl:464) — names must be RFC 7230 token
-  chars (`is_tchar`); values reject CTLs other than HTAB and DEL.
+  chars (`is_tchar`); values reject all CTLs other than HTAB — DEL
+  (0x7F) is rejected.
 - `do_once_http1` (client.oxl:1421-1433) and `valid_http2_request`
   (client.oxl:950-980) run these checks on `req.headers` for every
   protocol path — caller-supplied headers are already validated at

@@ -68,9 +68,9 @@ Inside `do`, for every caller header on every protocol path
 - managed names rejected: host, content-length, connection,
   transfer-encoding, keep-alive, upgrade, te, trailer,
   proxy-authorization, proxy-connection.
-- names must be RFC 7230 token chars; values reject CTLs other than
-  HTAB and DEL — CR/LF injection is a request-smuggling primitive and
-  errors rather than being sanitized.
+- names must be RFC 7230 token chars; values reject all CTLs other
+  than HTAB — DEL (0x7F) is rejected — CR/LF injection is a
+  request-smuggling primitive and errors rather than being sanitized.
 
 ## Test plan
 

@@ -116,7 +116,17 @@ fn establish() -> Established {
     q.tp_required = 0
 
     q = quic.drive_wait(q, 1000, 4000)
+    // first flight can lag while the fresh task schedules — wait while
+    // it's alive, stop it before the assert (see below)
+    wt0 := 0
+    for len(quic.out_peek(q)) == 0 && q.d.running() && wt0 < 20 {
+        q = quic.drive_wait(q, 1000 + wt0 * 10, 1000)
+        wt0 = wt0 + 1
+    }
     dg0 := quic.out_peek(q)
+    if len(dg0) == 0 {
+        q = quic.stop_drv(q)
+    }
     testing.expect(len(dg0) >= quic.MIN_DGRAM, "initial datagram padded")
     q = quic.out_next(q)
     [cpk, ce] = quic.next_pkt(dg0, 0, 0)

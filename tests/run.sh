@@ -586,7 +586,8 @@ printf '%s\n' "$out" >&2
 for t in test_tp_client_roundtrip test_tp_validate_happy test_tp_validate_missing_scid test_tp_validate_scid_mismatch test_tp_validate_retry_coupling test_tp_validate_ranges test_tp_parse_malformed test_tp_versions_echo; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC tparams: $out"; exit 1; }
 done
-out=$("$TB/tests__quic_conn_test$EXE") || { echo "FAIL QUIC conn: $out"; exit 1; }
+with_timeout 120 "$TB/tests__quic_conn_test$EXE" | tee "$scratch/qc.out" || { echo "FAIL QUIC conn"; exit 1; }
+out=$(cat "$scratch/qc.out")
 printf '%s\n' "$out" >&2
 for t in test_conn_handshake_replay; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC conn: $out"; exit 1; }

@@ -8,7 +8,7 @@ covers:
 
 # WI-0034 spec — susp-declared `http.Handler.route` (issue #299)
 
-Direction: **Option A** (ADR-0017) — mark `route` susp on the existing
+Direction: **Option A** (ADR-0020) — mark `route` susp on the existing
 `interface Handler`. No parser/checker/codegen work: the WI-0020
 descriptor-slot susp-vtable ABI (issue #135, #171) already implements
 everything the fix needs.

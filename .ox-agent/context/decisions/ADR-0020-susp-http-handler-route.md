@@ -1,4 +1,4 @@
-# ADR-0017: `http.Handler.route` is susp-declared
+# ADR-0020: `http.Handler.route` is susp-declared
 
 Status: accepted (WI-0034, issue #299)
 

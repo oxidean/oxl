@@ -55,5 +55,5 @@
 - `tests/http_susp_handler.oxl` (new)
 - `tests/run.sh`
 - `.ox-agent/context/references/issue-299-susp-handler-route.md`,
-  `.ox-agent/context/decisions/ADR-0017-susp-http-handler-route.md`,
+  `.ox-agent/context/decisions/ADR-0020-susp-http-handler-route.md`,
   WI-0034 artifacts

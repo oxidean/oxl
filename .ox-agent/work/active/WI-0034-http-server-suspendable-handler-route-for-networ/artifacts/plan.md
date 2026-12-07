@@ -1,6 +1,6 @@
 # WI-0034 plan — susp-declared `http.Handler.route` (issue #299)
 
-Spec: `artifacts/spec.md` · Direction: ADR-0017 Option A.
+Spec: `artifacts/spec.md` · Direction: ADR-0020 Option A.
 
 ## Stage 1 — std decl + doc comment (done on branch)
 

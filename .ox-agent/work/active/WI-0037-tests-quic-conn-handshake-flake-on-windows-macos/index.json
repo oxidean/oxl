@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "WI-0037",
+  "title": "tests: QUIC conn handshake flake on windows/macos CI legs (issue #305)",
+  "state": "intake",
+  "profile": "normal",
+  "current_stage": "intake",
+  "created_at": "2026-12-07T23:44:10Z"
+}

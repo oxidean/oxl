@@ -84,12 +84,14 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
         host = u.host + ":" + itoa(u.port)
     }
     upath := u.path
-    // u.path may itself carry a query for exotic endpoints — fold it
+    // u.path may itself carry a query for exotic endpoints — merge it
     // into the signed/sent query, keep only the path prefix
     q := find(upath, "?")
     if q >= 0 {
         if len(qstr) == 0 {
             qstr = substr(upath, q + 1, len(upath))
+        } else {
+            qstr = qstr + "&" + substr(upath, q + 1, len(upath))
         }
         upath = substr(upath, 0, q)
     }
@@ -99,17 +101,29 @@ fn (s ref Sess) send(service: str, path: str, query: str, headers: []http.Header
         // prefix — it must reach the wire the same way it signs
         extra = path
     }
-    upath = upath + extra
-    // rebuild the URL from the endpoint minus its embedded query so
-    // the wire request-target matches the signed canonical query
+    // rebuild the URL from the endpoint minus a path-embedded query —
+    // a '?' inside the authority (no '/' after scheme://) belongs to
+    // the host token parse_url already absorbed, so leave it alone
     base := ep
     eq := find(base, "?")
     if eq >= 0 {
-        base = substr(base, 0, eq)
+        ds := find(base, "//")
+        if ds >= 0 && find(substr(base, ds + 2, eq), "/") >= 0 {
+            base = substr(base, 0, eq)
+        }
     }
     full := base + extra
     if len(qstr) > 0 {
         full = full + "?" + qstr
+    }
+    // the signed canonical path is whatever the wire request-target
+    // will be — derive it from the built URL so the two can never
+    // diverge (a "/" endpoint prefix must not sign "//x" for "/x")
+    [fu, _fe] = http.parse_url(full)
+    upath = fu.path
+    q2 := find(upath, "?")
+    if q2 >= 0 {
+        upath = substr(upath, 0, q2)
     }
     signed := sign_headers(s.cred, region_or(s.cfg), service, "POST", upath, qstr, host, headers, body, now_ms() / 1000)
     req := http.Request{method: "POST", url: full, headers: signed, body: body, redirects: 0, decompress: false, proxy: "", http_version: ""}

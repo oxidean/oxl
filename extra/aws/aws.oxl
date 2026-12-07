@@ -232,11 +232,22 @@ fn resolve_credentials(cfg: Config) -> [Credentials, err] {
     path := creds_file_path(os.getenv)
     text := ""
     if len(path) > 0 && os.exists(path) {
-        [t, te] = read_text(path)
-        if te != nil {
-            return Credentials{access_key: "", secret_key: "", session_token: "", source: ""}, errors.new("aws: credentials: reading " + path + ": " + errors.msg(te))
+        // the file leg only answers when static and env can't — an
+        // unreadable file must not shadow higher-precedence creds
+        need := true
+        if len(cfg.access_key) > 0 || len(cfg.secret_key) > 0 {
+            need = false
         }
-        text = t
+        if len(os.getenv("AWS_ACCESS_KEY_ID")) > 0 || len(os.getenv("AWS_SECRET_ACCESS_KEY")) > 0 {
+            need = false
+        }
+        if need {
+            [t, te] = read_text(path)
+            if te != nil {
+                return Credentials{access_key: "", secret_key: "", session_token: "", source: ""}, errors.new("aws: credentials: reading " + path + ": " + errors.msg(te))
+            }
+            text = t
+        }
     }
     return resolve_with(cfg, os.getenv, path, text)
 }

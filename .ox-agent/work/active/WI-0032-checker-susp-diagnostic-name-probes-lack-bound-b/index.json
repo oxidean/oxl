@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "WI-0032",
+  "title": "checker: susp-diagnostic name probes lack bound-binding qualifier (#290)",
+  "state": "shipping",
+  "profile": "normal",
+  "current_stage": "shipping",
+  "created_at": "2026-12-06T22:33:53Z",
+  "updated_at": "2026-12-06T22:50:27Z",
+  "git_baseline": "0390abc220fdfb6856592a7934e308728c9c5274"
+}

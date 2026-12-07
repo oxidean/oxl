@@ -1,0 +1,84 @@
+package main
+
+// Bound bindings shadow susp decls/builtins in the checker's
+// susp-diagnostic probes (issue #290): the env-free walks over each
+// fn body resolved a bare callee name to the decl without consulting
+// the bound set, so a local/param/match/global binding spelling like
+// a susp fn got the decl's susp semantics — false defer-capture and
+// global-initializer diags and a wrongly-seeded susp set. Each case
+// below must stay accepted.
+fn probe() {
+    msleep(1)
+}
+
+fn one(n: int) -> int {
+    return n
+}
+
+fn nop() {}
+
+// a global `let` shadows the `sleep` builtin — `sleep(1)` calls the
+// bound value module-wide, so the initializer does not trip "global
+// initializer cannot suspend"
+let sleep = one
+
+let ginit = sleep(1)
+
+// a local bind shadows the susp decl — `defer probe()` defers a plain
+// fn value, not a susp call
+fn via_local() -> int {
+    probe := nop
+    defer probe()
+    return 1
+}
+
+// a param shadows the susp decl
+fn via_param(probe: fn()) -> int {
+    defer probe()
+    return 2
+}
+
+// a match-arm bind shadows the susp decl
+fn via_match(f: fn()) -> int {
+    match f {
+        probe => {
+            defer probe()
+        }
+        _ => {
+        }
+    }
+    return 3
+}
+
+// calling a bound `probe` must not seed the caller as susp — `defer
+// calls_bound()` in main stays legal
+fn calls_bound() {
+    probe := nop
+    probe()
+}
+
+// `sleep` resolves to the global fn value — the caller must not be
+// seeded susp either
+fn uses_global() {
+    sleep(1)
+}
+
+// a closure param shadows the susp decl
+fn via_closure() -> int {
+    f := { |probe: fn()|
+        defer probe()
+    }
+    f(nop)
+    return 4
+}
+
+fn main() {
+    assert(ginit == 1)
+    assert(via_local() == 1)
+    assert(via_param(nop) == 2)
+    assert(via_match(nop) == 3)
+    defer calls_bound()
+    defer uses_global()
+    assert(via_closure() == 4)
+    println("shadow probe ok")
+}

@@ -1,0 +1,17 @@
+package main
+
+// `goin` on a bound fn value is still rejected — the callee shadows
+// the susp decl `probe`, so the goin gate must not route to the decl
+// (the complement of tests/shadow_probe.oxl's accepted cases)
+fn probe() {
+    msleep(1)
+}
+
+fn nop() {}
+
+fn main() {
+    probe := nop
+    sc := mkscope()
+    goin(sc, probe())
+    sjoin(sc)
+}

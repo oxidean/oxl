@@ -485,6 +485,7 @@ struct Ck {
     in_cl: int, // inside `{ |..| }` — ret feeds cl_ret
     cl_ret: int, // inferred closure return ty (-1 none)
     clcks: own ClChk, // deferred closure susp checks
+    wregs: []WBReg, // value-binding scope spans for the susp/diag probes (wb_scan_items)
     loop_depth: int,
     nerr: int,
     usev: []UseRec, // index.uses — use-site records (E1 port)
@@ -3688,6 +3689,11 @@ fn call_ret(ck: mut Ck, e: ref parser.Node, env: mut Env) -> own CRet {
         parser.Node.Call{f, args} => {
             n := callee_name(f)
             if len(n) == 0 {
+                return cr
+            }
+            // a bound value shadows any same-named decl — `bound()` calls
+            // the value, so the decl's pair kinds must not leak through
+            if nk(f) == 2 && env_get(ck, env, n) >= 0 {
                 return cr
             }
             qn := resolve_named(ck, n)
@@ -7670,9 +7676,725 @@ fn expr_susp(ck: ref Ck, e: ref parser.Node) -> bool {
     return s
 }
 
+// a bare-name callee resolves to a bound value, not the decl of the
+// same name — the susp/diag probes must not attribute decl semantics
+// to it. wb_scan_items records every local binding's scope span in
+// ck.wregs (locals, params, match/select arm binds, closure params);
+// module-level `let` values live in ck.globals. Dotted callees
+// (`recv.m`) are member-typed, not name-resolved — never shadowed by
+// this qualifier.
+fn callee_shadowed(ck: ref Ck, f: ref parser.Node) -> bool {
+    n := match f {
+        parser.Node.Name{n} => n
+        _ => ""
+    }
+    if len(n) == 0 {
+        return false
+    }
+    if wbound_at(ck, n, parser.nlo(f)) {
+        return true
+    }
+    gn := qname(ck.cur_mod, n)
+    if gn != n && collections.map_has(ck.globals, gn) {
+        return true
+    }
+    return collections.map_has(ck.globals, n)
+}
+
+// is `n` bound by a local whose scope covers `pos`? Regions carry the
+// item's file since lo/hi are file-relative byte offsets.
+fn wbound_at(ck: ref Ck, n: str, pos: int) -> bool {
+    i := 0
+    for i < len(ck.wregs) {
+        r := ck.wregs[i]
+        if r.name == n && r.file == ck.cur_file && pos >= r.lo && pos < r.hi {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// ---------- binding-region scan (susp-probe shadow qualifier) ----------
+//
+// The susp/diag walks are env-free, so "does a local bind this name at
+// the call site?" needs its own record. wb_scan_items runs once over
+// the parsed items and logs each binding's lexical extent into
+// ck.wregs: a stmt-level bind (`let`/`:=`/`[v, e] =`) applies from the
+// end of its own stmt to the end of the enclosing block's last item;
+// match/select arm binds and fn/closure params apply to the arm/fn
+// body.
+struct WBReg { file: str, name: str, lo: int, hi: int }
+
+fn wb_reg(ck: mut Ck, file: str, name: str, lo: int, hi: int) {
+    if len(name) == 0 || name == "_" || lo < 0 || hi <= lo {
+        return
+    }
+    ck.wregs = push(ck.wregs, WBReg{file: file, name: name, lo: lo, hi: hi})
+}
+
+// deepest known span end under `n` — List and the bare stmt wrappers
+// carry no lo/hi, so a block's extent comes from the tokens inside it
+fn wb_hi(n: ref parser.Node) -> int {
+    if n == nil {
+        return -1
+    }
+    h := parser.nhi(n)
+    match n {
+        parser.Node.Call{f, args} => {
+            x := wb_hi(f)
+            if x > h {
+                h = x
+            }
+            x = wb_hi_nl(args)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Bin{l, r} => {
+            x := wb_hi(l)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(r)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Un{e} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Field{obj} => {
+            x := wb_hi(obj)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.As{e, ty} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(ty)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Index{obj, idx} => {
+            x := wb_hi(obj)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(idx)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            x := wb_hi(obj)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(lo)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(hi)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Lit{obj, fields} => {
+            x := wb_hi(obj)
+            if x > h {
+                h = x
+            }
+            x = wb_hi_nl(fields)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.NamedField{val} => {
+            x := wb_hi(val)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Let{ty, init} => {
+            x := wb_hi(ty)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(init)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Bind{init} => {
+            x := wb_hi(init)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Let2{call} => {
+            x := wb_hi(call)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Ret{vals} => {
+            x := wb_hi_nl(vals)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.ExprStmt{e} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Assign{target, val} => {
+            x := wb_hi(target)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(val)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Defer{call} => {
+            x := wb_hi(call)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Spawn{e} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.SpawnBlocking{e} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Go{e} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.GoIn{sc, e} => {
+            x := wb_hi(sc)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(e)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.If{cond, then, els} => {
+            x := wb_hi(cond)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(then)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(els)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.For{cond, body} => {
+            x := wb_hi(cond)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Scope{body} => {
+            x := wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Unsafe{body} => {
+            x := wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.List{items} => {
+            x := wb_hi_nl(items)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Match{e, arms} => {
+            x := wb_hi(e)
+            if x > h {
+                h = x
+            }
+            x = wb_hi_nl(arms)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.MArm{pat, body} => {
+            x := wb_hi(pat)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Pat{binds} => {
+            x := wb_hi_nl(binds)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.PatLit{v} => {
+            x := wb_hi(v)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Select{arms} => {
+            x := wb_hi_nl(arms)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            x := wb_hi(ch)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(ms)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Closure{params, body} => {
+            x := wb_hi_nl(params)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Param{ty} => {
+            x := wb_hi(ty)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Fn{recv, typarams, params, ret, body} => {
+            x := wb_hi(recv)
+            if x > h {
+                h = x
+            }
+            x = wb_hi_nl(typarams)
+            if x > h {
+                h = x
+            }
+            x = wb_hi_nl(params)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(ret)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(body)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Method{params, ret} => {
+            x := wb_hi_nl(params)
+            if x > h {
+                h = x
+            }
+            x = wb_hi(ret)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Struct{fields} => {
+            x := wb_hi_nl(fields)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.FieldDef{ty} => {
+            x := wb_hi(ty)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Interface{ops, methods} => {
+            x := wb_hi_nl(ops)
+            if x > h {
+                h = x
+            }
+            x = wb_hi_nl(methods)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Enum{vars} => {
+            x := wb_hi_nl(vars)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Variant{args} => {
+            x := wb_hi_nl(args)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Import{names} => {
+            x := wb_hi_nl(names)
+            if x > h {
+                h = x
+            }
+        }
+        parser.Node.Root{items} => {
+            x := wb_hi_nl(items)
+            if x > h {
+                h = x
+            }
+        }
+        _ => {
+        }
+    }
+    return h
+}
+
+fn wb_hi_nl(l: ref parser.NList) -> int {
+    h := -1
+    for l != nil {
+        x := wb_hi(l.v)
+        if x > h {
+            h = x
+        }
+        l = l.next
+    }
+    return h
+}
+
+fn wb_pat(ck: mut Ck, file: str, pat: ref parser.Node, lo: int, hi: int) {
+    if pat == nil {
+        return
+    }
+    match pat {
+        parser.Node.Pat{binds} => {
+            bl := binds
+            for bl != nil {
+                match bl.v {
+                    parser.Node.Name{n} => {
+                        wb_reg(ck, file, n, lo, hi)
+                    }
+                    _ => {
+                    }
+                }
+                bl = bl.next
+            }
+        }
+        parser.Node.PatBind{name} => {
+            wb_reg(ck, file, name, lo, hi)
+        }
+        _ => {
+        }
+    }
+}
+
+// stmt-level binds scope from their own end to the block's end — the
+// last item's deepest token bounds the whole list
+fn wb_scan_block(ck: mut Ck, file: str, items: ref parser.NList) {
+    t := items
+    for t != nil && t.next != nil {
+        t = t.next
+    }
+    bhi := -1
+    if t != nil {
+        bhi = wb_hi(t.v)
+    }
+    l := items
+    for l != nil {
+        wb_scan_stmt(ck, file, l.v, bhi)
+        l = l.next
+    }
+}
+
+fn wb_scan_stmt(ck: mut Ck, file: str, s: ref parser.Node, bhi: int) {
+    match s {
+        parser.Node.Let{name, init, hi} => {
+            wb_reg(ck, file, name, hi, bhi)
+            wb_scan_expr(ck, file, init)
+        }
+        parser.Node.Bind{name, init, hi} => {
+            wb_reg(ck, file, name, hi, bhi)
+            wb_scan_expr(ck, file, init)
+        }
+        parser.Node.Let2{names, call, hi} => {
+            nm := names
+            for len(nm) > 0 {
+                ci := find(nm, ",")
+                if ci < 0 {
+                    wb_reg(ck, file, nm, hi, bhi)
+                    break
+                }
+                wb_reg(ck, file, substr(nm, 0, ci), hi, bhi)
+                nm = substr(nm, ci + 1, len(nm))
+            }
+            wb_scan_expr(ck, file, call)
+        }
+        parser.Node.Assign{target, val} => {
+            wb_scan_expr(ck, file, target)
+            wb_scan_expr(ck, file, val)
+        }
+        parser.Node.ExprStmt{e} => {
+            wb_scan_expr(ck, file, e)
+        }
+        parser.Node.Ret{vals} => {
+            vl := vals
+            for vl != nil {
+                wb_scan_expr(ck, file, vl.v)
+                vl = vl.next
+            }
+        }
+        parser.Node.Defer{call} => {
+            wb_scan_expr(ck, file, call)
+        }
+        parser.Node.Spawn{e} => {
+            wb_scan_expr(ck, file, e)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            wb_scan_expr(ck, file, e)
+        }
+        parser.Node.Go{e} => {
+            wb_scan_expr(ck, file, e)
+        }
+        parser.Node.GoIn{sc, e} => {
+            wb_scan_expr(ck, file, sc)
+            wb_scan_expr(ck, file, e)
+        }
+        parser.Node.If{cond, then, els} => {
+            wb_scan_expr(ck, file, cond)
+            wb_scan_node(ck, file, then)
+            wb_scan_node(ck, file, els)
+        }
+        parser.Node.For{cond, body} => {
+            wb_scan_expr(ck, file, cond)
+            wb_scan_node(ck, file, body)
+        }
+        parser.Node.Scope{body} => {
+            wb_scan_node(ck, file, body)
+        }
+        parser.Node.Unsafe{body} => {
+            wb_scan_node(ck, file, body)
+        }
+        parser.Node.List{items} => {
+            wb_scan_block(ck, file, items)
+        }
+        parser.Node.Select{arms} => {
+            a := arms
+            for a != nil {
+                match a.v {
+                    parser.Node.SArm{ch, bind, ms, body} => {
+                        wb_scan_expr(ck, file, ch)
+                        wb_scan_expr(ck, file, ms)
+                        if len(bind) > 0 {
+                            lo := parser.nhi(ch)
+                            if lo < 0 {
+                                lo = wb_hi(ch)
+                            }
+                            wb_reg(ck, file, bind, lo, wb_hi(body))
+                        }
+                        wb_scan_node(ck, file, body)
+                    }
+                    _ => {
+                    }
+                }
+                a = a.next
+            }
+        }
+        parser.Node.Match{e} => {
+            wb_scan_expr(ck, file, s)
+        }
+        _ => {
+        }
+    }
+}
+
+fn wb_scan_node(ck: mut Ck, file: str, n: ref parser.Node) {
+    if n == nil {
+        return
+    }
+    match n {
+        parser.Node.List{items} => {
+            wb_scan_block(ck, file, items)
+        }
+        parser.Node.If{cond, then, els} => {
+            wb_scan_expr(ck, file, cond)
+            wb_scan_node(ck, file, then)
+            wb_scan_node(ck, file, els)
+        }
+        _ => {
+            wb_scan_expr(ck, file, n)
+        }
+    }
+}
+
+fn wb_scan_expr(ck: mut Ck, file: str, e: ref parser.Node) {
+    if e == nil {
+        return
+    }
+    match e {
+        parser.Node.Call{f, args} => {
+            wb_scan_expr(ck, file, f)
+            al := args
+            for al != nil {
+                wb_scan_expr(ck, file, al.v)
+                al = al.next
+            }
+        }
+        parser.Node.Bin{l, r} => {
+            wb_scan_expr(ck, file, l)
+            wb_scan_expr(ck, file, r)
+        }
+        parser.Node.Un{e} => {
+            wb_scan_expr(ck, file, e)
+        }
+        parser.Node.Field{obj} => {
+            wb_scan_expr(ck, file, obj)
+        }
+        parser.Node.As{e, ty} => {
+            wb_scan_expr(ck, file, e)
+            wb_scan_expr(ck, file, ty)
+        }
+        parser.Node.Index{obj, idx} => {
+            wb_scan_expr(ck, file, obj)
+            wb_scan_expr(ck, file, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            wb_scan_expr(ck, file, obj)
+            wb_scan_expr(ck, file, lo)
+            wb_scan_expr(ck, file, hi)
+        }
+        parser.Node.Lit{obj, fields} => {
+            wb_scan_expr(ck, file, obj)
+            fl := fields
+            for fl != nil {
+                wb_scan_expr(ck, file, fl.v)
+                fl = fl.next
+            }
+        }
+        parser.Node.NamedField{val} => {
+            wb_scan_expr(ck, file, val)
+        }
+        parser.Node.Match{e, arms} => {
+            wb_scan_expr(ck, file, e)
+            a := arms
+            for a != nil {
+                match a.v {
+                    parser.Node.MArm{pat, body, lo, hi} => {
+                        wb_pat(ck, file, pat, lo, hi)
+                        wb_scan_node(ck, file, body)
+                    }
+                    _ => {
+                    }
+                }
+                a = a.next
+            }
+        }
+        parser.Node.Closure{params, body} => {
+            bh := wb_hi(body)
+            pl := params
+            for pl != nil {
+                match pl.v {
+                    parser.Node.Param{name, lo} => {
+                        wb_reg(ck, file, name, lo, bh)
+                    }
+                    _ => {
+                    }
+                }
+                pl = pl.next
+            }
+            wb_scan_node(ck, file, body)
+        }
+        _ => {
+        }
+    }
+}
+
+fn wb_scan_items(ck: mut Ck, its: []It) {
+    i := 0
+    for i < len(its) {
+        match its[i].node {
+            parser.Node.Fn{recv, params, body, hi} => {
+                if body != nil {
+                    if recv != nil {
+                        match recv {
+                            parser.Node.Param{name, lo} => {
+                                wb_reg(ck, its[i].file, name, lo, hi)
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                    pl := params
+                    for pl != nil {
+                        match pl.v {
+                            parser.Node.Param{name, lo} => {
+                                wb_reg(ck, its[i].file, name, lo, hi)
+                            }
+                            _ => {
+                            }
+                        }
+                        pl = pl.next
+                    }
+                    wb_scan_node(ck, its[i].file, body)
+                }
+            }
+            parser.Node.Let{init} => {
+                wb_scan_expr(ck, its[i].file, init)
+            }
+            _ => {
+            }
+        }
+        i = i + 1
+    }
+}
+
 fn call_seeds(ck: ref Ck, f: ref parser.Node, args: ref parser.NList) -> bool {
     n := callee_name(f)
-    if is_susp_builtin(resolve_named(ck, n)) {
+    if !callee_shadowed(ck, f) && is_susp_builtin(resolve_named(ck, n)) {
         return true
     }
     // the callee itself can't suspend: fn values may not be susp (B4),
@@ -7738,8 +8460,20 @@ fn ret_susp(ck: ref Ck, vals: ref parser.NList) -> bool {
 // inferred from `return` stmts via ck.cl_ret; susp checks are deferred to
 // check_closures because the susp set only exists post-fixpoint.
 fn closure_expr(ck: mut Ck, params: ref parser.NList, body: ref parser.Node, env: mut Env) -> int {
-    // deferred susp scan — collect callees + seeded before checking body
+    // deferred susp scan — collect callees + seeded before checking
+    // body. Params count as binds so their shadows reach the probes.
     cc := new(ClChk{callees: nil, mcalls: nil, refs: nil, binds: nil, seeded: 0, next: nil})
+    plp := params
+    for plp != nil {
+        match plp.v {
+            parser.Node.Param{name} => {
+                cc.binds = scons(name, cc.binds)
+            }
+            _ => {
+            }
+        }
+        plp = plp.next
+    }
     cl_scan_node(ck, body, cc)
     let ps: own IList = nil
     let pnames: own SList = nil
@@ -7919,14 +8653,18 @@ fn cl_scan_expr(ck: mut Ck, e: ref parser.Node, cc: mut ClChk) {
             bn := callee_name(f)
             if len(bn) > 0 {
                 qn := resolve_named(ck, bn)
-                cc.callees = scons(qn, cc.callees)
+                // a binding in scope at the call shadows the decl —
+                // the call is a fnv invocation, not a susp callee/seed
+                if !callee_shadowed(ck, f) {
+                    cc.callees = scons(qn, cc.callees)
+                    if is_susp_builtin(qn) {
+                        cc.seeded = 1
+                    }
+                }
                 // the pre-resolve callee path (`w.pause`) also feeds
                 // capture analysis — a package fn `w` would otherwise
                 // hide a borrowed local receiver behind `pkg.w.pause`
                 cc.refs = scons(bn, cc.refs)
-                if is_susp_builtin(qn) {
-                    cc.seeded = 1
-                }
             } else {
                 cl_scan_expr(ck, f, cc)
             }
@@ -8167,6 +8905,9 @@ fn cl_scan_stmt(ck: mut Ck, s: ref parser.Node, cc: mut ClChk) {
                 a = a.next
             }
         }
+        parser.Node.Match{e, arms} => {
+            cl_scan_expr(ck, s, cc)
+        }
         _ => {
         }
     }
@@ -8363,6 +9104,8 @@ fn susp_seeds(ck: mut Ck, its: []It) {
     i := 0
     for i < len(its) {
         if nk(its[i].node) == 24 {
+            ck.cur_mod = its[i].mod
+            ck.cur_file = its[i].file
             match its[i].node {
                 parser.Node.Fn{ex, name, recv, body} => {
                     if !ex && body != nil && block_susp_node(ck, body) {
@@ -8468,7 +9211,7 @@ fn match_has_susp(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList) ->
 fn call_has_susp(ck: mut Ck, f: ref parser.Node, args: ref parser.NList) -> bool {
     n := callee_name(f)
     qn := resolve_named(ck, n)
-    if is_susp_builtin(qn) || len(n) > 0 && sl_has(ck.susp, qn) {
+    if !callee_shadowed(ck, f) && (is_susp_builtin(qn) || len(n) > 0 && sl_has(ck.susp, qn)) {
         return true
     }
     // callee can't suspend (B4/D3) — scan its object instead
@@ -8595,7 +9338,7 @@ fn scan_arm(ck: mut Ck, body: ref parser.Node, stmt_pos: bool) {
             match body {
                 parser.Node.Call{f, args} => {
                     bn := callee_name(f)
-                    if is_susp_builtin(resolve_named(ck, bn)) || len(bn) > 0 && sl_has(ck.susp, resolve_named(ck, bn)) {
+                    if !callee_shadowed(ck, f) && (is_susp_builtin(resolve_named(ck, bn)) || len(bn) > 0 && sl_has(ck.susp, resolve_named(ck, bn))) {
                         top = true
                     }
                 }
@@ -8729,11 +9472,13 @@ fn walk_block(ck: mut Ck, items: ref parser.NList) {
                 // susp-callee path has a frame to bind
                 ok := false
                 seen := false
+                shadowed := false
                 if e != nil && nk(e) == 8 {
                     match e {
                         parser.Node.Call{f} => {
                             n := resolve_named(ck, callee_name(f))
-                            ok = len(n) > 0 && sl_has(ck.susp, n)
+                            shadowed = callee_shadowed(ck, f)
+                            ok = len(n) > 0 && sl_has(ck.susp, n) && !shadowed
                             // the vtab spawn gate keys on (file, lo) —
                             // a bare lo would suppress a legit goin diag
                             // in another file sharing the byte offset
@@ -8752,8 +9497,9 @@ fn walk_block(ck: mut Ck, items: ref parser.NList) {
                 }
                 // a susp-vtab target was already diag'd by the
                 // spawn/goin gate during the expr walk — the generic
-                // line would only double-report it
-                if !ok && !seen {
+                // line would only double-report it. A bound bare name
+                // likewise already surfaced (local-fnv or not-callable).
+                if !ok && !seen && !shadowed {
                     diag(ck, "check", "`goin` requires a susp fn call — the scope binds at frame-task creation")
                 }
                 scan_match(ck, e, false)
@@ -11119,6 +11865,7 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
     }
     register(ck, ld.items)
     check_skips(ck, ld.items)
+    wb_scan_items(ck, ld.items)
     check_items(ck, ld.items)
     susp_seeds(ck, ld.items)
     susp_fixpoint(ck)

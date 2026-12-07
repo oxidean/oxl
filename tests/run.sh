@@ -150,14 +150,14 @@ scratch=$(mktemp -d)
 srv_pid=""
 relsrv=""
 ws_peer_pid=""
-h2_srv="" h2_proxy_srv="" grpc_srv="" peer_pid=""
+h2_srv="" h2_proxy_srv="" grpc_srv="" h3_srv="" peer_pid=""
 isrv="" hsrv="" tsrv="" rsa_srv="" vsrv="" ssrv="" rsrv="" csrv=""
 origin_srv="" proxy_srv="" sigpid="" base_pid="" scale_pid="" scale_dog=""
 cleanup() {
     # every fixture server the suite can spawn — a mid-suite failure
     # must not orphan node/python/openssl peers holding ports (they
     # poison later runs on the same machine)
-    for p in $srv_pid $relsrv $ws_peer_pid $h2_srv $h2_proxy_srv $grpc_srv $peer_pid \
+    for p in $srv_pid $relsrv $ws_peer_pid $h2_srv $h2_proxy_srv $grpc_srv $h3_srv $peer_pid \
              $isrv $hsrv $tsrv $rsa_srv $vsrv $ssrv $rsrv $csrv $origin_srv $proxy_srv \
              $sigpid $base_pid $scale_pid $scale_dog; do
         [ -n "$p" ] && kill "$p" 2>/dev/null || true
@@ -586,11 +586,67 @@ printf '%s\n' "$out" >&2
 for t in test_tp_client_roundtrip test_tp_validate_happy test_tp_validate_missing_scid test_tp_validate_scid_mismatch test_tp_validate_retry_coupling test_tp_validate_ranges test_tp_parse_malformed test_tp_versions_echo; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC tparams: $out"; exit 1; }
 done
-out=$("$TB/tests__quic_conn_test$EXE") || { echo "FAIL QUIC conn: $out"; exit 1; }
+with_timeout 120 "$TB/tests__quic_conn_test$EXE" | tee "$scratch/qc.out" || { echo "FAIL QUIC conn"; exit 1; }
+out=$(cat "$scratch/qc.out")
 printf '%s\n' "$out" >&2
 for t in test_conn_handshake_replay; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL QUIC conn: $out"; exit 1; }
 done
+with_timeout 120 "$TB/tests__h3_frame_test$EXE" | tee "$scratch/h3f.out" || { echo "FAIL h3 frame"; exit 1; }
+out=$(cat "$scratch/h3f.out")
+printf '%s\n' "$out" >&2
+for t in test_frame_roundtrip test_frame_incremental test_frame_multibyte_len test_frame_multi_per_feed test_frame_negative test_settings_apply test_response_header_validation test_request_header_validation; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL h3 frame: $out"; exit 1; }
+done
+with_timeout 120 "$TB/tests__h3_conn_test$EXE" | tee "$scratch/h3c.out" || { echo "FAIL h3 conn"; exit 1; }
+out=$(cat "$scratch/h3c.out")
+printf '%s\n' "$out" >&2
+for t in test_h3_uni_setup test_h3_request_response test_h3_trailers test_h3_reset test_h3_stop_sending test_h3_goaway test_h3_push_decline test_h3_missing_settings test_h3_data_before_headers test_h3_critical_stream_closed; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL h3 conn: $out"; exit 1; }
+done
+if "$PY" -c "import aioquic" >/dev/null 2>&1; then
+    h3_port=$((30000 + RANDOM % 15000))
+    h3_ready=$(mktemp)
+    h3_log=$(mktemp)
+    rm -f "$h3_ready"
+    "$PY" tests/h3_server.py "$h3_port" tests/tls/server.pem tests/tls/server-key.pem "$h3_ready" >"$h3_log" 2>&1 &
+    h3_srv=$!
+    for i in $(seq 1 100); do
+        [ -s "$h3_ready" ] && break
+        kill -0 "$h3_srv" 2>/dev/null || break
+        sleep 0.2
+    done
+    if [ ! -s "$h3_ready" ]; then
+        kill "$h3_srv" 2>/dev/null || true
+        wait "$h3_srv" 2>/dev/null || true
+        rm -f "$h3_ready" "$h3_log"
+        echo "FAIL h3 interop: local server did not start"
+        exit 1
+    fi
+    OXL_H3_PORT="$h3_port" with_timeout 120 "$TB/tests__h3_interop_test$EXE" | tee "$scratch/h3i.out" || {
+        out=$(cat "$scratch/h3i.out")
+        echo "FAIL h3 interop: $out"
+        tail -40 "$h3_log" >&2 || true
+        kill "$h3_srv" 2>/dev/null || true
+        wait "$h3_srv" 2>/dev/null || true
+        rm -f "$h3_ready" "$h3_log"
+        exit 1
+    }
+    out=$(cat "$scratch/h3i.out")
+    printf '%s\n' "$out" >&2
+    for t in test_roots test_h3_interop_get test_h3_interop_echo test_h3_interop_trailers test_h3_interop_status404 test_h3_interop_big test_h3_interop_goaway test_http_client_h3 test_h3_negative; do
+        grep -q "$t ... ok" <<<"$out" || { echo "FAIL h3 interop: $out"; exit 1; }
+    done
+    kill "$h3_srv" 2>/dev/null || true
+    wait "$h3_srv" 2>/dev/null || true
+    rm -f "$h3_ready" "$h3_log"
+else
+    if [ "${CI:-}" = "true" ]; then
+        echo "FAIL h3 interop: aioquic is required in CI"
+        exit 1
+    fi
+    echo "h3 interop skipped: aioquic unavailable"
+fi
 if command -v node >/dev/null 2>&1; then
     h2_port=$((30000 + RANDOM % 15000))
     h2_tls_port=$((h2_port + 1))

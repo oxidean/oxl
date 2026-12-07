@@ -392,10 +392,16 @@ fn keygen(c: mut Conn) -> err {
     if e != nil {
         return e
     }
-    s.session_id = mkslice(byte, 32)
-    e = crand(s.session_id)
-    if e != nil {
-        return e
+    if s.no_sid == 0 {
+        // TCP middlebox-compat mode (§D.4) draws a random
+        // legacy_session_id. QUIC forbids it outright (RFC 9001
+        // §8.2): a non-empty field is an illegal_parameter abort —
+        // the driver arms no_sid for real QUIC conns.
+        s.session_id = mkslice(byte, 32)
+        e = crand(s.session_id)
+        if e != nil {
+            return e
+        }
     }
     s.xsk = mkslice(byte, 32)
     e = crand(s.xsk)

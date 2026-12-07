@@ -52,11 +52,13 @@ struct QStream {
     rst_recv: int,
     rst_code: int,
     stop_code: int, // STOP_SENDING sent (-1 none)
+    ss_recv: int, // peer sent STOP_SENDING on this stream
+    ss_code: int, // its app error code
     dead: int, // terminal — garbage-collected by streams_sweep
 }
 
 fn mkqstream(id: int, max_send: int, max_recv: int) -> QStream {
-    return QStream{id: id, tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, fin_q: 0, fin_off: -1, fin_sent: 0, fin_acked: 0, max_send: max_send, lost: mkslice([]int, 0), ack: mkslice([]int, 0), blocked: -1, rst_sent: 0, buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0, rx_hi: 0, rx_fin: -1, fin_recv: 0, consumed: 0, max_recv: max_recv, win_recv: max_recv, rst_recv: 0, rst_code: 0, stop_code: -1, dead: 0}
+    return QStream{id: id, tx: mkslice(byte, 0), tx_base: 0, sent_hi: 0, fin_q: 0, fin_off: -1, fin_sent: 0, fin_acked: 0, max_send: max_send, lost: mkslice([]int, 0), ack: mkslice([]int, 0), blocked: -1, rst_sent: 0, buf: mkslice(byte, 0), have: mkslice(int, 0), next: 0, rx_hi: 0, rx_fin: -1, fin_recv: 0, consumed: 0, max_recv: max_recv, win_recv: max_recv, rst_recv: 0, rst_code: 0, stop_code: -1, ss_recv: 0, ss_code: 0, dead: 0}
 }
 
 // ---- connection table ----------------------------------------------------------
@@ -619,4 +621,64 @@ fn flow_apply(st: Streams, f: Frame) -> Streams {
         return st
     }
     return st
+}
+
+// ---- cancel surfaces -------------------------------------------------------------
+// SReset is stream_reset_send's product — the updated table plus
+// the final size the RESET_STREAM frame must carry.
+struct SReset { st: Streams, fin: int }
+
+// stream_reset_send aborts the send side of sid: queued-but-unsent
+// bytes are dropped, the reset code is latched, and the returned
+// final size is the count of bytes the peer could have seen — the
+// RESET_STREAM frame the caller queues carries it. Writing after a
+// reset stays an error via stream_queue's rst_sent check.
+fn stream_reset_send(st: Streams, sid: int) -> [SReset, err] {
+    z := SReset{st: st, fin: 0}
+    [g, e] = streams_get(st, sid, 0)
+    z.st = g.st
+    if e != nil {
+        return z, e
+    }
+    s := z.st.ss[g.i]
+    if s.rst_sent != 0 {
+        return z, errors.wrap("quic: stream already reset", err_stream())
+    }
+    s.rst_sent = 1
+    s.fin_q = 1
+    s.fin_off = s.sent_hi
+    s.fin_sent = 1
+    // unsent payload and its retransmit marks die with the send side —
+    // sent-but-unacked bytes keep their ack bookkeeping so the
+    // transport's accounting stays honest (RFC 9000 §3.2: a reset
+    // stream's delivered bytes still count)
+    s.tx = bzeros(0)
+    s.tx_base = s.sent_hi
+    s.lost = mkslice([]int, 0)
+    z.st.ss[g.i] = s
+    z.fin = s.sent_hi
+    return z, nil
+}
+
+// SStop is stream_stop_send's product — the updated table plus the
+// latched app error code.
+struct SStop { st: Streams, code: int }
+
+// stream_stop_send records that a STOP_SENDING frame for sid is now
+// queued — repeat calls reuse the first code (the wire may carry
+// only one) and return it so the frame matches the latched state.
+fn stream_stop_send(st: Streams, sid: int, code: int) -> [SStop, err] {
+    z := SStop{st: st, code: code}
+    [g, e] = streams_get(st, sid, 0)
+    z.st = g.st
+    if e != nil {
+        return z, e
+    }
+    s := z.st.ss[g.i]
+    if s.stop_code < 0 {
+        s.stop_code = code
+    }
+    z.code = s.stop_code
+    z.st.ss[g.i] = s
+    return z, nil
 }

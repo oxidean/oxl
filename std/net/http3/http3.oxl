@@ -1,0 +1,183 @@
+package http3
+
+// std/net/http3 — HTTP/3 client (RFC 9114) over std/net/quic.
+// Client-only, single origin per connection, request/response
+// scope: one bidirectional stream per request carrying a HEADERS
+// frame, DATA frames, and an optional trailing HEADERS (trailers).
+// QPACK rides the static-table/literal profile in std/net/qpack —
+// the dynamic table stays capacity 0 in both directions.
+//
+// Layering mirrors std/net/quic: H3 (conn.oxl) is the socket-free
+// state machine over quic.QConn — h3_poll drains transport events
+// into h3 events — so deterministic tests drive it without a
+// socket. Conn is the UDP adapter (dial_udp, poll-driven events).
+//
+// Files:
+//
+//	http3.oxl  errors, wire constants, safety caps, event kinds
+//	frame.oxl  bounded h3 frame codec (varint type + varint len)
+//	uconn.oxl   H3 state machine + Conn adapter (uconn so it sorts after frame.oxl's Pump)
+//
+// What this client does NOT do: server push (push streams are
+// declined — STOP_SENDING H3_REQUEST_CANCELLED — and PUSH_PROMISE
+// is a connection error since no MAX_PUSH_ID was ever advertised),
+// dynamic-table QPACK, WebTransport, extended CONNECT, trailers on
+// requests, or 0-RTT.
+import "std/errors"
+
+// ---- error bases -------------------------------------------------------------
+fn err_proto() -> err {
+    return errors.new("http3: protocol violation")
+}
+
+fn err_stream() -> err {
+    return errors.new("http3: stream error")
+}
+
+fn err_cap() -> err {
+    return errors.new("http3: resource cap exceeded")
+}
+
+fn err_closed() -> err {
+    return errors.new("http3: connection closed")
+}
+
+// ---- frame types (RFC 9114 §7.2) ----------------------------------------------
+let F_DATA = 0
+
+let F_HEADERS = 1
+
+let F_CANCEL_PUSH = 3
+
+let F_SETTINGS = 4
+
+let F_PUSH_PROMISE = 5
+
+let F_GOAWAY = 7
+
+let F_MAX_PUSH_ID = 13
+
+// frame_type_reserved — HTTP/2-era types RFC 9114 §7.2.6/§11.2.1
+// reserves outright: receipt is an H3_FRAME_UNEXPECTED connection
+// error. Greased types (0x1f*N+0x21) and all other unknowns are
+// skipped by the frame pump.
+fn frame_type_reserved(t: int) -> bool {
+    return t == 2 || t == 6 || t == 8 || t == 9
+}
+
+// ---- unidirectional stream types (RFC 9114 §6.2) ------------------------------
+let USTREAM_CONTROL = 0
+
+let USTREAM_PUSH = 1
+
+let USTREAM_QPACK_ENCODER = 2
+
+let USTREAM_QPACK_DECODER = 3
+
+// ---- error codes (RFC 9114 §8.1) ----------------------------------------------
+// Carried in application CONNECTION_CLOSE frames and stream
+// cancellations; the values are the application error-code space.
+let H3_NO_ERROR = 256
+
+let H3_GENERAL_PROTOCOL_ERROR = 257
+
+let H3_INTERNAL_ERROR = 258
+
+let H3_STREAM_CREATION_ERROR = 259
+
+let H3_CLOSED_CRITICAL_STREAM = 260
+
+let H3_FRAME_UNEXPECTED = 261
+
+let H3_FRAME_ERROR = 262
+
+let H3_EXCESSIVE_LOAD = 263
+
+let H3_ID_ERROR = 264
+
+let H3_SETTINGS_ERROR = 265
+
+let H3_MISSING_SETTINGS = 266
+
+let H3_REQUEST_REJECTED = 267
+
+let H3_REQUEST_CANCELLED = 268
+
+let H3_REQUEST_INCOMPLETE = 269
+
+let H3_MESSAGE_ERROR = 270
+
+let H3_CONNECT_ERROR = 271
+
+let H3_VERSION_FALLBACK = 272
+
+// QPACK error codes (RFC 9204 §6) — the peer's encoder or decoder
+// stream failing maps to these.
+let H3_QPACK_DECOMPRESSION_FAILED = 512
+
+let H3_QPACK_ENCODER_STREAM_ERROR = 513
+
+let H3_QPACK_DECODER_STREAM_ERROR = 514
+
+// ---- settings identifiers (RFC 9114 §7.2.4) -------------------------------------
+let SET_QPACK_MAX_TABLE_CAPACITY = 1
+
+let SET_MAX_FIELD_SECTION_SIZE = 6
+
+let SET_QPACK_BLOCKED_STREAMS = 7
+
+// setting_reserved — identifiers whose receipt is an
+// H3_SETTINGS_ERROR (RFC 9114 §7.2.4.1): 0x00 and the HTTP/2-only
+// ids 0x02..0x05.
+fn setting_reserved(id: int) -> bool {
+    return id == 0 || id >= 2 && id <= 5
+}
+
+// ---- ALPN ----------------------------------------------------------------------
+let ALPN_H3 = "h3"
+
+// ---- sizes and caps (IN-0009 profile) ------------------------------------------
+let MAX_FIELD_SECTION = 65536 // SETTINGS_MAX_FIELD_SECTION_SIZE we advertise
+
+let CAP_FRAME = 1048576 // largest single frame payload parsed anywhere
+
+let CAP_PUMP_BUF = 1048592 // CAP_FRAME + 16 — headroom so a max-size frame's header+payload fits the reassembly buffer
+
+let CAP_EVENTS = 256 // pending consumer events
+
+let CAP_STREAMS = 128 // inbound streams tracked concurrently
+
+let CAP_UNI_PEND = 8 // peer uni streams seen with type varint still unread
+
+let CAP_SETTINGS = 64 // (id,value) pairs accepted in one SETTINGS frame
+
+// ---- stream record roles --------------------------------------------------------
+// RS_UNI is a peer unidirectional stream whose type varint has not
+// arrived yet; RS_OTHER is a peer uni stream of a type we do not
+// implement (drained and dropped, per RFC 9114 §6.2).
+let RS_REQUEST = 1
+
+let RS_UNI = 2
+
+let RS_CTRL = 3
+
+let RS_PUSH = 4
+
+let RS_QENC = 5
+
+let RS_QDEC = 6
+
+let RS_OTHER = 7
+
+// ---- consumer event kinds ---------------------------------------------------------
+let EV_HEADERS = 1 // response headers (or trailers when trailers==1); headers populated
+
+let EV_DATA = 2 // DATA frame payload; fin marks stream end
+
+let EV_FIN = 3 // stream FIN consumed with no frame attached
+
+let EV_RESET = 4 // peer RESET_STREAM or STOP_SENDING; code carries the h3 error
+
+let EV_GOAWAY = 5 // peer GOAWAY; code carries the granted stream id
+
+let EV_CLOSE = 6 // connection closed/failed; code carries the h3/transport error

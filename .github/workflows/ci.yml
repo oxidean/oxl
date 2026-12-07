@@ -61,6 +61,24 @@ jobs:
           echo "LANG_CC=gcc" >> "$GITHUB_ENV"
           echo "LANG_SQLITE_SRC=$(cygpath -m "$PWD")/sqlite/sqlite-amalgamation-3540100/sqlite3.c" >> "$GITHUB_ENV"
 
+      # aioquic peer for the HTTP/3 interop test — pinned; run.sh
+      # skips the section when the import fails (fail-loud in CI).
+      # A venv keeps this off PEP 668-managed interpreters (brew
+      # python3 on macOS); its bin dir rides PATH so run.sh's
+      # python3/python probe resolves to it.
+      - name: aioquic (h3 interop)
+        shell: bash
+        run: |
+          PY=python3
+          case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) PY=python ;; esac
+          "$PY" -m venv .h3venv
+          VBIN=.h3venv/bin
+          [ -d .h3venv/Scripts ] && VBIN=.h3venv/Scripts
+          "$VBIN/python" -m pip install aioquic==1.9.2
+          VDIR="$PWD/$VBIN"
+          command -v cygpath >/dev/null 2>&1 && VDIR="$(cygpath -m "$VDIR")"
+          echo "$VDIR" >> "$GITHUB_PATH"
+
       - name: build stage-0 seed
         run: bash scripts/stage0.sh
 

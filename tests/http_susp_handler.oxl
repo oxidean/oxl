@@ -17,11 +17,26 @@ fn ck(e: err, m: str) {
     testing.expect(e == nil, m + ": " + errors.msg(e))
 }
 
-let PORT3 = 18344
+let PORT3 = 18346
 
 let UPSTREAM = 18345
 
+let PORT4 = 18347
+
 struct App {}
+
+// the trap-regression shape: the body traps, then the drained defer
+// traps again — task_wrap_frame must restore tls_task/tls_scope before
+// task_defers_drain or the second trap takes the foreign-thread abort
+// path and kills the whole server instead of yielding a 500
+fn boom() {
+    assert(false)
+}
+
+// susp-declared twin of Handler — the legal iface rewrap arm: a susp
+// source slot is already an RtSuspDesc (a ready-shim desc here, since
+// App.route is sync), so the conversion forwards it unchanged
+interface SuspH { susp route(method: str, path: str, body: str) -> http.Resp }
 
 // route is transitively susp through BOTH branches: http.get carries
 // the full dial+read budget susp chain (the issue's proxy shape) and
@@ -35,6 +50,10 @@ fn (a App) route(method: str, path: str, body: str) -> http.Resp {
         }
         return http.Resp{status: 200, body: "via upstream: " + r.body + "\n", ctype: ""}
     }
+    if path == "/trap" {
+        defer boom()
+        assert(false)
+    }
     [c, de] = net.dial_timeout("127.0.0.1", UPSTREAM, 2000)
     if de != nil {
         return http.Resp{status: 502, body: "dial: " + errors.msg(de) + "\n", ctype: ""}
@@ -45,6 +64,13 @@ fn (a App) route(method: str, path: str, body: str) -> http.Resp {
 
 fn serve_it() {
     http.serve(PORT3, App{})
+}
+
+// serve through a SuspH value converted to http.Handler — exercises
+// the susp iface->iface rewrap, which forwards the source slot's desc
+fn serve_conv() {
+    let s: SuspH = App{}
+    http.serve(PORT4, s)
 }
 
 /// canned upstream the handler proxies to — one read, one fixed
@@ -110,24 +136,40 @@ fn get_retry(url: str) -> [http.Resp, err] {
 fn main() {
     spawnBlocking raw_upstream()
     spawnBlocking serve_it()
+    spawnBlocking serve_conv()
     wait_port(UPSTREAM)
+    wait_port(PORT4)
     // the reporter's shape: route performs a bare susp dial
-    [r, e] = get_retry("http://127.0.0.1:18344/dial")
+    [r, e] = get_retry("http://127.0.0.1:18346/dial")
     ck(e, "dial route")
     testing.expect(r.status == 200, "dial status " + itoa(r.status) + " " + r.body)
     testing.expect(r.body == "dial ok\n", "dial body got " + r.body)
 
     // the BFF shape: route proxies a full upstream request
-    [pr, pe] = get_retry("http://127.0.0.1:18344/proxy")
+    [pr, pe] = get_retry("http://127.0.0.1:18346/proxy")
     ck(pe, "proxy route")
     testing.expect(pr.status == 200, "proxy status " + itoa(pr.status) + " " + pr.body)
     testing.expect(pr.body == "via upstream: upstream ok\n", "proxy body got " + pr.body)
 
-    // a second round-trip proves the susp dispatch leaves serve's
-    // accept loop and sibling conns healthy
-    [r2, e2] = get_retry("http://127.0.0.1:18344/dial")
+    // a trapped handler whose deferred cleanup also traps must still
+    // settle as a 500 — pre-fix task_wrap_frame drained defers with
+    // tls_task NULL and the second trap aborted the whole process
+    [tr, te] = get_retry("http://127.0.0.1:18346/trap")
+    ck(te, "trap route")
+    testing.expect(tr.status == 500, "trap status " + itoa(tr.status))
+    testing.expect(tr.body == "handler trapped\n", "trap body got " + tr.body)
+
+    // the server must still be alive after the double trap
+    [r2, e2] = get_retry("http://127.0.0.1:18346/dial")
     ck(e2, "second dial route")
     testing.expect(r2.status == 200, "second dial status")
+
+    // iface->iface rewrap into the susp slot: SuspH's ready-shim desc
+    // (sync impl behind it) forwards straight through
+    [cr, ce] = get_retry("http://127.0.0.1:18347/dial")
+    ck(ce, "conv route")
+    testing.expect(cr.status == 200, "conv status " + itoa(cr.status) + " " + cr.body)
+    testing.expect(cr.body == "dial ok\n", "conv body got " + cr.body)
     println("susp handler done")
     exit(0)
 }

@@ -1,7 +1,7 @@
 # WI-0035 implementation plan — extra/aws service SDKs
 
 Spec: artifacts/spec.md (covers: extra/aws/**, tests/extra_aws*.oxl).
-Decisions: ADR-0017 (topology, precedence, seam), ADR-0018 (service
+Decisions: ADR-0019 (topology, precedence, seam), ADR-0018 (service
 API shape). Stack check: `feat/wi0033-http-request-headers-298` absent
 on origin at plan time — the transport seam (`http.Client.do` +
 `Request.headers`, already on main) makes this non-blocking; the SDK

@@ -1,4 +1,4 @@
-# ADR-0017: extra/aws — service-subpackage layout, credential precedence, transport seam
+# ADR-0019: extra/aws — service-subpackage layout, credential precedence, transport seam
 
 Status: accepted (WI-0035) — 2026-12-07
 

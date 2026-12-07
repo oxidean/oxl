@@ -11,7 +11,7 @@ REST/JSON services (S3, Lambda) are deferred follow-up work.
 ## Module layout
 
 New packages in the existing extras module (`extra/oxl.mod` declares
-`github.com/oxidean/oxl/extra`; ADR-0008, ADR-0017):
+`github.com/oxidean/oxl/extra`; ADR-0008, ADR-0019):
 
     extra/aws/           package aws — shared core
     extra/aws/sns/       package sns
@@ -42,7 +42,7 @@ struct Credentials { access_key: str, secret_key: str,
 fn resolve_credentials(cfg: ref Config) -> [Credentials, err]
 ```
 
-- `resolve_credentials` precedence (ADR-0017): explicit
+- `resolve_credentials` precedence (ADR-0019): explicit
   `cfg.access_key`+`secret_key` → `AWS_ACCESS_KEY_ID`/
   `AWS_SECRET_ACCESS_KEY` (+`AWS_SESSION_TOKEN`) → shared credentials
   file (`AWS_SHARED_CREDENTIALS_FILE` else `~/.aws/credentials`,
@@ -85,7 +85,7 @@ when a session token is present).
 ### Transport + protocols
 
 ```oxl
-// the ONLY std/net/http call site — the #298 swap point (ADR-0017)
+// the ONLY std/net/http call site — the #298 swap point (ADR-0019)
 fn post(cfg: ref Config, service: str, cred: ref Credentials,
         target: str, ctype: str, body: str, extra: []http.Header)
         -> [http.Response, err]

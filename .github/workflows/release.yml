@@ -473,6 +473,22 @@ jobs:
           persist-credentials: false # build/test steps run dep code; publish uses github.token directly
       - name: build stage-0 seed
         run: bash scripts/stage0.sh
+      # aioquic peer for the HTTP/3 interop test — pinned; run.sh
+      # skips the section when the import fails (fail-loud in CI).
+      # A venv keeps this off PEP 668-managed interpreters; its bin
+      # dir rides PATH so run.sh's python3/python probe resolves to it.
+      - name: aioquic (h3 interop)
+        shell: bash
+        run: |
+          PY=python3
+          case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) PY=python ;; esac
+          "$PY" -m venv .h3venv
+          VBIN=.h3venv/bin
+          [ -d .h3venv/Scripts ] && VBIN=.h3venv/Scripts
+          "$VBIN/python" -m pip install aioquic==1.9.2
+          VDIR="$PWD/$VBIN"
+          command -v cygpath >/dev/null 2>&1 && VDIR="$(cygpath -m "$VDIR")"
+          echo "$VDIR" >> "$GITHUB_PATH"
       - name: test suite (gate)
         run: bash tests/run.sh ./target/oxl
       - name: package toolchain

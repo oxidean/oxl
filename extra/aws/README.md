@@ -20,7 +20,7 @@ if e != nil { exit(errors.msg(e)) }
 ## Packages
 
 - `extra/aws` — `Config` (region, endpoint override, `retries`,
-  `read_timeout_ms`), `Credentials` + chain (`resolve_with` takes an
+  `timeout_ms`), `Credentials` + chain (`resolve_with` takes an
   injected `fn(str) -> str` getenv for testability), `Sess` +
   `new_session`/`new_session_cred`, SigV4 signing
   (`sign_headers`, `canonical_request`, `signing_key`), query-protocol
@@ -35,7 +35,7 @@ if e != nil { exit(errors.msg(e)) }
 - `extra/aws/dynamodb` — JSON 1.0 protocol (`x-amz-target`,
   `application/x-amz-json-1.0`): `create_table` (incl. GSIs),
   `put_item`, `put_item_cond`, `get_item`, `update_item`,
-  `delete_item`, `query` (pages via `QueryResult.last_key` /
+  `delete_item`, `query` (pages via `Items.last_key` /
   `has_more`). `attrv` covers the nine `AttrV` kinds both directions
   (`av_marshal`/`av_unmarshal`, `item_to_json`/`item_from_json`,
   `av_keyed` for key maps).

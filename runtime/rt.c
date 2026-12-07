@@ -868,9 +868,12 @@ static void *worker(void *_p) {
              * so a suspending defer unwinds back here (like the trap
              * path) instead of into dead jump state, then settle
              * exactly like run_task */
-            tls_scope = t->scope;
-            tls_task = t;
             setjmp(tls_jb);
+            /* restore before every drain pass: a trapping defer
+             * longjmps back with tls_task cleared by rt_trap — the
+             * same post-trap fixup run_task/task_wrap_frame need */
+            tls_task = t;
+            tls_scope = t->scope;
             task_defers_drain(t);
             tls_task = NULL;
             if (t->sel) rt_select_arm(t);

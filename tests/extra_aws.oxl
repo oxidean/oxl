@@ -1,0 +1,525 @@
+package main
+
+// extras: extra/aws SDK — deterministic unit coverage (no emulator).
+// SigV4 vectors follow AWS's published sigv4 test-suite shapes
+// (post-vanilla: service="service", host=example.amazonaws.com,
+// AKIDEXAMPLE / wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY,
+// 20150830T123600Z); expected values were computed per the
+// documented algorithm and cross-checked against the published
+// post-vanilla signature.
+import "github.com/oxidean/oxl/extra/aws"
+
+import "github.com/oxidean/oxl/extra/aws/sns"
+
+import "github.com/oxidean/oxl/extra/aws/sqs"
+
+import "github.com/oxidean/oxl/extra/aws/dynamodb"
+
+import "std/net/http"
+
+import "std/encoding/json"
+
+import "std/slices"
+
+import "std/errors"
+
+import "std/testing"
+
+// ---------- capture transport ----------
+struct Cap { reqs: []http.Request, statuses: []int, bodies: []str }
+
+let CAP: own Cap = nil
+
+fn cap_reset() {
+    CAP = new(Cap)
+    CAP.reqs = mkslice(http.Request, 0)
+    CAP.statuses = mkslice(int, 0)
+    CAP.bodies = mkslice(str, 0)
+}
+
+fn cap_script(status: int, body: str) {
+    CAP.statuses = push(CAP.statuses, status)
+    CAP.bodies = push(CAP.bodies, body)
+}
+
+struct FakeT { id: int }
+
+fn (f ref FakeT) do(req: http.Request) -> [http.Response, err] {
+    CAP.reqs = push(CAP.reqs, req)
+    i := len(CAP.reqs) - 1
+    st := 200
+    b := ""
+    if i < len(CAP.statuses) {
+        st = CAP.statuses[i]
+        b = CAP.bodies[i]
+    }
+    hs := mkslice(http.Header, 0)
+    tr := mkslice(http.Header, 0)
+    return http.Response{status: st, reason: "", headers: hs, body: b, ctype: "", chunked: false, trailers: tr}, nil
+}
+
+fn hdr(r: http.Request, name: str) -> str {
+    i := 0
+    for i < len(r.headers) {
+        if r.headers[i].name == name {
+            return r.headers[i].value
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn mk_sess() -> own aws.Sess {
+    cfg := aws.new_config("us-east-1")
+    cfg.endpoint = "http://localhost:4566"
+    cred := aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"}
+    s := aws.new_session_cred(cfg, cred)
+    s.t = FakeT{id: 1}
+    return s
+}
+
+// ---------- SigV4 ----------
+fn test_sigv4_postvanilla() {
+    // AWS sigv4-suite "post-vanilla" shape: POST / on
+    // example.amazonaws.com, headers host+x-amz-date, empty body.
+    cred := aws.Credentials{access_key: "AKIDEXAMPLE", secret_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", session_token: "", source: "test"}
+    hs := mkslice(http.Header, 0)
+    t0 := 1440938160 // 20150830T123600Z
+    canon := aws.canonical_request("POST", "/", "", "example.amazonaws.com", mkslice(http.Header, 0), "")
+    testing.expect(canon == "POST\n/\n\nhost:example.amazonaws.com\n\nhost\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "canonical request")
+    // the published post-vanilla signature emerges through
+    // sign_headers, which folds x-amz-date into the signed set:
+    hs2 := aws.sign_headers(cred, "us-east-1", "service", "POST", "/", "", "example.amazonaws.com", hs, "", t0)
+    found := ""
+    i := 0
+    for i < len(hs2) {
+        if hs2[i].name == "authorization" {
+            found = hs2[i].value
+        }
+        i = i + 1
+    }
+    want := "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b"
+    testing.expect(found == want, "authorization header")
+}
+
+fn test_sigv4_keychain() {
+    // the four derivation hops, computed per the documented algorithm
+    kd := aws.hmac_sha256(("AWS4" + "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY") as []byte, "20150830")
+    testing.expect(aws.hexof(kd) == "0138c7a6cbd60aa727b2f653a522567439dfb9f3e72b21f9b25941a42f04a7cd", "kDate")
+    kr := aws.hmac_sha256(kd, "us-east-1")
+    testing.expect(aws.hexof(kr) == "f33d5808504bf34812e5fade63308b424b244c59189be2a591dd2282c7cb563f", "kRegion")
+    ks := aws.hmac_sha256(kr, "service")
+    testing.expect(aws.hexof(ks) == "f7fd819348e53789a8474fb1aebea778f5af85c40612e0f064eecd5642c81bc1", "kService")
+    kk := aws.hmac_sha256(ks, "aws4_request")
+    testing.expect(aws.hexof(kk) == "938127b5336810ddb6a5d6af445fcac9e371f9ed418ed386b022aed82901be75", "kSigning")
+    direct := aws.signing_key("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "20150830", "us-east-1", "service")
+    testing.expect(aws.hexof(direct) == "938127b5336810ddb6a5d6af445fcac9e371f9ed418ed386b022aed82901be75", "signing_key == hops")
+}
+
+fn test_sigv4_query_sorted() {
+    // canonical query sorts by encoded name — "Param1=value1" stays
+    // put, "a=2&a=1" orders by value.
+    q := aws.canonical_query("b=2&a=1&a=0")
+    testing.expect(q == "a=0&a=1&b=2", "canonical query sort")
+    q2 := aws.canonical_query("x=a%20b&y=z")
+    testing.expect(q2 == "x=a%20b&y=z", "query decodes then encodes")
+    q3 := aws.canonical_query("x=a b&y=z+w")
+    testing.expect(q3 == "x=a%20b&y=z%20w", "raw query encodes")
+    p := aws.encode_path("/a b/c-d")
+    testing.expect(p == "/a%20b/c-d", "path encode keeps slash")
+}
+
+fn test_errtype_normalize() {
+    testing.expect(aws.aws_code_normalize("ConditionalCheckFailedException:") == "ConditionalCheckFailedException", "strip colon suffix")
+    testing.expect(aws.aws_code_normalize("com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException") == "ProvisionedThroughputExceededException", "strip namespace")
+    testing.expect(aws.aws_code_normalize("ns#ThrottlingException:detail") == "ThrottlingException", "strip both")
+    testing.expect(aws.is_throttle_code(aws.aws_code_normalize("ProvisionedThroughputExceededException:")) == true, "throttle retry after normalize")
+    testing.expect(aws.is_throttle_code("TooManyRequestsException") == true, "throttle TooManyRequests")
+    testing.expect(aws.is_throttle_code("SlowDown") == true, "throttle SlowDown")
+    hs := mkslice(http.Header, 3)
+    hs[0] = http.Header{name: "X-Accept", value: "a"}
+    hs[1] = http.Header{name: "x-accept", value: "b"}
+    hs[2] = http.Header{name: "Connection", value: "close"}
+    ch := aws.canon_headers("example.com", hs)
+    testing.expect(ch.block == "host:example.com\nx-accept:a,b\n", "canon dedupes + drops managed")
+    testing.expect(ch.signed == "host;x-accept", "signed unique names")
+    u := aws.xml_unescape("a &#65; &#x42; &amp; c &#x263A;")
+    testing.expect(u == "a A B & c ☺", "numeric entities decode")
+}
+
+fn test_send_url_shapes() {
+    hs := mkslice(http.Header, 0)
+    cap_reset()
+    cap_script(200, "<OK/>")
+    s := mk_sess()
+    // root endpoint + a REST-style path joins without a double slash
+    [_r1, e1] = s.send("svc", "/v1/q", "", hs, "", aws.query_retryable)
+    testing.expect(e1 == nil, "send err")
+    testing.expect(CAP.reqs[0].url == "http://localhost:4566/v1/q", "root endpoint join")
+    // a prefixed emulator endpoint keeps the prefix on the wire
+    c2 := aws.new_config("us-east-1")
+    c2.endpoint = "http://localhost:4566/emu"
+    s2 := aws.new_session_cred(c2, aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"})
+    s2.t = FakeT{id: 2}
+    cap_reset()
+    cap_script(200, "<OK/>")
+    [_r2, e2] = s2.send("svc", "/v1/q", "", hs, "", aws.query_retryable)
+    testing.expect(e2 == nil, "send2 err")
+    testing.expect(CAP.reqs[0].url == "http://localhost:4566/emu/v1/q", "prefixed endpoint join")
+    // an endpoint-embedded query merges with the caller's query
+    c3 := aws.new_config("us-east-1")
+    c3.endpoint = "http://localhost:4566/emu?b=2"
+    s3 := aws.new_session_cred(c3, aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"})
+    s3.t = FakeT{id: 3}
+    cap_reset()
+    cap_script(200, "<OK/>")
+    [_r3, e3] = s3.send("svc", "/", "a=1", hs, "", aws.query_retryable)
+    testing.expect(e3 == nil, "send3 err")
+    testing.expect(CAP.reqs[0].url == "http://localhost:4566/emu?a=1&b=2", "merged endpoint query")
+    // a scheme-less endpoint folds a path-embedded query the same way
+    c4 := aws.new_config("us-east-1")
+    c4.endpoint = "localhost:4566/p?x=1"
+    s4 := aws.new_session_cred(c4, aws.Credentials{access_key: "AKID", secret_key: "SK", session_token: "", source: "test"})
+    s4.t = FakeT{id: 4}
+    cap_reset()
+    cap_script(200, "<OK/>")
+    [_r4, e4] = s4.send("svc", "/v1", "", hs, "", aws.query_retryable)
+    testing.expect(e4 == nil, "send4 err")
+    testing.expect(CAP.reqs[0].url == "localhost:4566/p/v1?x=1", "schemeless query fold")
+}
+
+fn test_amzdate() {
+    testing.expect(aws.amz_date(0) == "19700101T000000Z", "epoch 0")
+    testing.expect(aws.amz_date(1440938160) == "20150830T123600Z", "vector date")
+    testing.expect(aws.amz_date(951782400) == "20000229T000000Z", "leap day")
+    testing.expect(aws.amz_date(1700000000) == "20231114T221320Z", "recent")
+    testing.expect(aws.amz_date(2147483647) == "20380119T031407Z", "y2038 edge")
+    testing.expect(aws.scope_date(1440938160) == "20150830", "scope date")
+}
+
+// ---------- credentials ----------
+let FENV: own []aws.Pair = nil
+
+fn fakeenv(name: str) -> str {
+    i := 0
+    for i < len(FENV) {
+        if FENV[i].k == name {
+            return FENV[i].v
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn fenv(pairs: []aws.Pair) {
+    FENV = slices.clone(pairs)
+}
+
+fn test_creds_static_wins() {
+    cfg := aws.new_config("us-east-1")
+    cfg.access_key = "SAK"
+    cfg.secret_key = "SSK"
+    es := mkslice(aws.Pair, 0)
+    es = push(es, aws.Pair{k: "AWS_ACCESS_KEY_ID", v: "EAK"})
+    es = push(es, aws.Pair{k: "AWS_SECRET_ACCESS_KEY", v: "ESK"})
+    fenv(es)
+    ini := "[default]\naws_access_key_id = FAK\naws_secret_access_key = FSK\n"
+    [c, e] = aws.resolve_with(cfg, fakeenv, "/x/credentials", ini)
+    testing.expect(e == nil, "static resolves")
+    testing.expect(c.access_key == "SAK" && c.source == "static", "static beats env+file")
+}
+
+fn test_creds_env_beats_file() {
+    cfg := aws.new_config("us-east-1")
+    es := mkslice(aws.Pair, 0)
+    es = push(es, aws.Pair{k: "AWS_ACCESS_KEY_ID", v: "EAK"})
+    es = push(es, aws.Pair{k: "AWS_SECRET_ACCESS_KEY", v: "ESK"})
+    es = push(es, aws.Pair{k: "AWS_SESSION_TOKEN", v: "ET"})
+    fenv(es)
+    ini := "[default]\naws_access_key_id = FAK\naws_secret_access_key = FSK\n"
+    [c, e] = aws.resolve_with(cfg, fakeenv, "/x/credentials", ini)
+    testing.expect(e == nil, "env resolves")
+    testing.expect(c.access_key == "EAK" && c.session_token == "ET" && c.source == "env", "env beats file")
+}
+
+fn test_creds_file() {
+    cfg := aws.new_config("us-east-1")
+    fenv(mkslice(aws.Pair, 0))
+    ini := "# comment\n[other]\naws_access_key_id = OAK\naws_secret_access_key = OSK\n\n[default]\naws_access_key_id = FAK\naws_secret_access_key = FSK\naws_session_token = FT\n"
+    [c, e] = aws.resolve_with(cfg, fakeenv, "/x/credentials", ini)
+    testing.expect(e == nil, "file resolves")
+    testing.expect(c.access_key == "FAK" && c.session_token == "FT", "default profile")
+    cfg.profile = "other"
+    [c2, e2] = aws.resolve_with(cfg, fakeenv, "/x/credentials", ini)
+    testing.expect(e2 == nil && c2.access_key == "OAK", "named profile")
+}
+
+fn test_creds_errors() {
+    cfg := aws.new_config("us-east-1")
+    // half a static pair
+    cfg.access_key = "AK"
+    [_c0, e0] = aws.resolve_with(cfg, fakeenv, "/x/credentials", "")
+    testing.expect(e0 != nil, "half static pair errors")
+    cfg.access_key = ""
+    // half an env pair
+    es := mkslice(aws.Pair, 0)
+    es = push(es, aws.Pair{k: "AWS_ACCESS_KEY_ID", v: "EAK"})
+    fenv(es)
+    [_c1, e1] = aws.resolve_with(cfg, fakeenv, "/x/credentials", "")
+    testing.expect(e1 != nil, "half env pair errors")
+    // nothing at all
+    fenv(mkslice(aws.Pair, 0))
+    [_c2, e2] = aws.resolve_with(cfg, fakeenv, "/x/credentials", "")
+    testing.expect(e2 != nil, "empty chain errors")
+    // file present but profile missing
+    [_c3, e3] = aws.resolve_with(cfg, fakeenv, "/x/credentials", "[prod]\naws_access_key_id = P\naws_secret_access_key = S\n")
+    testing.expect(e3 != nil, "missing profile errors")
+}
+
+// ---------- protocol shapes ----------
+fn test_form_encode() {
+    ps := mkslice(aws.Pair, 0)
+    ps = push(ps, aws.Pair{k: "Name", v: "my topic"})
+    ps = push(ps, aws.Pair{k: "Attribute.1.Name", v: "K"})
+    body := aws.form_encode("CreateTopic", "2010-03-31", ps)
+    testing.expect(body == "Action=CreateTopic&Version=2010-03-31&Name=my+topic&Attribute.1.Name=K", "form body")
+}
+
+fn test_sns_create_topic() {
+    cap_reset()
+    cap_script(200, "<CreateTopicResponse xmlns=\"http://sns.amazonaws.com/doc/2010-03-31/\"><CreateTopicResult><TopicArn>arn:aws:sns:us-east-1:1:mytopic</TopicArn></CreateTopicResult><ResponseMetadata><RequestId>r1</RequestId></ResponseMetadata></CreateTopicResponse>")
+    s := mk_sess()
+    cl := sns.new_sess(s)
+    [arn, e] = cl.create_topic("mytopic")
+    testing.expect(e == nil, "create_topic ok")
+    testing.expect(arn == "arn:aws:sns:us-east-1:1:mytopic", "topic arn parsed")
+    testing.expect(len(CAP.reqs) == 1, "one request")
+    r := CAP.reqs[0]
+    testing.expect(r.url == "http://localhost:4566", "endpoint override verbatim")
+    testing.expect(hdr(r, "content-type") == "application/x-www-form-urlencoded; charset=utf-8", "form ctype")
+    testing.expect(find(r.body, "Action=CreateTopic") >= 0 && find(r.body, "Name=mytopic") >= 0, "form params")
+    testing.expect(find(hdr(r, "authorization"), "Credential=AKID/") >= 0, "signed")
+    testing.expect(len(hdr(r, "x-amz-date")) == 16, "amz date present")
+}
+
+fn test_sns_publish_subscribe_list() {
+    cap_reset()
+    cap_script(200, "<PublishResponse><PublishResult><MessageId>m-1</MessageId></PublishResult></PublishResponse>")
+    cap_script(200, "<SubscribeResponse><SubscribeResult><SubscriptionArn>arn:sub:1</SubscriptionArn></SubscribeResult></SubscribeResponse>")
+    cap_script(200, "<ListSubscriptionsByTopicResponse><ListSubscriptionsByTopicResult><Subscriptions><member><TopicArn>arn:t</TopicArn><Protocol>sqs</Protocol><SubscriptionArn>arn:s:1</SubscriptionArn><Owner>o</Owner><Endpoint>arn:q</Endpoint></member><member><TopicArn>arn:t</TopicArn><Protocol>https</Protocol><SubscriptionArn>arn:s:2</SubscriptionArn><Owner>o</Owner><Endpoint>https://x</Endpoint></member></Subscriptions><NextToken>nt-1</NextToken></ListSubscriptionsByTopicResult></ListSubscriptionsByTopicResponse>")
+    cl := sns.new_sess(mk_sess())
+    [mid, e] = cl.publish("arn:t", "hello", "subj")
+    testing.expect(e == nil && mid == "m-1", "publish message id")
+    testing.expect(find(CAP.reqs[0].body, "Subject=subj") >= 0, "subject param")
+    [sa, e2] = cl.subscribe("arn:t", "sqs", "arn:q")
+    testing.expect(e2 == nil && sa == "arn:sub:1", "subscribe arn")
+    [subs, e3] = cl.list_subscriptions_by_topic("arn:t", "")
+    testing.expect(e3 == nil && len(subs.subs) == 2, "two subs")
+    testing.expect(subs.subs[1].protocol == "https" && subs.subs[1].endpoint == "https://x", "sub fields")
+    testing.expect(subs.next_token == "nt-1", "next token")
+}
+
+fn test_sqs_flow() {
+    cap_reset()
+    cap_script(200, "<CreateQueueResponse><CreateQueueResult><QueueUrl>http://localhost:4566/000/q</QueueUrl></CreateQueueResult></CreateQueueResponse>")
+    cap_script(200, "<SendMessageResponse><SendMessageResult><MD5OfMessageBody>md5</MD5OfMessageBody><MessageId>mid1</MessageId></SendMessageResult></SendMessageResponse>")
+    cap_script(200, "<ReceiveMessageResponse><ReceiveMessageResult><Message><MessageId>id1</MessageId><ReceiptHandle>rh&amp;1</ReceiptHandle><MD5OfBody>mm</MD5OfBody><Body>hello &lt;world&gt;</Body></Message><Message><MessageId>id2</MessageId><ReceiptHandle>rh2</ReceiptHandle><MD5OfBody>m2</MD5OfBody><Body>two</Body></Message></ReceiveMessageResult></ReceiveMessageResponse>")
+    cap_script(200, "<DeleteMessageResponse/>")
+    cap_script(200, "<GetQueueAttributesResponse><GetQueueAttributesResult><Attribute><Name>ApproximateNumberOfMessages</Name><Value>3</Value></Attribute><Attribute><Name>VisibilityTimeout</Name><Value>30</Value></Attribute></GetQueueAttributesResult></GetQueueAttributesResponse>")
+    cl := sqs.new_sess(mk_sess())
+    [qurl, e] = cl.create_queue("q", mkslice(aws.Pair, 0))
+    testing.expect(e == nil && qurl == "http://localhost:4566/000/q", "queue url")
+    [mid, e2] = cl.send_message(qurl, "hello <world>", 0)
+    testing.expect(e2 == nil && mid == "mid1", "send id")
+    testing.expect(find(CAP.reqs[1].body, "QueueUrl=") >= 0 && find(CAP.reqs[1].body, "DelaySeconds") < 0, "send params")
+    [ms, e3] = cl.receive_message(qurl, 5, 0)
+    testing.expect(e3 == nil && len(ms.msgs) == 2, "two messages")
+    testing.expect(ms.msgs[0].receipt_handle == "rh&1", "receipt unescaped")
+    testing.expect(ms.msgs[0].body == "hello <world>", "body unescaped")
+    de := cl.delete_message(qurl, "rh&1")
+    testing.expect(de == nil, "delete ok")
+    testing.expect(find(CAP.reqs[3].body, "ReceiptHandle=rh%261") >= 0, "receipt encoded")
+    names := mkslice(str, 0)
+    names = push(names, "All")
+    [at, e4] = cl.get_queue_attributes(qurl, names)
+    testing.expect(e4 == nil && len(at.attrs) == 2, "attrs")
+    testing.expect(at.attrs[0].k == "ApproximateNumberOfMessages" && at.attrs[0].v == "3", "attr pair")
+    testing.expect(find(CAP.reqs[4].body, "AttributeName.1=All") >= 0, "attr name param")
+}
+
+// ---------- dynamodb ----------
+fn test_attrv_roundtrip() {
+    // nested M/L + every kind, both directions via tojson text
+    inner := new(dynamodb.AttrMap)
+    inner.pairs = mkslice(dynamodb.AttrPair, 0)
+    inner.pairs = push(inner.pairs, dynamodb.AttrPair{key: "flag", val: dynamodb.av_bool(true)})
+    inner.pairs = push(inner.pairs, dynamodb.AttrPair{key: "n", val: dynamodb.av_n("42")})
+    lb := mkslice(dynamodb.AttrV, 0)
+    lb = push(lb, dynamodb.av_s("x"))
+    lb = push(lb, dynamodb.av_n("7"))
+    m := new(dynamodb.AttrMap)
+    m.pairs = mkslice(dynamodb.AttrPair, 0)
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "id", val: dynamodb.av_s("u1")})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "blob", val: dynamodb.av_b("hi" as []byte)})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "meta", val: dynamodb.av_m(inner)})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "tags", val: dynamodb.av_l(lb)})
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "gone", val: dynamodb.av_null()})
+    ss := mkslice(str, 0)
+    ss = push(ss, "a")
+    m.pairs = push(m.pairs, dynamodb.AttrPair{key: "sset", val: dynamodb.av_ss(ss)})
+    j := dynamodb.item_to_json(m)
+    s := json.tojson(j)
+    want := "{\"id\":{\"S\":\"u1\"},\"blob\":{\"B\":\"aGk=\"},\"meta\":{\"M\":{\"flag\":{\"BOOL\":true},\"n\":{\"N\":\"42\"}}},\"tags\":{\"L\":[{\"S\":\"x\"},{\"N\":\"7\"}]},\"gone\":{\"NULL\":true},\"sset\":{\"SS\":[\"a\"]}}"
+    testing.expect(s == want, "marshal shape")
+    // and back
+    [m2, e] = dynamodb.item_from_json(json.jparse(s))
+    testing.expect(e == nil, "unmarshal ok")
+    s2 := json.tojson(dynamodb.item_to_json(new(m2)))
+    testing.expect(s2 == want, "round trip")
+    // single value via av_marshal + av_unmarshal
+    v := dynamodb.av_marshal(dynamodb.av_n("99"))
+    testing.expect(json.tojson(v) == "{\"N\":\"99\"}", "av_marshal")
+    [v2, e2] = dynamodb.av_unmarshal(json.jparse("{\"S\":\"str\"}"))
+    testing.expect(e2 == nil, "av_unmarshal ok")
+    testing.expect(json.tojson(dynamodb.av_marshal(v2)) == "{\"S\":\"str\"}", "av round trip")
+}
+
+fn test_ddb_requests() {
+    cap_reset()
+    cap_script(200, "{}")
+    cap_script(200, "{\"Item\":{\"id\":{\"S\":\"u1\"},\"n\":{\"N\":\"42\"}}}")
+    cap_script(200, "{\"Items\":[{\"id\":{\"S\":\"u1\"}}],\"Count\":1,\"LastEvaluatedKey\":{\"id\":{\"S\":\"u1\"}}}")
+    cap_script(200, "{}")
+    cl := dynamodb.new_sess(mk_sess())
+    // create_table with a GSI
+    keys := mkslice(dynamodb.KeyElem, 0)
+    keys = push(keys, dynamodb.KeyElem{name: "id", kind: "HASH"})
+    keys = push(keys, dynamodb.KeyElem{name: "ts", kind: "RANGE"})
+    attrs := mkslice(dynamodb.AttrDef, 0)
+    attrs = push(attrs, dynamodb.AttrDef{name: "id", ty: "S"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "ts", ty: "N"})
+    attrs = push(attrs, dynamodb.AttrDef{name: "g", ty: "S"})
+    gsis := mkslice(dynamodb.Gsi, 0)
+    gkeys := mkslice(dynamodb.KeyElem, 0)
+    gkeys = push(gkeys, dynamodb.KeyElem{name: "g", kind: "HASH"})
+    gsis = push(gsis, dynamodb.Gsi{name: "gsi1", keys: gkeys, projection: "ALL", include_attrs: mkslice(str, 0), read_units: 1, write_units: 1})
+    td := dynamodb.TableDef{name: "t", keys: keys, attrs: attrs, gsis: gsis, read_units: 5, write_units: 5}
+    ce := cl.create_table(td)
+    testing.expect(ce == nil, "create_table")
+    r0 := CAP.reqs[0]
+    testing.expect(hdr(r0, "x-amz-target") == "DynamoDB_20120810.CreateTable", "target header")
+    testing.expect(hdr(r0, "content-type") == "application/x-amz-json-1.0", "json ctype")
+    testing.expect(find(r0.body, "\"GlobalSecondaryIndexes\":[{\"IndexName\":\"gsi1\"") >= 0, "gsi emitted")
+    testing.expect(find(r0.body, "\"KeyType\":\"RANGE\"") >= 0, "range key")
+    // get_item
+    keys2 := mkslice(str, 0)
+    keys2 = push(keys2, "id")
+    vals2 := mkslice(dynamodb.AttrV, 0)
+    vals2 = push(vals2, dynamodb.av_s("u1"))
+    k2 := dynamodb.av_keyed(keys2, vals2)
+    [it, ge] = cl.get_item("t", k2, true)
+    testing.expect(ge == nil && it.found, "get_item found")
+    testing.expect(find(CAP.reqs[1].body, "\"ConsistentRead\":true") >= 0, "consistent read")
+    testing.expect(len(it.m.pairs) == 2, "item attrs")
+    match it.m.pairs[1].val {
+        dynamodb.AttrV.N(n) => testing.expect(n == "42", "n attr")
+        _ => testing.expect(false, "n attr kind")
+    }
+    // query — page shape
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#i", v: "id"})
+    vals := new(dynamodb.AttrMap)
+    vals.pairs = mkslice(dynamodb.AttrPair, 0)
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":v", val: dynamodb.av_s("u1")})
+    [qs, qe] = cl.query("t", "#i = :v", "", names, vals, 10, true, nil)
+    testing.expect(qe == nil && qs.count == 1 && qs.has_more, "query page")
+    testing.expect(len(qs.last_key.pairs) == 1, "last key")
+    testing.expect(find(CAP.reqs[2].body, "\"ScanIndexForward\"") < 0, "forward default omitted")
+    testing.expect(find(CAP.reqs[2].body, "\"Limit\":10") >= 0, "limit")
+    testing.expect(find(CAP.reqs[2].body, "\"#i\":\"id\"") >= 0, "expr names")
+    testing.expect(find(CAP.reqs[2].body, "\":v\":{\"S\":\"u1\"}") >= 0, "expr values")
+    // delete
+    de := cl.delete_item("t", k2)
+    testing.expect(de == nil, "delete_item")
+    testing.expect(find(CAP.reqs[3].body, "\"Key\":{\"id\":{\"S\":\"u1\"}}") >= 0, "key shape")
+}
+
+fn test_ddb_cond_and_update() {
+    cap_reset()
+    cap_script(400, "{\"__type\":\"com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException\",\"message\":\"The conditional request failed\"}")
+    cap_script(200, "{}")
+    cl := dynamodb.new_sess(mk_sess())
+    item := new(dynamodb.AttrMap)
+    item.pairs = mkslice(dynamodb.AttrPair, 0)
+    item.pairs = push(item.pairs, dynamodb.AttrPair{key: "id", val: dynamodb.av_s("x")})
+    vals := new(dynamodb.AttrMap)
+    vals.pairs = mkslice(dynamodb.AttrPair, 0)
+    vals.pairs = push(vals.pairs, dynamodb.AttrPair{key: ":n", val: dynamodb.av_n("3")})
+    e := cl.put_item_cond("t", item, "attribute_not_exists(id)", mkslice(aws.Pair, 0), vals)
+    testing.expect(e != nil, "cond fail errs")
+    ae := new(aws.AwsError)
+    testing.expect(aws.as_aws_error(e, ae), "boxed AwsError")
+    testing.expect(ae.code == "ConditionalCheckFailedException", "aws code")
+    testing.expect(ae.status == 400, "status")
+    testing.expect(errors.msg(e) == "dynamodb: ConditionalCheckFailedException: The conditional request failed", "msg text")
+    // update_item happy path
+    names := mkslice(aws.Pair, 0)
+    names = push(names, aws.Pair{k: "#n", v: "n"})
+    ue := cl.update_item("t", item, "SET #n = :n", "", names, vals)
+    testing.expect(ue == nil, "update_item")
+    testing.expect(find(CAP.reqs[1].body, "\"UpdateExpression\":\"SET #n = :n\"") >= 0, "update expr")
+    testing.expect(hdr(CAP.reqs[1], "x-amz-target") == "DynamoDB_20120810.UpdateItem", "update target")
+}
+
+// ---------- errors + retry ----------
+fn test_query_error() {
+    cap_reset()
+    cap_script(400, "<ErrorResponse xmlns=\"http://sqs.amazonaws.com/doc/2012-11-05/\"><Error><Type>Sender</Type><Code>InvalidParameterValue</Code><Message>bad value</Message></Error><RequestId>rq-9</RequestId></ErrorResponse>")
+    cl := sqs.new_sess(mk_sess())
+    [_u, e] = cl.create_queue("q", mkslice(aws.Pair, 0))
+    testing.expect(e != nil, "query err")
+    ae := new(aws.AwsError)
+    testing.expect(aws.as_aws_error(e, ae), "boxed")
+    testing.expect(ae.code == "InvalidParameterValue" && ae.request_id == "rq-9" && ae.status == 400, "error fields")
+    testing.expect(errors.msg(e) == "sqs: InvalidParameterValue: bad value", "msg")
+}
+
+fn test_retry() {
+    cap_reset()
+    cap_script(500, "")
+    cap_script(502, "")
+    cap_script(200, "<CreateTopicResponse><CreateTopicResult><TopicArn>arn:t</TopicArn></CreateTopicResult></CreateTopicResponse>")
+    s := mk_sess()
+    s.cfg.retries = 3
+    cl := sns.new_sess(s)
+    [arn, e] = cl.create_topic("t")
+    testing.expect(e == nil && arn == "arn:t", "retry recovered")
+    testing.expect(len(CAP.reqs) == 3, "three attempts")
+    // 4xx never retries
+    cap_reset()
+    cap_script(400, "<ErrorResponse><Error><Code>InvalidParameter</Code><Message>x</Message></Error></ErrorResponse>")
+    s2 := mk_sess()
+    s2.cfg.retries = 3
+    cl2 := sns.new_sess(s2)
+    [_a2, e2] = cl2.create_topic("t")
+    testing.expect(e2 != nil && len(CAP.reqs) == 1, "4xx no retry")
+}
+
+fn test_backoff() {
+    testing.expect(aws.jitter_ms(0, 0) == 0, "zero bound")
+    testing.expect(aws.jitter_ms(0, 10) >= 0 && aws.jitter_ms(0, 10) < 10, "bounded")
+    testing.expect(aws.jitter_ms(7, 100) == aws.jitter_ms(7, 100), "deterministic seed")
+    testing.expect(aws.backoff_ms(0, 1) <= 100, "cap 100 at attempt 0")
+    testing.expect(aws.backoff_ms(9, 1) <= 20000, "cap 20s")
+}
+
+fn test_endpoint_default() {
+    cfg := aws.new_config("eu-west-1")
+    testing.expect(aws.service_endpoint(cfg, "sqs") == "https://sqs.eu-west-1.amazonaws.com", "default endpoint")
+    cfg.endpoint = "http://floci:4566"
+    testing.expect(aws.service_endpoint(cfg, "sqs") == "http://floci:4566", "override")
+    cfg2 := aws.new_config("")
+    testing.expect(aws.service_endpoint(cfg2, "sns") == "https://sns.us-east-1.amazonaws.com", "region fallback")
+}
+
+fn main() {}

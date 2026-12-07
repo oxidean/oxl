@@ -1,0 +1,13 @@
+schema_version: 1
+request_id: IN-0018
+work_item_id: WI-0035
+run_id: run_1796662338336_be0dd2
+kind: approval
+question: Approve transition of WI-0035 (shipping → shipped)? PR oxidean/oxl#303 is open with @coderabbitai review requested; suite green (ALL TESTS PASSED); no merge performed per deliverable.
+action:
+    type: transition
+    work_item_id: WI-0035
+    target: shipped
+status: pending
+created_by: cli
+created_at: "2026-12-07T16:52:44Z"

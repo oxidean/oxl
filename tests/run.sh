@@ -2668,6 +2668,7 @@ if command -v clang >/dev/null 2>&1; then
     par_join "llvm l2" || exit 1
     l2_trap() {
         local f="$1" rc out
+        shift
         "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
         clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; return 1; }
         rc=0
@@ -2678,11 +2679,16 @@ if command -v clang >/dev/null 2>&1; then
             echo "FAIL llvm lane $f: expected trap exit, got rc=$rc"; return 1
         fi
         grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm lane $f: trap line: $out"; return 1; }
+        local m
+        for m in "$@"; do
+            grep -q "$m" <<<"$out" || { echo "FAIL llvm lane $f marker '$m': $out"; return 1; }
+        done
         echo "  llvm l2: $f ok"
     }
     for f in select_cancel cancel_join; do
         par "l2t-$f" l2_trap "$f"
     done
+    par "l2t-defer_trap" l2_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
     par_join "llvm l2 traps" || exit 1
 else
     echo "  (skipped: clang not installed)"
@@ -2737,6 +2743,7 @@ if command -v clang >/dev/null 2>&1; then
     # must carry the abort shape itself
     l3_trap() {
         local f="$1" rc out
+        shift
         "$OXL" build --target llvm "tests/$f.oxl" -o "$scratch/$f-l3$EXE" || { echo "FAIL llvm l3 $f: build"; return 1; }
         rc=0
         out=$(with_timeout 30 "$scratch/$f-l3$EXE" 2>&1) || rc=$?
@@ -2746,11 +2753,16 @@ if command -v clang >/dev/null 2>&1; then
             echo "FAIL llvm l3 $f: expected trap exit, got rc=$rc"; return 1
         fi
         grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm l3 $f: trap line: $out"; return 1; }
+        local m
+        for m in "$@"; do
+            grep -q "$m" <<<"$out" || { echo "FAIL llvm l3 $f marker '$m': $out"; return 1; }
+        done
         echo "  llvm l3: $f ok"
     }
     for f in select_cancel cancel_join; do
         par "l3x-$f" l3_trap "$f"
     done
+    par "l3x-defer_trap" l3_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
     par_join "llvm l3 traps" || exit 1
     # --emit-llvm keeps <out>.ll beside the binary — and the kept IR
     # must stay triple-neutral (no `target triple`/`datalayout` lines:
@@ -3681,6 +3693,28 @@ if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
     echo "FAIL cancel_join: expected trap exit, got rc=$rc"; exit 1
 fi
 
+# drain-trap settle: a task whose body traps and whose drained defer
+# traps again must still settle — on the unguarded JS lane the second
+# trap escapes settle_common as an uncaught exception, so the marker
+# never prints (oxl#304). The marker grep is the assertion, not just
+# the non-zero exit.
+"$OXL" build tests/defer_trap.oxl -o "$scratch/defer_trap$EXE" || {
+    echo "FAIL defer_trap: compile failed"; exit 1; }
+rc=0
+out=$(with_timeout 10 "$scratch/defer_trap$EXE" 2>&1) || rc=$?
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
+    echo "FAIL defer_trap: expected trap exit, got rc=$rc"; exit 1
+fi
+grep -q 'escaped top scope' <<<"$out" || { echo "FAIL defer_trap: trap line: $out"; exit 1; }
+# drain-continuation is the second half of the contract: the defer
+# registered BEFORE the trapping one must still run after the caught
+# trap — a guarded loop that swallowed but dropped the rest would pass
+# the marker check above and lose cleanup silently
+grep -q 'post-trap defer ran' <<<"$out" || { echo "FAIL defer_trap: drain dropped a defer: $out"; exit 1; }
+# same marker for the settle_skipped lane — a cancel-after-start task's
+# trapping defer must not drop the remaining drain either
+grep -q 'post-cancel defer ran' <<<"$out" || { echo "FAIL defer_trap: cancel-drain dropped a defer: $out"; exit 1; }
+
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary
 # directly like orphan_join: detached children would hold the capture
@@ -4266,16 +4300,22 @@ if command -v node >/dev/null 2>&1; then
     par_join "js lane test" || exit 1
     js_trap() {
         local f="$1" rc out
+        shift
         mkdir -p "$scratch/jstraps/$f"
         "$SELFOXL" build --target js "tests/$f.oxl" -o "$scratch/jstraps/$f/$f.mjs" || { echo "FAIL js lane $f: emit"; return 1; }
         rc=0
         out=$(with_timeout 30 node "$scratch/jstraps/$f/$f.mjs" 2>&1) || rc=$?
         [ "$rc" -ne 0 ] || { echo "FAIL js lane $f: expected trap exit"; return 1; }
         grep -q 'escaped top scope' <<<"$out" || { echo "FAIL js lane $f: trap line: $out"; return 1; }
+        local m
+        for m in "$@"; do
+            grep -q "$m" <<<"$out" || { echo "FAIL js lane $f marker '$m': $out"; return 1; }
+        done
     }
     for f in select_cancel cancel_join; do
         par "jsx-$f" js_trap "$f"
     done
+    par "jsx-defer_trap" js_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
     par_join "js lane traps" || exit 1
 else
     echo "  (skipped: node not installed)"

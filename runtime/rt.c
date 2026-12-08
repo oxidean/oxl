@@ -447,6 +447,7 @@ static int park_claim(RtTask *t) {
 #define WS_WAKEREQ 2
 
 int64_t rt_select_arm(RtTask *t); /* defined with the channel internals */
+static void scope_done(RtScope *s);
 static void scope_cancel_wake(RtScope *s);
 static void pool_push(RtTask *t);
 static void pool_start(void);
@@ -514,13 +515,20 @@ static void scope_teardown(RtScope *s) {
     scope_heap_free(s);
     free(s->arena_buf);
     s->arena_buf = NULL;
+    /* the arena-owner hold: dropping it can drain the owner inline —
+     * freeing the arena s's struct sits in — so nothing may read s
+     * after this. Callers needing s->owner capture it beforehand. */
+    RtScope *ao = s->arena_owner;
+    s->arena_owner = NULL;
+    if (ao) scope_done(ao);
 }
 
 /* child-side teardown of an orphaned scope: frees the scope's memory
  * and drops the owner's frame hold — the last dropper frees the frame */
 static void scope_orphan_free(RtScope *s) {
+    RtTask *o = s->owner; /* pre-capture: teardown's arena-hold drop can
+        cascade-free s's struct before we would read owner */
     scope_teardown(s);
-    RtTask *o = s->owner;
     if (o) task_unref(o);
 }
 
@@ -569,8 +577,15 @@ void *rt_scope_new(void) {
      * the struct must outlive its own join. The enclosing scope reaps
      * the dead struct with its arena; rt_scope_try already tears down
      * the internals (arena_buf, sync, heap list) at join. */
+    /* the struct lands in the enclosing scope's arena, which that
+     * scope frees at ITS teardown — take a pending hold on it so the
+     * arena outlives us even when a susp caller dies before join_free
+     * (released by every teardown path via arena_owner). */
+    RtScope *cur = tls_scope;
+    if (cur) scope_pending_up(cur);
     RtScope *s = rt_alloc(sizeof *s);
     rt_scope_enter(s);
+    s->arena_owner = cur;
     return s;
 }
 
@@ -751,6 +766,12 @@ static void task_unwind(void) {
  * member of the parent's chain the walk already marked, so the same
  * dead-or-orphan stop ends it with no dedup. */
 static void release_scope_walk(RtTask *t, RtScope *x) {
+    /* ancestors pinned by a temp pending hold until the walk ends:
+     * tearing down x can drop x's arena-owner hold (heap scopes) and
+     * drain the owner inline — freeing the arena `up`'s struct lives
+     * in — so every `up` the walk may still visit keeps a pending ref
+     * until the chain is fully walked. */
+    RtScope *holds = NULL;
     for (; x && x != t->scope;) {
         /* x->mu may already be destroyed: teardown unlinks under
          * link_mu before oxl_mu_destroy, so under link_mu a still-
@@ -759,6 +780,17 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
          * dead scope's drain committed already; touching it is UB. */
         oxl_mu_lock(&link_mu);
         RtScope *up = x->parent;
+        /* pin a LIVE parent: a heap-scope x's teardown below drops its
+         * arena hold and can drain `up` inline — freeing the arena the
+         * next x sits in. A dead `up` is already mid-teardown (pending
+         * can't stop it); pinning then would scope_done a destroyed
+         * mutex at the end — its memory stays valid while linked
+         * anyway (frame memory, or an arena its own hold still pins). */
+        if (up && !up->dead) {
+            __sync_fetch_and_add(&up->pending, 1);
+            up->hnext = holds;
+            holds = up;
+        }
         if (!up && x->dead) { oxl_mu_unlock(&link_mu); break; }
         oxl_mu_lock(&x->mu);
         oxl_mu_unlock(&link_mu);
@@ -767,6 +799,13 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
          * re-marking an orphan rt_trap armed would double the owner
          * hold that scope_orphan_free drops exactly once. */
         if (x->dead || x->orphan) { oxl_mu_unlock(&x->mu); break; }
+        /* a join_task naming the settling task is stale — its join was
+         * already consumed. Kept, scope_done would pick it over the
+         * orphan drain at pending->0: park_claim fails on the
+         * released task and the scope, its owner hold, and the frame
+         * chain never tear down. A still-parked LIVE joiner keeps its
+         * slot — its resumed join_scope runs the teardown instead. */
+        if (x->join_task == t) x->join_task = NULL;
         x->orphan = 1;
         x->cancel = 1;
         int live = x->pending > 0;
@@ -782,6 +821,14 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
         /* scope_done: same pending->0 drain for these orphans */
         scope_done(x);
         x = up;
+    }
+    /* drop the ancestor pins now that no chain reads remain — each
+     * drop is a normal pending->0 drain, orphans and all */
+    while (holds) {
+        RtScope *h = holds;
+        holds = h->hnext;
+        h->hnext = NULL;
+        scope_done(h);
     }
 }
 
@@ -1232,7 +1279,11 @@ static int join_scope(RtScope *s) {
     oxl_cv_destroy(&s->cv);
     scope_heap_free(s);
     free(s->arena_buf); /* bulk-free: the arena story */
+    RtScope *ao = s->arena_owner; /* the join drops the arena hold too —
+        the owner's inline drain can free s's struct inside scope_done */
+    s->arena_owner = NULL;
     tls_scope = up;
+    if (ao) scope_done(ao);
     return err;
 }
 
@@ -1264,7 +1315,10 @@ int rt_scope_finish(RtScope *s) {
     oxl_cv_destroy(&s->cv);
     scope_heap_free(s);
     free(s->arena_buf);
+    RtScope *ao = s->arena_owner;
+    s->arena_owner = NULL;
     tls_scope = up;
+    if (ao) scope_done(ao);
     return err;
 }
 

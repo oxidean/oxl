@@ -184,6 +184,14 @@ struct RtScope {
     struct RtScope *children;
     struct RtScope *sib;    /* next sibling in parent->children */
     struct RtScope *wnext;  /* scratch wake-list link, owned by rt_trap */
+    struct RtScope *hnext;  /* scratch hold-list link, owned by release_scope_walk */
+    /* heap scope (rt_scope_new): the struct is a bump allocation in the
+     * enclosing scope's arena, so the enclosing scope must outlive it.
+     * Creation takes a pending hold on that owner; teardown drops it —
+     * the owner can only free the arena once every heap scope inside it
+     * has torn down. NULL for frame-inline scopes (their memory is the
+     * frame's, kept by the task's own holds). */
+    struct RtScope *arena_owner;
     volatile int dead;
     /* scope-owned channels: `chan own T` registers here via
      * rt_mkchan_scoped; teardown marks each closed, wakes its waiters,

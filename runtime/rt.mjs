@@ -696,6 +696,12 @@ function task_unwind() {
 function release_scope_walk(t, x) {
   for (; x && x !== t.scope; ) {
     if (x.dead || x.orphan) break // rt_trap's contiguous walk covered it
+    /* a join_task naming the settling task is stale — its join was
+     * already consumed. Kept, scope_done picks it over orphan_drain at
+     * pending->0: park_claim fails on the released task and the scope
+     * never drains (rt.c parity). A still-parked live joiner keeps its
+     * slot — its resumed join runs the teardown instead. */
+    if (x.join_task === t) x.join_task = null
     x.orphan = 1
     x.cancel = 1
     const live = x.pending > 0

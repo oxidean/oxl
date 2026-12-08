@@ -61,7 +61,8 @@ oxl toolchain use --local v0.9.0    # pin a directory (.oxl-version)
 
 Full details: [`docs/install.md`](docs/install.md). Prebuilt tarballs
 ship for Linux x86_64 + aarch64, macOS arm64 + x86_64, and Windows
-x86_64; other supported platforms build from source below.
+x86_64 (starting with the next release cut; earlier tags ship Linux
+x86_64 only). Other supported platforms build from source below.
 
 ## Building from source
 

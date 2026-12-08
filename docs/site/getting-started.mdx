@@ -7,9 +7,10 @@ import { Aside, Steps } from "@astrojs/starlight/components";
 
 **Requires:** a C compiler (`cc`) and pthreads; `oxl build`/`run` emit C and
 link through it. Programs that use the sqlite3 shims also need sqlite3 dev
-headers. The release tarball ships for Linux (x86_64); macOS (aarch64) and
-Windows (x86_64, via MinGW gcc or LLVM clang) are supported platforms that
-build from source. See the
+headers. Starting with the next release cut, the release tarball
+ships for Linux (x86_64, aarch64), macOS (arm64, x86_64), and Windows
+(x86_64, via MinGW gcc or LLVM clang) — earlier tags ship Linux
+(x86_64) only. Other supported platforms build from source. See the
 [README](https://github.com/oxidean/oxl/blob/main/README.md#building-from-source).
 
 <Steps>

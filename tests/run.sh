@@ -3694,6 +3694,11 @@ if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
     echo "FAIL defer_trap: expected trap exit, got rc=$rc"; exit 1
 fi
 grep -q 'escaped top scope' <<<"$out" || { echo "FAIL defer_trap: trap line: $out"; exit 1; }
+# drain-continuation is the second half of the contract: the defer
+# registered BEFORE the trapping one must still run after the caught
+# trap — a guarded loop that swallowed but dropped the rest would pass
+# the marker check above and lose cleanup silently
+grep -q 'post-trap defer ran' <<<"$out" || { echo "FAIL defer_trap: drain dropped a defer: $out"; exit 1; }
 
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary

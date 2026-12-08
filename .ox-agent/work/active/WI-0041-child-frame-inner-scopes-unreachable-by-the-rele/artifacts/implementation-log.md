@@ -22,7 +22,7 @@
 
 ## Green (post-fix)
 - C probe: 11/11 cases pass.
-- JS probe: 6/6 checks pass (child-frame checks flip FAIL→ok).
+- JS probe: 10/10 checks pass (child-frame checks flip FAIL→ok).
 - defer_trap.oxl native (worktree toolchain, patched rt.c): all
   markers incl. 'post-cancel caller defer ran' +
   'callee-scope task drained' + 'child-frame scope joined';

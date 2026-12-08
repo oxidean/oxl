@@ -4612,7 +4612,12 @@ srv.serve_forever()
 PY
 "$PY" "$scratch/relserve.py" "$reldir2" > "$scratch/relserve.port" &
 relsrv=$!
-for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$scratch/relserve.port" ] && break; sleep 0.2; done
+# starved macos/windows runners can exceed the old 2s startup budget
+# just importing python's http.server — wait on a wall-clock deadline
+# and fail loudly rather than proceeding with an empty port (oxl#315)
+rel_deadline=$((SECONDS + 30))
+while [ ! -s "$scratch/relserve.port" ] && kill -0 "$relsrv" 2>/dev/null && [ "$SECONDS" -lt "$rel_deadline" ]; do sleep 0.2; done
+[ -s "$scratch/relserve.port" ] || { echo "FAIL relserve port never materialized after 30s"; kill "$relsrv" 2>/dev/null || true; exit 1; }
 relport=$(cat "$scratch/relserve.port")
 rc=0
 out=$(OXL_HOME="$tch2" OXL_RELEASE_BASE="http://127.0.0.1:$relport/releases" \

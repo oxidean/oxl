@@ -26,6 +26,27 @@ import "std/os"
 
 import "std/testing"
 
+// DRV_WAIT_MS is a WALL-CLOCK budget (ms) for the async TLS driver's
+// event queue — never protocol time (the `now` args below are the
+// scripted virtual clock). 4s proved too tight for driver scheduling
+// on starved windows/macos shared runners (oxl#305); the wait returns
+// the moment the driver posts, so the headroom costs nothing locally.
+let DRV_WAIT_MS = 20000
+
+// drive_until pumps until the conn reaches established or a wall-clock
+// deadline lapses — the real predicate behind the `established`
+// asserts, instead of a fixed number of waits.
+fn drive_until(q: quic.QConn, now: int, ms: int) -> quic.QConn {
+    deadline := now_ms() + ms
+    for !quic.established(q) {
+        q = quic.drive_wait(q, now, ms)
+        if now_ms() >= deadline {
+            break
+        }
+    }
+    return q
+}
+
 fn hx(s: str) -> []byte {
     [b, e] = hex.decode(s)
     testing.expect(e == nil, "hx")
@@ -127,7 +148,7 @@ fn test_conn_handshake_replay() {
 
     // drive until the conn emits the ClientHello Initial — the
     // driver task posts its flight asynchronously
-    q = quic.drive_wait(q, 1000, 4000)
+    q = quic.drive_wait(q, 1000, DRV_WAIT_MS)
     dg0 := quic.out_peek(q)
     testing.expect(len(dg0) >= quic.MIN_DGRAM, "initial datagram padded")
     q = quic.out_next(q)
@@ -162,7 +183,7 @@ fn test_conn_handshake_replay() {
     dg1 := srv_pkt(quic.PT_INITIAL, cpk.scid, scid, upk.pn, sh, 0, sk, 0)
     q = quic.feed(q, dg1, 1010)
     testing.expect(q.state != quic.QS_CLOSING, "alive after server initial")
-    q = quic.drive_wait(q, 1020, 4000)
+    q = quic.drive_wait(q, 1020, DRV_WAIT_MS)
 
     // handshake keys must be armed now (both directions)
     testing.expect(q.ktx[quic.SP_HANDSHAKE].suite != 0, "hs tx armed")
@@ -199,7 +220,7 @@ fn test_conn_handshake_replay() {
     dg2 := srv_pkt(quic.PT_HANDSHAKE, cpk.scid, scid, -1, hsbytes, 0, q.krx[quic.SP_HANDSHAKE], 0)
     q = quic.feed(q, dg2, 1030)
     testing.expect_eq(q.i_disc, 1, "initial keys retired")
-    q = quic.drive_wait(q, 1040, 4000)
+    q = quic.drive_wait(q, 1040, DRV_WAIT_MS)
 
     // the client should emit its Finished flight — scan every
     // staged datagram (ACK-only packets may precede it)
@@ -238,8 +259,9 @@ fn test_conn_handshake_replay() {
     }
     testing.expect_eq(got_fin, 1, "client finished emitted")
 
-    // drive again — app keysets + EV_DONE land → established
-    q = quic.drive_wait(q, 1050, 4000)
+    // drive again — app keysets + EV_DONE land → established; the
+    // bounded loop covers a starved driver posting past one wait
+    q = drive_until(q, 1050, DRV_WAIT_MS)
     testing.expect(q.ktx[quic.SP_APP].suite != 0, "app tx armed")
     testing.expect(quic.established(q), "conn established")
     ev := quic.next_event(q)
@@ -370,7 +392,7 @@ struct CInit { q: quic.QConn, pk: quic.Pkt, ck: quic.QKeys, sk: quic.QKeys }
 
 fn client_initial(q: quic.QConn, now: int) -> CInit {
     z := CInit{q: q, pk: quic.Pkt{form: 0, ptype: -1, version: 0, dcid: nil, scid: nil, token: nil, rtag: nil, pn: -1, pnlen: 0, pn_off: 0, pkt_len: 0, raw: nil, payload: nil}, ck: quic.mkqkeys(), sk: quic.mkqkeys()}
-    q = quic.drive_wait(q, now, 4000)
+    q = quic.drive_wait(q, now, DRV_WAIT_MS)
     dg0 := quic.out_peek(q)
     testing.expect(len(dg0) >= quic.MIN_DGRAM, "initial datagram padded")
     q = quic.out_next(q)
@@ -404,7 +426,7 @@ fn test_conn_coalesced_and_dcid() {
     dg1 := srv_pkt(quic.PT_INITIAL, ci.pk.scid, scid, upk.pn, sh, 0, ci.sk, 0)
     q = quic.feed(q, dg1, 1010)
     testing.expect(q.state != quic.QS_CLOSING, "alive after server initial")
-    q = quic.drive_wait(q, 1020, 4000)
+    q = quic.drive_wait(q, 1020, DRV_WAIT_MS)
     testing.expect(q.ktx[quic.SP_HANDSHAKE].suite != 0, "hs tx armed")
     testing.expect(q.krx[quic.SP_HANDSHAKE].suite != 0, "hs rx armed")
     // DCID adoption: the first protected server Initial switches the
@@ -464,8 +486,7 @@ fn test_conn_coalesced_and_dcid() {
     q = quic.feed(q, co, 1030)
     testing.expect_eq(q.i_disc, 1, "initial keys retired — coalesced handshake processed")
     testing.expect(q.state != quic.QS_CLOSING, "alive after coalesced")
-    q = quic.drive_wait(q, 1040, 4000)
-    q = quic.drive_wait(q, 1050, 4000)
+    q = drive_until(q, 1050, DRV_WAIT_MS)
     testing.expect(quic.established(q), "conn established via coalesced")
     q = quic.qclose(q, quic.E_NO_ERROR, "done", 1060)
 }
@@ -574,7 +595,7 @@ fn vn_pkt(dc: []byte, sc: []byte, vs: str) -> []byte {
 
 fn test_conn_vn_gated() {
     q := dial_replay()
-    q = quic.drive_wait(q, 1000, 4000)
+    q = quic.drive_wait(q, 1000, DRV_WAIT_MS)
     testing.expect(len(quic.out_peek(q)) > 0, "initial emitted")
     q = quic.out_next(q)
     testing.expect_eq(q.state, quic.QS_FLIGHT, "handshake in flight")
@@ -725,7 +746,7 @@ fn test_conn_stream_data_blocked() {
 
 fn test_conn_idle_timeout_no_rx() {
     q := dial_replay()
-    q = quic.drive_wait(q, 1000, 4000)
+    q = quic.drive_wait(q, 1000, DRV_WAIT_MS)
     testing.expect(len(quic.out_peek(q)) > 0, "initial emitted")
     q = quic.out_next(q)
     // a black-hole server never answers: the idle clock armed at

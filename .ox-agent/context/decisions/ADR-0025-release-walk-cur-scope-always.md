@@ -23,21 +23,30 @@ struct lives in the about-to-be-freed frame).
 ## Decision
 
 Walk `fr->cur_scope` in `task_release_frame` on **every** exit,
-stopping the walk at any scope already `dead`:
+stopping the walk at any scope that is `dead` or already `orphan`:
 
 - Dead scopes end the walk — teardown committed there under rt_trap's
   own contiguous pass, which already marked or drained everything from
-  there to `t->scope`. Their mutex is destroyed, so the check is a
-  lock-free read of frame memory before `oxl_mu_lock`.
-- Live scopes rt_trap already orphan-marked re-walk idempotently:
-  `orphan`/`cancel` re-set, the temp pending ref added and dropped,
-  the wake pass re-claims nothing (`park_claim` fails the second
-  time).
+  there to `t->scope`.
+- Already-`orphan` scopes end the walk — `orphan` is set only by the
+  owning task's own walks (a foreign task's rt_trap stops at its own
+  `t->scope`, which the `x!=t->scope` guard leaves unmarked), so an
+  armed scope implies a contiguous prior mark covering everything
+  above it. Re-marking is NOT idempotent in C: each arm takes an owner
+  `task_ref` that `scope_orphan_free` drops exactly once — a second
+  hold would strand the task+frame permanently.
+- The check-then-lock on `x->mu` is pinned by `link_mu`: teardown
+  unlinks under `link_mu` before `oxl_mu_destroy`, so under `link_mu`
+  a still-linked scope's mutex is alive (and a never-linked scope's
+  destroy can't pass unlink while `link_mu` is held). The authoritative
+  `dead`/`orphan` recheck runs under `x->mu` — a teardown can't set
+  `dead` while `x->mu` is held.
 - rt_trap itself is unchanged — its chain semantics stay anchored at
   trap-time `tls_scope`.
 
-The same edit lands in both lanes identically (rt.mjs has no mutexes;
-`x.dead` is a stable flag on GC-held memory).
+The same edit lands in both lanes (rt.mjs has no mutexes or holds;
+`x.dead || x.orphan` is a stable flag read on GC-held memory — the
+break is parity semantics, not a race guard).
 
 ## Consequences
 

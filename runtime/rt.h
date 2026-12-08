@@ -184,7 +184,6 @@ struct RtScope {
     struct RtScope *children;
     struct RtScope *sib;    /* next sibling in parent->children */
     struct RtScope *wnext;  /* scratch wake-list link, owned by rt_trap */
-    struct RtScope *hnext;  /* scratch hold-list link, owned by release_scope_walk */
     /* heap scope (rt_scope_new): the struct is a bump allocation in the
      * enclosing scope's arena, so the enclosing scope must outlive it.
      * Creation takes a pending hold on that owner; teardown drops it —

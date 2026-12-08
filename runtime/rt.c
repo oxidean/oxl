@@ -765,13 +765,21 @@ static void task_unwind(void) {
  * inline child. A child frame's chain tops at the callsite scope, a
  * member of the parent's chain the walk already marked, so the same
  * dead-or-orphan stop ends it with no dedup. */
+/* ancestor pins live in walk-private nodes — a scratch link on RtScope
+ * itself would race concurrent walks sharing ancestors (sibling tasks
+ * settling inside one cancelled spawn scope both pin it): the second
+ * walk's link write would truncate the first's list, stranding pins
+ * (pending stuck, join hangs) or double-dropping foreign ones
+ * (premature pending->0 teardown under a still-walking reader) */
+typedef struct WalkHold { RtScope *s; struct WalkHold *next; } WalkHold;
+
 static void release_scope_walk(RtTask *t, RtScope *x) {
     /* ancestors pinned by a temp pending hold until the walk ends:
      * tearing down x can drop x's arena-owner hold (heap scopes) and
      * drain the owner inline — freeing the arena `up`'s struct lives
      * in — so every `up` the walk may still visit keeps a pending ref
      * until the chain is fully walked. */
-    RtScope *holds = NULL;
+    WalkHold *holds = NULL;
     for (; x && x != t->scope;) {
         /* x->mu may already be destroyed: teardown unlinks under
          * link_mu before oxl_mu_destroy, so under link_mu a still-
@@ -788,8 +796,10 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
          * anyway (frame memory, or an arena its own hold still pins). */
         if (up && !up->dead) {
             __sync_fetch_and_add(&up->pending, 1);
-            up->hnext = holds;
-            holds = up;
+            WalkHold *h = xmalloc(sizeof *h);
+            h->s = up;
+            h->next = holds;
+            holds = h;
         }
         if (!up && x->dead) { oxl_mu_unlock(&link_mu); break; }
         oxl_mu_lock(&x->mu);
@@ -825,10 +835,10 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
     /* drop the ancestor pins now that no chain reads remain — each
      * drop is a normal pending->0 drain, orphans and all */
     while (holds) {
-        RtScope *h = holds;
-        holds = h->hnext;
-        h->hnext = NULL;
-        scope_done(h);
+        WalkHold *h = holds;
+        holds = h->next;
+        scope_done(h->s);
+        free(h);
     }
 }
 
@@ -1376,6 +1386,10 @@ void rt_trap(int64_t code) {
             oxl_mu_lock(&x->mu);
             if (!x->trapped) { x->trapped = 1; x->err = code; }
             x->cancel = 1;
+            /* a join_task naming the trapping task is stale — it's
+             * running, not parked, so the registration can't be a live
+             * joiner (same clear release_scope_walk does) */
+            if (x->join_task == t) x->join_task = NULL;
             if (x != t->scope) {
                 /* orphan + a temp pending ref: the scope's mutex and
                  * parked list must stay alive through the whole wake
@@ -1449,6 +1463,7 @@ void rt_trap(int64_t code) {
         oxl_mu_lock(&x->mu);
         if (!x->trapped) { x->trapped = 1; x->err = code; }
         x->cancel = 1;
+        if (x->join_task == t) x->join_task = NULL; /* stale — see frame path */
         if (x != t->scope) { x->orphan = 1; x->pending++; }
         oxl_mu_unlock(&x->mu);
         if (x == t->scope) break;

@@ -916,6 +916,9 @@ export function rt_trap(code) {
         x.err = BigInt(code)
       }
       x.cancel = 1
+      /* a join_task naming the trapping task is stale — it's running,
+       * not parked (rt.c parity: same clear in rt_trap's mark pass) */
+      if (x.join_task === t) x.join_task = null
       if (x !== t.scope) {
         x.orphan = 1
         x.pending++ // temp hold — dropped via scope_done below
@@ -961,6 +964,7 @@ export function rt_trap(code) {
       x.err = BigInt(code)
     }
     x.cancel = 1
+    if (x.join_task === t) x.join_task = null /* stale — see frame path */
     if (x !== t.scope) {
       x.orphan = 1
       x.pending++

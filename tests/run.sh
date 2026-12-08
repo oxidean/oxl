@@ -2680,7 +2680,7 @@ if command -v clang >/dev/null 2>&1; then
         grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm lane $f: trap line: $out"; return 1; }
         echo "  llvm l2: $f ok"
     }
-    for f in select_cancel cancel_join; do
+    for f in select_cancel cancel_join defer_trap; do
         par "l2t-$f" l2_trap "$f"
     done
     par_join "llvm l2 traps" || exit 1
@@ -2748,7 +2748,7 @@ if command -v clang >/dev/null 2>&1; then
         grep -q 'escaped top scope' <<<"$out" || { echo "FAIL llvm l3 $f: trap line: $out"; return 1; }
         echo "  llvm l3: $f ok"
     }
-    for f in select_cancel cancel_join; do
+    for f in select_cancel cancel_join defer_trap; do
         par "l3x-$f" l3_trap "$f"
     done
     par_join "llvm l3 traps" || exit 1
@@ -3681,6 +3681,20 @@ if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
     echo "FAIL cancel_join: expected trap exit, got rc=$rc"; exit 1
 fi
 
+# drain-trap settle: a task whose body traps and whose drained defer
+# traps again must still settle — on the unguarded JS lane the second
+# trap escapes settle_common as an uncaught exception, so the marker
+# never prints (oxl#304). The marker grep is the assertion, not just
+# the non-zero exit.
+"$OXL" build tests/defer_trap.oxl -o "$scratch/defer_trap$EXE" || {
+    echo "FAIL defer_trap: compile failed"; exit 1; }
+rc=0
+out=$(with_timeout 10 "$scratch/defer_trap$EXE" 2>&1) || rc=$?
+if [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]; then
+    echo "FAIL defer_trap: expected trap exit, got rc=$rc"; exit 1
+fi
+grep -q 'escaped top scope' <<<"$out" || { echo "FAIL defer_trap: trap line: $out"; exit 1; }
+
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary
 # directly like orphan_join: detached children would hold the capture
@@ -4273,7 +4287,7 @@ if command -v node >/dev/null 2>&1; then
         [ "$rc" -ne 0 ] || { echo "FAIL js lane $f: expected trap exit"; return 1; }
         grep -q 'escaped top scope' <<<"$out" || { echo "FAIL js lane $f: trap line: $out"; return 1; }
     }
-    for f in select_cancel cancel_join; do
+    for f in select_cancel cancel_join defer_trap; do
         par "jsx-$f" js_trap "$f"
     done
     par_join "js lane traps" || exit 1

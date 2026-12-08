@@ -33,18 +33,30 @@ import "std/testing"
 // the moment the driver posts, so the headroom costs nothing locally.
 let DRV_WAIT_MS = 20000
 
-// drive_until pumps until the conn reaches established or a wall-clock
-// deadline lapses — the real predicate behind the `established`
-// asserts, instead of a fixed number of waits.
-fn drive_until(q: quic.QConn, now: int, ms: int) -> quic.QConn {
+// drive_until pumps until pred holds or a wall-clock deadline lapses —
+// the real predicate behind driver-dependent asserts, instead of a
+// fixed number of waits. A conn at/after CLOSING can never satisfy a
+// handshake predicate (and a missing driver can never post one), so
+// both exit early instead of burning the deadline.
+fn drive_until(q: quic.QConn, now: int, ms: int, pred: fn(quic.QConn) -> bool) -> quic.QConn {
     deadline := now_ms() + ms
-    for !quic.established(q) {
+    for !pred(q) && q.state < quic.QS_CLOSING && q.d != nil {
         q = quic.drive_wait(q, now, ms)
         if now_ms() >= deadline {
             break
         }
     }
     return q
+}
+
+fn conn_established(q: quic.QConn) -> bool {
+    return quic.established(q)
+}
+
+// hs keysets arrive as two driver events — a single wait can return on
+// the first and leave the second still queued
+fn conn_hs_keys(q: quic.QConn) -> bool {
+    return q.ktx[quic.SP_HANDSHAKE].suite != 0 && q.krx[quic.SP_HANDSHAKE].suite != 0
 }
 
 fn hx(s: str) -> []byte {
@@ -183,7 +195,7 @@ fn test_conn_handshake_replay() {
     dg1 := srv_pkt(quic.PT_INITIAL, cpk.scid, scid, upk.pn, sh, 0, sk, 0)
     q = quic.feed(q, dg1, 1010)
     testing.expect(q.state != quic.QS_CLOSING, "alive after server initial")
-    q = quic.drive_wait(q, 1020, DRV_WAIT_MS)
+    q = drive_until(q, 1020, DRV_WAIT_MS, conn_hs_keys)
 
     // handshake keys must be armed now (both directions)
     testing.expect(q.ktx[quic.SP_HANDSHAKE].suite != 0, "hs tx armed")
@@ -261,7 +273,7 @@ fn test_conn_handshake_replay() {
 
     // drive again — app keysets + EV_DONE land → established; the
     // bounded loop covers a starved driver posting past one wait
-    q = drive_until(q, 1050, DRV_WAIT_MS)
+    q = drive_until(q, 1050, DRV_WAIT_MS, conn_established)
     testing.expect(q.ktx[quic.SP_APP].suite != 0, "app tx armed")
     testing.expect(quic.established(q), "conn established")
     ev := quic.next_event(q)
@@ -426,7 +438,7 @@ fn test_conn_coalesced_and_dcid() {
     dg1 := srv_pkt(quic.PT_INITIAL, ci.pk.scid, scid, upk.pn, sh, 0, ci.sk, 0)
     q = quic.feed(q, dg1, 1010)
     testing.expect(q.state != quic.QS_CLOSING, "alive after server initial")
-    q = quic.drive_wait(q, 1020, DRV_WAIT_MS)
+    q = drive_until(q, 1020, DRV_WAIT_MS, conn_hs_keys)
     testing.expect(q.ktx[quic.SP_HANDSHAKE].suite != 0, "hs tx armed")
     testing.expect(q.krx[quic.SP_HANDSHAKE].suite != 0, "hs rx armed")
     // DCID adoption: the first protected server Initial switches the
@@ -486,7 +498,7 @@ fn test_conn_coalesced_and_dcid() {
     q = quic.feed(q, co, 1030)
     testing.expect_eq(q.i_disc, 1, "initial keys retired — coalesced handshake processed")
     testing.expect(q.state != quic.QS_CLOSING, "alive after coalesced")
-    q = drive_until(q, 1050, DRV_WAIT_MS)
+    q = drive_until(q, 1050, DRV_WAIT_MS, conn_established)
     testing.expect(quic.established(q), "conn established via coalesced")
     q = quic.qclose(q, quic.E_NO_ERROR, "done", 1060)
 }

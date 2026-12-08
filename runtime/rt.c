@@ -721,22 +721,25 @@ static void task_unwind(void) {
 
 /* settle a finished task's frame: inner scopes are fields of the
  * frame, so a task that dies mid-block must not free() while children
- * still point at them. rt_trap already orphan-marks the trap-time
- * scope chain; the clean/RT_CANCEL exit path walks fr->cur_scope (the
+ * still point at them. Every exit walks fr->cur_scope (the
  * last-suspend innermost) and marks whatever was abandoned — live
  * scopes keep a frame hold that their last child drops, dead ones are
- * torn down inline. The self-hold makes the frees last-dropper-wins:
- * whoever drops holds to 0 frees the frame. */
+ * torn down inline. A live-stack rt_trap already orphan-marked the
+ * chain it saw: its walk is contiguous from trap-time tls_scope up to
+ * t->scope, so at/above a torn-down (dead) scope everything is
+ * handled — live orphans re-mark idempotently, dead ends the walk
+ * (its mutex is gone; never lock it). A drain-time defer trap marks
+ * only from t->scope upward — the inner chain below stays unmarked,
+ * so this walk is what orphans it. The self-hold makes the frees
+ * last-dropper-wins: whoever drops holds to 0 frees the frame. */
 static void task_release_frame(RtTask *t, int trapped) {
-    /* a trapped frame task's inner scopes were orphan-marked inside
-     * rt_trap while its stack was live — everyone else walks
-     * fr->cur_scope (the last-suspend innermost) here. Live orphans
-     * keep a frame hold their last child drops; drained ones tear
-     * down inline. The spawn-time run ref keeps the frame allocated
-     * through the walk — the final unref is the last drop. */
-    if (t->is_frame && !trapped) {
+    (void)trapped;
+    /* the spawn-time run ref keeps the frame allocated through the
+     * walk — the final unref is the last drop. */
+    if (t->is_frame) {
         for (RtScope *x = t->frame->cur_scope;
              x && x != t->scope;) {
+            if (x->dead) break; /* rt_trap's contiguous walk covered it */
             oxl_mu_lock(&x->mu);
             x->orphan = 1;
             x->cancel = 1;

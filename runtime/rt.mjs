@@ -682,14 +682,16 @@ function task_unwind() {
 /* settle a finished task's frame: inner scopes are frame-owned, so a
  * task that dies mid-block orphans them — live orphans drain with
  * their last child, dead ones tear down inline (GC holds the frame).
- * Every exit walks cur_scope: a live-stack rt_trap already covered
- * its contiguous chain (dead ends the walk — live orphans re-mark
- * idempotently); a drain-time defer trap marked only from t.scope
- * upward, so this walk is what orphans the inner chain it missed. */
+ * Every exit walks cur_scope: a live-stack rt_trap already armed its
+ * contiguous chain — rt_trap marks only the owning task's segment and
+ * stops at t.scope, so a dead or already-orphan scope means everything
+ * above was handled and the walk ends (re-marking adds nothing). A
+ * drain-time defer trap marked only from t.scope upward, so this walk
+ * is what orphans the inner chain it missed. */
 function task_release_frame(t, trapped) {
   if (t.is_frame) {
     for (let x = t.frame.cur_scope; x && x !== t.scope; ) {
-      if (x.dead) break // rt_trap's contiguous walk covered it
+      if (x.dead || x.orphan) break // rt_trap's contiguous walk covered it
       x.orphan = 1
       x.cancel = 1
       const live = x.pending > 0

@@ -27,10 +27,12 @@ static RtTask *mk_task_in(RtScope *s) {
     return t;
 }
 
+#ifndef _WIN32 /* pthread symbols exist only on the POSIX leg */
 static void *task_release_frame_1(void *v) {
     task_release_frame(v, 1);
     return NULL;
 }
+#endif
 
 int main(void) {
     /* case 1: drain-time trap — inner (pending==0) must orphan+teardown */
@@ -328,6 +330,7 @@ int main(void) {
         printf("case13 heap-scope chain ok\n");
     }
 
+#ifndef _WIN32 /* needs pthreads — POSIX-only leg */
     /* case 14: two sibling tasks settle CONCURRENTLY with a shared
      * ancestor (both spawn scopes are S) — ancestor pins must be
      * walk-private. link_mu serializes the mark section, so a staged
@@ -367,6 +370,7 @@ int main(void) {
         assert(shared.pending == 0 && "both walks' pins on shared dropped");
     }
     printf("case14 concurrent shared-ancestor pins ok\n");
+#endif
 
     /* case 15: a child frame's cur_scope IS a heap scope torn down by
      * the parent's own walk — if pins dropped at walk end, dropping
@@ -398,6 +402,36 @@ int main(void) {
         assert(E.pending == 0 && "pin + arena holds all dropped");
         assert(outer.dead == 0);
         printf("case15 cross-walk arena hold ok\n");
+    }
+
+    /* case 16: trap while parked inside heap scopes — rt_trap's
+     * temp-drop pass tears orphans down inline and can free the arena
+     * holding the chain BEFORE the settle's release walk reads it.
+     * The release walk must run inside rt_trap while temp refs still
+     * pin every marked scope. (Buggy ordering: the post-longjmp walk
+     * reads freed arena memory — ASan-visible.) */
+    {
+        tls_scope = NULL;
+        RtScope base, outer, E;
+        rt_scope_enter(&base);
+        rt_scope_enter(&outer);
+        RtTask *t = mk_task_in(&outer);
+        rt_scope_enter(&E);             /* parent = outer */
+        tls_scope = &E;
+        RtScope *H = rt_scope_new();    /* heap scope in E's arena */
+        tls_scope = H;
+        RtScope *H2 = rt_scope_new();   /* innermost, same arena */
+        t->frame->cur_scope = H2;       /* chain: H2 -> H -> E -> outer */
+        tls_task = t;
+        if (setjmp(tls_jb) == 0)
+            rt_trap(99);                /* marks, wakes, walks, drops */
+        /* landed: temp refs dropped — under the buggy ordering E's
+         * arena (holding H and H2) is already freed */
+        task_release_frame(t, 1);
+        assert(E.dead == 1 && "orphan drain ran at the temp drop");
+        assert(E.pending == 0);
+        assert(outer.dead == 0);
+        printf("case16 trap-path arena hold ok\n");
     }
 
     printf("probe_321: all cases pass\n");

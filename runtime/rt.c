@@ -773,13 +773,15 @@ static void task_unwind(void) {
  * (premature pending->0 teardown under a still-walking reader) */
 typedef struct WalkHold { RtScope *s; struct WalkHold *next; } WalkHold;
 
-static void release_scope_walk(RtTask *t, RtScope *x) {
-    /* ancestors pinned by a temp pending hold until the walk ends:
+static void release_scope_walk(RtTask *t, RtScope *x, WalkHold **holds) {
+    /* ancestors pinned by a temp pending hold until the settle ends:
      * tearing down x can drop x's arena-owner hold (heap scopes) and
      * drain the owner inline — freeing the arena `up`'s struct lives
      * in — so every `up` the walk may still visit keeps a pending ref
-     * until the chain is fully walked. */
-    WalkHold *holds = NULL;
+     * until the chain is fully walked. Pins accumulate into the
+     * caller's list and drop only after EVERY frame's walk — a drop
+     * can drain an arena owner inline, and a later child frame's chain
+     * tops at a scope whose struct may live in that arena. */
     for (; x && x != t->scope;) {
         /* x->mu may already be destroyed: teardown unlinks under
          * link_mu before oxl_mu_destroy, so under link_mu a still-
@@ -790,16 +792,23 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
         RtScope *up = x->parent;
         /* pin a LIVE parent: a heap-scope x's teardown below drops its
          * arena hold and can drain `up` inline — freeing the arena the
-         * next x sits in. A dead `up` is already mid-teardown (pending
-         * can't stop it); pinning then would scope_done a destroyed
-         * mutex at the end — its memory stays valid while linked
-         * anyway (frame memory, or an arena its own hold still pins). */
-        if (up && !up->dead) {
-            __sync_fetch_and_add(&up->pending, 1);
-            WalkHold *h = xmalloc(sizeof *h);
-            h->s = up;
-            h->next = holds;
-            holds = h;
+         * next x sits in. The dead check + increment both run under
+         * up->mu so the pin can't interleave with scope_done's mutexed
+         * decrement (a lost pin wedges pending forever) or land on a
+         * scope whose drain already committed (a stale dead read
+         * double-drains it at the drop). Its memory stays valid while
+         * linked anyway (frame memory, or an arena its own hold still
+         * pins); lock order stays link_mu -> scope_mu throughout. */
+        if (up) {
+            oxl_mu_lock(&up->mu);
+            if (!up->dead) {
+                up->pending++;
+                WalkHold *h = xmalloc(sizeof *h);
+                h->s = up;
+                h->next = *holds;
+                *holds = h;
+            }
+            oxl_mu_unlock(&up->mu);
         }
         if (!up && x->dead) { oxl_mu_unlock(&link_mu); break; }
         oxl_mu_lock(&x->mu);
@@ -832,14 +841,6 @@ static void release_scope_walk(RtTask *t, RtScope *x) {
         scope_done(x);
         x = up;
     }
-    /* drop the ancestor pins now that no chain reads remain — each
-     * drop is a normal pending->0 drain, orphans and all */
-    while (holds) {
-        WalkHold *h = holds;
-        holds = h->next;
-        scope_done(h->s);
-        free(h);
-    }
 }
 
 static void task_release_frame(RtTask *t, int trapped) {
@@ -847,7 +848,8 @@ static void task_release_frame(RtTask *t, int trapped) {
     /* the spawn-time run ref keeps the frame allocated through the
      * walk — the final unref is the last drop. */
     if (t->is_frame) {
-        release_scope_walk(t, t->frame->cur_scope);
+        WalkHold *holds = NULL;
+        release_scope_walk(t, t->frame->cur_scope, &holds);
         /* a frame abandoned mid-suspension (cancel-before-poll, trap,
          * or an RT_CANCEL exit that skipped the emitted free) still
          * owns its inline child chain — generated frames link susp-
@@ -860,7 +862,17 @@ static void task_release_frame(RtTask *t, int trapped) {
          * spine — allocated until every such scope drains; task_unref
          * frees the chain when the last hold drops. */
         for (RtFrame *c = t->frame->child; c; c = c->child)
-            release_scope_walk(t, c->cur_scope);
+            release_scope_walk(t, c->cur_scope, &holds);
+        /* drop the ancestor pins now that no frame's chain reads
+         * remain — a drop is a normal pending->0 drain, and draining
+         * an arena owner here is safe only because every walk is
+         * done reading scopes that arena may hold */
+        while (holds) {
+            WalkHold *h = holds;
+            holds = h->next;
+            scope_done(h->s);
+            free(h);
+        }
     }
     task_unref(t);
 }

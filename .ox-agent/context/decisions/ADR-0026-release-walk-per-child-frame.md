@@ -43,9 +43,17 @@ helper callable per starting scope.
 
 - rt.c stays layout-agnostic — no `sc_i` offsets or codegen changes;
   the walk reaches child scopes through `cur_scope` alone.
+- The spine's lifetime moves with the walk: child frames stay linked
+  through `task_release_frame` and are freed by `task_unref` when
+  `holds` reaches 0. A live orphan's scope is an inline field of its
+  child frame — the ADR-0025 owner hold pins `t`'s block
+  (`frame == t + 1`), not the separately-malloc'd spine — so freeing
+  at release would free a live scope. The orphan holds keeping `t`
+  allocated are exactly what keeps the spine allocated: last dropper
+  frees both.
 - Child frames freed by emitted code during live suspension are
   unaffected — their scopes drain through the normal suspend-resume
   scope protocol.
 - A late `scope_done` from a task spawned inside a child-frame scope
-  now lands on a marked (orphaned, drained-or-draining) scope instead
-  of freed frame memory.
+  now lands on a marked (orphaned, drained-or-draining) scope inside
+  still-allocated frame memory.

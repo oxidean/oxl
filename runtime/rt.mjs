@@ -525,14 +525,12 @@ export function rt_defer_push(fp) {
 }
 
 export function rt_defer_drain_to(mark) {
-  let hp = defer_head()
-  while (hp !== mark) {
-    const d = hp
-    hp = d.next
+  while (defer_head() !== mark) {
+    const d = defer_head()
+    if (tls_task) tls_task.defers = d.next
+    else tls_defers = d.next
     d.fp()
   }
-  if (tls_task) tls_task.defers = mark
-  else tls_defers = mark
 }
 
 function task_defers_drain(t) {
@@ -726,12 +724,13 @@ function settle_skipped(t) {
   tls_task = t
   /* guarded loop: a trapping defer clears tls_task via rt_trap — the
    * helper re-restores and continues; worker()'s cancel-drain settles
-   * trapped=0 unconditionally, so the flag is dropped here */
-  task_defers_drain_guarded(t)
+   * trapped=0 for pool tasks while external tasks keep the flag so
+   * rt_run_root returns it (C parity) */
+  const drained = task_defers_drain_guarded(t)
   tls_task = null
   if (t.sel) rt_select_arm(t)
   if (!t.external) scope_done(t.scope)
-  task_release_frame(t, 0)
+  task_release_frame(t, t.external ? drained : 0)
 }
 
 function run_task(t) {

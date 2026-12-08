@@ -543,6 +543,29 @@ function task_defers_drain(t) {
   }
 }
 
+/* drain under a live catch — the rt.c drains sit inside the setjmp
+ * region so a trapping defer longjmps back, the restore re-runs and
+ * the drain continues; this loop is the same re-entry in JS. rt_trap
+ * clears tls_task before throwing and each defer pops before fp(), so
+ * re-restoring then re-entering never re-runs one. Returns 1 when a
+ * defer trapped/unwound (run_task's setjmp can't tell a poll-trap from
+ * a drain-trap — both mark the task); __oxl_fatal and genuine JS
+ * faults propagate. */
+function task_defers_drain_guarded(t) {
+  let trapped = 0
+  while (t.defers) {
+    tls_task = t
+    tls_scope = t.scope
+    try {
+      task_defers_drain(t)
+    } catch (e) {
+      if (!e || (!e.__oxl_unwind && !e.__oxl_trap)) throw e
+      trapped = 1
+    }
+  }
+  return trapped
+}
+
 /* ---------------- tasks ---------------- */
 
 function task_make(poll, scope) {
@@ -688,7 +711,7 @@ function task_release_frame(t, trapped) {
 function settle_common(t, trapped) {
   tls_task = t
   tls_scope = t.scope
-  task_defers_drain(t)
+  trapped = trapped | task_defers_drain_guarded(t)
   tls_task = null
   if (t.sel) rt_select_arm(t)
   if (!t.external) scope_done(t.scope)
@@ -701,11 +724,10 @@ function settle_common(t, trapped) {
 function settle_skipped(t) {
   tls_scope = t.scope
   tls_task = t
-  try {
-    task_defers_drain(t)
-  } catch (e) {
-    if (!e || (!e.__oxl_unwind && !e.__oxl_trap)) throw e
-  }
+  /* guarded loop: a trapping defer clears tls_task via rt_trap — the
+   * helper re-restores and continues; worker()'s cancel-drain settles
+   * trapped=0 unconditionally, so the flag is dropped here */
+  task_defers_drain_guarded(t)
   tls_task = null
   if (t.sel) rt_select_arm(t)
   if (!t.external) scope_done(t.scope)

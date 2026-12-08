@@ -1,0 +1,55 @@
+package main
+
+// Regression for oxl#304: a task whose body traps AND whose drained
+// defer traps again must still settle — the JS lane's settle_common
+// ran task_defers_drain unguarded, so the second trap escaped run_task
+// as an uncaught exception instead of re-landing on the task's own
+// settle path. Fixed lanes reach `escaped top scope`; the broken JS
+// lane crashes without it.
+//
+// Second scope covers the cancel-after-start settle (settle_skipped):
+// parker is parked in select when trapper's assert cancels the scope —
+// drain() routes it to settle_skipped, whose guarded defer drain must
+// catch boom()'s trap and still run the marker defer.
+import "std/time"
+
+fn boom() {
+    assert(false)
+}
+
+fn child() {
+    // LIFO: boom runs FIRST in the drain (the mid-drain trap),
+    // then this defer must still run — the guarded loop continues
+    defer println("post-trap defer ran")
+    defer boom()
+    assert(false)
+}
+
+fn parker(c: chan) {
+    // same LIFO drain: boom's trap fires first inside settle_skipped's
+    // guarded drain, then this defer must still run
+    defer println("post-cancel defer ran")
+    defer boom()
+    select {
+        v := recv(c) => {
+            println(v)
+        }
+    }
+}
+
+fn trapper() {
+    time.sleep_ms(20)
+    assert(false) // scope cancel → parker force-wakes into settle_skipped
+}
+
+fn main() {
+    scope {
+        c := mkchan()
+        spawn parker(c)
+        spawn trapper()
+    }
+    scope {
+        spawn child()
+    }
+    println("joined")
+}

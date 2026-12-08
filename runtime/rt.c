@@ -305,6 +305,18 @@ static void task_unref(RtTask *t) {
             n = e->next;
             free(e);
         }
+        /* abandoned susp-call child frames survive task_release_frame:
+         * their scopes are inline fields, and a live orphan's scope
+         * stays live until its last child's scope_done — the orphan
+         * holds (task_ref) that keep t allocated are exactly what
+         * keeps the spine allocated, so the free lands here where
+         * every scope in it is provably dead. */
+        if (t->is_frame && t->frame) {
+            for (RtFrame *c = t->frame->child, *n; c; c = n) {
+                n = c->child;
+                free(c);
+            }
+        }
         free(t);
     }
 }
@@ -783,16 +795,15 @@ static void task_release_frame(RtTask *t, int trapped) {
          * or an RT_CANCEL exit that skipped the emitted free) still
          * owns its inline child chain — generated frames link susp-
          * call children on RtFrame.child and NULL the link when they
-         * free one themselves. Each child's own cur_scope chain must
-         * orphan-walk BEFORE the free: inner scopes are inline frame
-         * fields, so freeing first would free live scopes under their
-         * pending children (their late scope_done would UAF). */
-        for (RtFrame *c = t->frame->child, *n; c; c = n) {
-            n = c->child;
+         * free one themselves. Orphan-walk each child's cur_scope now;
+         * the frames themselves must NOT be freed here — a live
+         * orphan's scope is an inline field of its child frame, so
+         * freeing now would free a live scope under its pending
+         * children. The orphan holds (task_ref) keep t — and the
+         * spine — allocated until every such scope drains; task_unref
+         * frees the chain when the last hold drops. */
+        for (RtFrame *c = t->frame->child; c; c = c->child)
             release_scope_walk(t, c->cur_scope);
-            free(c);
-        }
-        t->frame->child = NULL;
     }
     task_unref(t);
 }

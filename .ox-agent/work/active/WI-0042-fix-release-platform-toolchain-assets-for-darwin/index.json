@@ -2,8 +2,9 @@
   "schema_version": 1,
   "id": "WI-0042",
   "title": "fix(release): platform toolchain assets for darwin-arm64 + windows-x86_64 (#329)",
-  "state": "intake",
+  "state": "shipping",
   "profile": "normal",
-  "current_stage": "intake",
-  "created_at": "2026-12-08T16:00:13Z"
+  "current_stage": "shipping",
+  "created_at": "2026-12-08T16:00:13Z",
+  "updated_at": "2026-12-08T16:06:45Z"
 }

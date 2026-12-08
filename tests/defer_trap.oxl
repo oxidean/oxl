@@ -11,6 +11,12 @@ package main
 // parker is parked in select when trapper's assert cancels the scope —
 // drain() routes it to settle_skipped, whose guarded defer drain must
 // catch boom()'s trap and still run the marker defer.
+//
+// Third scope covers oxl#321: main itself parks inside an INNER scope
+// (frame cur_scope deeper than the task's spawn scope) and is
+// cancelled-after-start; the drain-time boom() trap marks only the
+// spawn scope chain, so task_release_frame must still walk cur_scope
+// to orphan the inner scope — otherwise it leaks untorn-down.
 import "std/time"
 
 fn boom() {
@@ -52,4 +58,22 @@ fn main() {
         spawn child()
     }
     println("joined")
+
+    // oxl#321: the ROOT task parks inside an inner scope — trapper
+    // (bound to main's own spawn scope) cancels it mid-park; boom()
+    // trapping inside the settle drain marks only the spawn-scope
+    // chain, so the release walk must orphan the inner scope off
+    // frame cur_scope regardless of the trapped flag.
+    defer println("main drained")
+    defer boom()
+    spawn trapper()
+    scope {
+        c3 := mkchan()
+        select {
+            v := recv(c3) => {
+                println(v)
+            }
+        }
+    }
+    println("unreached — root was cancelled mid-scope")
 }

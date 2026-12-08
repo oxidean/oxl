@@ -721,23 +721,40 @@ static void task_unwind(void) {
 
 /* settle a finished task's frame: inner scopes are fields of the
  * frame, so a task that dies mid-block must not free() while children
- * still point at them. rt_trap already orphan-marks the trap-time
- * scope chain; the clean/RT_CANCEL exit path walks fr->cur_scope (the
+ * still point at them. Every exit walks fr->cur_scope (the
  * last-suspend innermost) and marks whatever was abandoned — live
  * scopes keep a frame hold that their last child drops, dead ones are
- * torn down inline. The self-hold makes the frees last-dropper-wins:
- * whoever drops holds to 0 frees the frame. */
+ * torn down inline. A drain-time defer trap marks only from t->scope
+ * upward — the inner chain below stays unmarked, so this walk is what
+ * orphans it. A live-stack rt_trap already armed the chain it saw:
+ * its mark is contiguous from trap-time tls_scope to t->scope, and
+ * only the owning task's walks carry orphan (a foreign trap stops at
+ * its own t->scope, which the x!=t->scope guard leaves unmarked) — so
+ * dead or already-orphan means everything above is handled, and the
+ * walk ends. The self-hold makes the frees last-dropper-wins: whoever
+ * drops holds to 0 frees the frame. */
 static void task_release_frame(RtTask *t, int trapped) {
-    /* a trapped frame task's inner scopes were orphan-marked inside
-     * rt_trap while its stack was live — everyone else walks
-     * fr->cur_scope (the last-suspend innermost) here. Live orphans
-     * keep a frame hold their last child drops; drained ones tear
-     * down inline. The spawn-time run ref keeps the frame allocated
-     * through the walk — the final unref is the last drop. */
-    if (t->is_frame && !trapped) {
+    (void)trapped;
+    /* the spawn-time run ref keeps the frame allocated through the
+     * walk — the final unref is the last drop. */
+    if (t->is_frame) {
         for (RtScope *x = t->frame->cur_scope;
              x && x != t->scope;) {
+            /* x->mu may already be destroyed: teardown unlinks under
+             * link_mu before oxl_mu_destroy, so under link_mu a still-
+             * linked scope's mutex is alive — and a never-linked one's
+             * destroy can't pass unlink while we hold it. An unlinked
+             * dead scope's drain committed already; touching it is UB. */
+            oxl_mu_lock(&link_mu);
+            RtScope *up = x->parent;
+            if (!up && x->dead) { oxl_mu_unlock(&link_mu); break; }
             oxl_mu_lock(&x->mu);
+            oxl_mu_unlock(&link_mu);
+            /* while x->mu is held a teardown can't set dead (its first
+             * step locks x->mu), so the recheck is authoritative — and
+             * re-marking an orphan rt_trap armed would double the owner
+             * hold that scope_orphan_free drops exactly once. */
+            if (x->dead || x->orphan) { oxl_mu_unlock(&x->mu); break; }
             x->orphan = 1;
             x->cancel = 1;
             int live = x->pending > 0;
@@ -747,7 +764,6 @@ static void task_release_frame(RtTask *t, int trapped) {
              * scope_cancel_wake still walks it (rt_trap protocol) */
             if (live) { task_ref(t); x->pending++; }
             else x->dead = 1; /* tearing down below — traps must skip */
-            RtScope *up = x->parent;
             oxl_mu_unlock(&x->mu);
             if (!live) { scope_teardown(x); x = up; continue; }
             scope_cancel_wake(x);

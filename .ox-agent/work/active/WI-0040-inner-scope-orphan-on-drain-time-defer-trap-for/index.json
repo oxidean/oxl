@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "WI-0040",
+  "title": "inner-scope orphan on drain-time defer trap for cancelled frames (issue #321)",
+  "state": "shipping",
+  "profile": "normal",
+  "current_stage": "shipping",
+  "created_at": "2026-12-08T11:24:11Z",
+  "updated_at": "2026-12-08T11:50:52Z",
+  "git_baseline": "abf7eec13d5760158ad110fea33e1b15ec4f8202"
+}

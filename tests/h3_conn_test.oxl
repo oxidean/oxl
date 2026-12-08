@@ -40,10 +40,17 @@ let DRV_WAIT_MS = 20000
 fn drive_until(q: quic.QConn, now: int, ms: int, pred: fn(quic.QConn) -> bool) -> quic.QConn {
     deadline := now_ms() + ms
     for !pred(q) && q.d != nil && q.d.running() {
-        q = quic.drive_wait(q, now, ms)
-        if now_ms() >= deadline {
+        remaining := deadline - now_ms()
+        if remaining <= 0 {
             break
         }
+        q = quic.drive_wait(q, now, remaining)
+    }
+    // a driver can die right after posting its terminal event — pump
+    // once more so a just-buffered EV_DONE is consumed before the
+    // caller's predicate assert runs
+    if !pred(q) {
+        q = quic.drive(q, now)
     }
     return q
 }

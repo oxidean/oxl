@@ -843,37 +843,46 @@ static void release_scope_walk(RtTask *t, RtScope *x, WalkHold **holds) {
     }
 }
 
+/* orphan-walk every frame's abandoned inner chain — shared by the
+ * settle path and rt_trap's frame path. A frame abandoned mid-
+ * suspension (cancel-before-poll, trap, or an RT_CANCEL exit that
+ * skipped the emitted free) still owns its inline child chain —
+ * generated frames link susp-call children on RtFrame.child and NULL
+ * the link when they free one themselves. The frames themselves are
+ * NOT freed here — a live orphan's scope is an inline field of its
+ * child frame, so freeing now would free a live scope under its
+ * pending children. The orphan holds (task_ref) keep t — and the
+ * spine — allocated until every such scope drains; task_unref frees
+ * the chain when the last hold drops. Each walked chain is NULLed so
+ * a second pass (rt_trap pre-empts the settle's release) is a no-op —
+ * required because a trap's temp-drop pass tears orphans down inline
+ * and can free the arena a chain struct lives in. */
+static void release_frame_scope_chains(RtTask *t) {
+    WalkHold *holds = NULL;
+    release_scope_walk(t, t->frame->cur_scope, &holds);
+    t->frame->cur_scope = NULL;
+    for (RtFrame *c = t->frame->child; c; c = c->child) {
+        release_scope_walk(t, c->cur_scope, &holds);
+        c->cur_scope = NULL;
+    }
+    /* drop the ancestor pins now that no frame's chain reads remain —
+     * a drop is a normal pending->0 drain, and draining an arena owner
+     * here is safe only because every walk is done reading scopes that
+     * arena may hold */
+    while (holds) {
+        WalkHold *h = holds;
+        holds = h->next;
+        scope_done(h->s);
+        free(h);
+    }
+}
+
 static void task_release_frame(RtTask *t, int trapped) {
     (void)trapped;
     /* the spawn-time run ref keeps the frame allocated through the
      * walk — the final unref is the last drop. */
-    if (t->is_frame) {
-        WalkHold *holds = NULL;
-        release_scope_walk(t, t->frame->cur_scope, &holds);
-        /* a frame abandoned mid-suspension (cancel-before-poll, trap,
-         * or an RT_CANCEL exit that skipped the emitted free) still
-         * owns its inline child chain — generated frames link susp-
-         * call children on RtFrame.child and NULL the link when they
-         * free one themselves. Orphan-walk each child's cur_scope now;
-         * the frames themselves must NOT be freed here — a live
-         * orphan's scope is an inline field of its child frame, so
-         * freeing now would free a live scope under its pending
-         * children. The orphan holds (task_ref) keep t — and the
-         * spine — allocated until every such scope drains; task_unref
-         * frees the chain when the last hold drops. */
-        for (RtFrame *c = t->frame->child; c; c = c->child)
-            release_scope_walk(t, c->cur_scope, &holds);
-        /* drop the ancestor pins now that no frame's chain reads
-         * remain — a drop is a normal pending->0 drain, and draining
-         * an arena owner here is safe only because every walk is
-         * done reading scopes that arena may hold */
-        while (holds) {
-            WalkHold *h = holds;
-            holds = h->next;
-            scope_done(h->s);
-            free(h);
-        }
-    }
+    if (t->is_frame)
+        release_frame_scope_chains(t);
     task_unref(t);
 }
 
@@ -1432,6 +1441,13 @@ void rt_trap(int64_t code) {
             if (x == t->scope) break;
         }
         oxl_mu_unlock(&cancel_tree_mu);
+        /* orphan-walk the frame chains BEFORE the temp drops: each
+         * drop can drain a heap scope's arena owner and free the
+         * struct memory a later chain read would hit — while temp
+         * refs still hold pending>0 every marked scope stays live.
+         * Chains come back NULLed so task_release_frame's pass after
+         * the longjmp is a no-op. */
+        release_frame_scope_chains(t);
         /* drop the temp refs: a drained orphan tears down here (its
          * owner hold drops with it); live ones drain later under their
          * last child's scope_done */

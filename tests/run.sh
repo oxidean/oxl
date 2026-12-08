@@ -4576,7 +4576,7 @@ relsrv=$!
 # just importing python's http.server — wait on a wall-clock deadline
 # and fail loudly rather than proceeding with an empty port (oxl#315)
 rel_deadline=$((SECONDS + 30))
-while [ ! -s "$scratch/relserve.port" ] && [ "$SECONDS" -lt "$rel_deadline" ]; do sleep 0.2; done
+while [ ! -s "$scratch/relserve.port" ] && kill -0 "$relsrv" 2>/dev/null && [ "$SECONDS" -lt "$rel_deadline" ]; do sleep 0.2; done
 [ -s "$scratch/relserve.port" ] || { echo "FAIL relserve port never materialized after 30s"; kill "$relsrv" 2>/dev/null || true; exit 1; }
 relport=$(cat "$scratch/relserve.port")
 rc=0

@@ -1,6 +1,6 @@
 # WI-0038 implementation log
 
-- `h3_conn_test.oxl`: `DRV_WAIT_MS := 20000` + `drive_until` helper +
+- `h3_conn_test.oxl`: `DRV_WAIT_MS = 20000` (`let`) + `drive_until` helper +
   `conn_established`/`hs_rx_armed`/`out_staged` predicates added at file
   scope (mirrors quic_conn_test's ADR-0022 shape; h3 keeps its
   `q.d.running()` driver-liveness guard).

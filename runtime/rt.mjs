@@ -719,8 +719,10 @@ function task_release_frame(t, trapped) {
     /* linked susp-call children still owned by this frame: each has
      * its own cur_scope chain — orphan-walk it before the link drops
      * (GC frees the frame object; unmarked scopes would never drain —
-     * their chans/teardown would stall the same way as rt.c's UAF) */
-    for (let c = t.frame.child; c; c = c.child)
+     * their chans/teardown would stall the same way as rt.c's UAF).
+     * iface-rewrap wrappers hang the real callee on `.inner`, not
+     * `.child` (js.oxl susp rewrap) — descend whichever exists. */
+    for (let c = t.frame.child; c; c = c.child ?? c.inner)
       release_scope_walk(t, c.cur_scope)
     t.frame.child = null
   }

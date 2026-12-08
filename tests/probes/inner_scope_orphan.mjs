@@ -13,6 +13,7 @@ rt.rt_scope_enter(base)
 
 let inner = null
 let cinner = null // child frame's inner scope (oxl#325)
+let rinner = null // iface-rewrap callee's own scope, on _w.inner (oxl#325)
 const ch = rt.rt_mkchan(0)
 
 const poll = (fr, t) => {
@@ -28,7 +29,14 @@ const poll = (fr, t) => {
     // per-child walk, cinner stayed cancel-only and never drained.
     cinner = rt.rt_scope_make()
     rt.rt_scope_enter(cinner)
-    fr.child = { cur_scope: rt.rt_scope_current(), state: 0, child: null }
+    // iface-rewrap shape (js.oxl susp rewrap): the caller's fr.child is
+    // a wrapper _w whose REAL callee frame hangs on .inner — a plain
+    // .child-only walk would truncate at _w and never reach rinner.
+    const _w = { cur_scope: rt.rt_scope_current(), state: 0 }
+    fr.child = _w
+    rinner = rt.rt_scope_make()
+    rt.rt_scope_enter(rinner)         // parent = cinner, owner = t
+    _w.inner = { cur_scope: rinner, state: 0, child: null }
     rt.rt_scope_set(inner)            // back to the parent's innermost
     rt.rt_defer_push(() => log.push('marker'))
     rt.rt_defer_push(() => rt.rt_trap(9n)) // LIFO: trap fires first
@@ -56,6 +64,8 @@ const checks = [
   ['inner torn down (pending==0)', inner.dead === 1],
   ['child-frame inner orphan-marked (oxl#325)', cinner !== null && cinner.orphan === 1],
   ['child-frame inner torn down', cinner !== null && cinner.dead === 1],
+  ['rewrap .inner-frame scope orphan-marked', rinner !== null && rinner.orphan === 1],
+  ['rewrap .inner-frame scope torn down', rinner !== null && rinner.dead === 1],
   ['external settle returns trapped', rc === 1],
 ]
 let ok = true

@@ -11,7 +11,9 @@ covers:
 
 Direction: **ADR-0026** — the ADR-0025 orphan walk runs per frame:
 parent `fr->cur_scope` first, then each inline child's `cur_scope`
-before `free(c)`.
+while the spine stays linked; `task_unref` frees the chain at
+`holds == 0` (live orphan scopes are inline fields of child frames —
+release-time free was caught in review as a residual UAF).
 
 ## 1. Problem
 
@@ -30,8 +32,8 @@ memory.
 
 | site | change |
 |---|---|
-| rt.c `task_release_frame` | extract the walk body into a helper (start scope → walk); run on `t->frame->cur_scope` (unchanged), then on each `c->cur_scope` before `free(c)` in the child-free loop |
-| rt.mjs settle/release | identical: per-child `cur_scope` walk before dropping/freeing the child link |
+| rt.c `task_release_frame` | extract the walk body into a helper (start scope → walk); run on `t->frame->cur_scope` (unchanged), then on each `c->cur_scope` with the spine kept linked; `task_unref` frees the spine at `holds == 0` |
+| rt.mjs settle/release | identical: per-child `cur_scope` walk before dropping the child links — descending `c.child ?? c.inner` (js.oxl iface-rewrap wrappers hang the real callee frame on `.inner`) |
 | tests/probes/inner_scope_orphan.{c,mjs} | add child-frame variant: susp-call child frame parked in its own inner scope, parent cancelled-after-start — assert the late `scope_done` lands on a marked scope (no UAF, teardown runs) |
 | tests/defer_trap.oxl | scenario where the callee's frame holds a live inner scope while the caller unwinds |
 

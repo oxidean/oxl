@@ -9,11 +9,14 @@
 ## Change
 - rt.c: extracted the ADR-0025 walk into `release_scope_walk(t, x)`;
   `task_release_frame` runs it on `fr->cur_scope`, then per linked
-  child `c` on `c->cur_scope` before `free(c)`. Order preserved:
-  `n = c->child` read before free; chain tops terminate at the
-  callsite scope already marked by the parent's walk.
-- rt.mjs: identical — `release_scope_walk` helper; per-child walk
-  before `t.frame.child = null` drops the links.
+  child `c` on `c->cur_scope`; the spine stays linked and
+  `task_unref` frees the chain at `holds == 0`. (Rework after
+  code-review: release-time `free(c)` freed live orphan scopes — an
+  orphan's `task_ref` hold pins the task block, not the child frame.)
+- rt.mjs: `release_scope_walk` helper; per-child walk descending
+  `c.child ?? c.inner` (js.oxl iface-rewrap wrappers hang the real
+  callee frame on `.inner`) before `t.frame.child = null` drops the
+  links — GC covers frame lifetime.
 - No codegen/emitted-layout changes — `cur_scope` is the only entry
   point per frame.
 

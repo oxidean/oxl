@@ -368,6 +368,38 @@ int main(void) {
     }
     printf("case14 concurrent shared-ancestor pins ok\n");
 
+    /* case 15: a child frame's cur_scope IS a heap scope torn down by
+     * the parent's own walk — if pins dropped at walk end, dropping
+     * E's pin drains it and frees the arena holding H before the
+     * child's walk reads H->parent. Pins must outlive EVERY frame's
+     * walk in the settle. (Distinguishes under ASan: buggy ordering
+     * reads freed arena memory.) */
+    {
+        tls_scope = NULL;
+        RtScope base, outer, E;
+        rt_scope_enter(&base);
+        rt_scope_enter(&outer);
+        RtTask *t = mk_task_in(&outer);
+        rt_scope_enter(&E);               /* parent = outer */
+        tls_scope = &E;
+        RtScope *H = rt_scope_new();      /* heap scope in E's arena */
+        t->frame->cur_scope = H;          /* parent chain: H -> E -> outer */
+        /* child frame suspended at the same callsite scope */
+        RtFrame *cf = calloc(1, sizeof *cf);
+        cf->cur_scope = H;
+        t->frame->child = cf;
+        tls_scope = NULL;
+        tls_task = NULL;
+        task_release_frame(t, 1);
+        /* the child walk ran over H before E's arena could free it;
+         * E's orphan drain lands at the settle-end pin drop. H is
+         * freed memory now — don't read it. */
+        assert(E.dead == 1 && "orphan drain ran at the deferred drop");
+        assert(E.pending == 0 && "pin + arena holds all dropped");
+        assert(outer.dead == 0);
+        printf("case15 cross-walk arena hold ok\n");
+    }
+
     printf("probe_321: all cases pass\n");
     return 0;
 }

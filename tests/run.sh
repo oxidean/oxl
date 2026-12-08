@@ -3722,6 +3722,27 @@ grep -q 'callee-scope task drained' <<<"$out" || { echo "FAIL defer_trap: child-
 grep -q 'child-frame scope joined' <<<"$out" || { echo "FAIL defer_trap: child-frame join missing: $out"; exit 1; }
 grep -q 'main drained' <<<"$out" || { echo "FAIL defer_trap: main drain missing: $out"; exit 1; }
 
+# oxl#325 probes: the release walk's orphan/drain invariants asserted
+# directly against the runtime — defer_trap's markers can't distinguish
+# a silently-corrupt walk, these pin scope states after each scenario
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime tests/probes/inner_scope_orphan.c -o "$scratch/inner_scope_orphan$EXE" || {
+    echo "FAIL inner_scope_orphan probe: compile failed"; exit 1; }
+out=$(with_timeout 15 "$scratch/inner_scope_orphan$EXE") || { echo "FAIL inner_scope_orphan probe: $out"; exit 1; }
+[ "$(tail -1 <<<"$out")" = "probe_321: all cases pass" ] || { echo "FAIL inner_scope_orphan probe: $out"; exit 1; }
+# the same probe under ASan+UBSan where cc supports it — the UAF class
+# the walk guards against is silent on a plain build. Leak checking is
+# off: the probe leaves scopes parked on purpose to pin their states.
+if printf 'int main(void){return 0;}\n' | "$CC" -fsanitize=address,undefined -x c - -o "$scratch/asan_gate$EXE" >/dev/null 2>&1; then
+    "$CC" "$CCOPT" $THREAD_FLAG -fsanitize=address,undefined -Iruntime tests/probes/inner_scope_orphan.c -o "$scratch/inner_scope_orphan_asan$EXE" || {
+        echo "FAIL inner_scope_orphan asan probe: compile failed"; exit 1; }
+    out=$(ASAN_OPTIONS=detect_leaks=0 with_timeout 30 "$scratch/inner_scope_orphan_asan$EXE") || {
+        echo "FAIL inner_scope_orphan asan probe: $out"; exit 1; }
+    [ "$(tail -1 <<<"$out")" = "probe_321: all cases pass" ] || { echo "FAIL inner_scope_orphan asan probe: $out"; exit 1; }
+fi
+if command -v node >/dev/null 2>&1; then
+    node tests/probes/inner_scope_orphan.mjs || { echo "FAIL inner_scope_orphan.mjs"; exit 1; }
+fi
+
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary
 # directly like orphan_join: detached children would hold the capture

@@ -12,6 +12,7 @@ const base = rt.rt_scope_make()
 rt.rt_scope_enter(base)
 
 let inner = null
+let cinner = null // child frame's inner scope (oxl#325)
 const ch = rt.rt_mkchan(0)
 
 const poll = (fr, t) => {
@@ -21,6 +22,14 @@ const poll = (fr, t) => {
     fr.state = 1
     inner = rt.rt_scope_make()
     rt.rt_scope_enter(inner)          // parent = base, owner = t
+    // oxl#325: a linked susp-call child frame parked in ITS own inner
+    // scope — cinner's parent is the parent's inner scope, so the
+    // child's chain tops at a scope the parent walk marks. Before the
+    // per-child walk, cinner stayed cancel-only and never drained.
+    cinner = rt.rt_scope_make()
+    rt.rt_scope_enter(cinner)
+    fr.child = { cur_scope: rt.rt_scope_current(), state: 0, child: null }
+    rt.rt_scope_set(inner)            // back to the parent's innermost
     rt.rt_defer_push(() => log.push('marker'))
     rt.rt_defer_push(() => rt.rt_trap(9n)) // LIFO: trap fires first
     const r = rt.rt_recv_poll(ch, t)  // parks on ch + base.parked
@@ -45,6 +54,8 @@ const checks = [
   ['marker defer ran after drain-trap', log.includes('marker')],
   ['inner orphan-marked', inner.orphan === 1],
   ['inner torn down (pending==0)', inner.dead === 1],
+  ['child-frame inner orphan-marked (oxl#325)', cinner !== null && cinner.orphan === 1],
+  ['child-frame inner torn down', cinner !== null && cinner.dead === 1],
   ['external settle returns trapped', rc === 1],
 ]
 let ok = true

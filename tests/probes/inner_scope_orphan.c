@@ -174,6 +174,75 @@ int main(void) {
         printf("case8 never-linked orphan ok\n");
     }
 
+    /* case 9 (oxl#325): a linked susp-call child frame parked in its
+     * own inner scope — the walk must orphan the child's chain before
+     * free(c), else a late scope_done writes into freed frame memory */
+    {
+        RtScope base, outer, callsite, cinner;
+        rt_scope_enter(&base);
+        rt_scope_enter(&outer);
+        RtTask *t = mk_task_in(&outer);
+        rt_scope_enter(&callsite);        /* parent's inner scope */
+        t->frame->cur_scope = &callsite;
+        rt_scope_enter(&cinner);          /* child's scope: parent=callsite */
+        RtFrame *c = calloc(1, sizeof(RtFrame));
+        c->cur_scope = &cinner;
+        t->frame->child = c;
+        tls_task = NULL;
+        task_release_frame(t, 1);
+        assert(cinner.orphan == 1 && "child-frame scope must orphan");
+        assert(cinner.dead == 1);
+        assert(t->frame->child == NULL);
+        printf("case9 child-frame orphan ok\n");
+    }
+
+    /* case 10: nested spine — grandchild's chain tops at a scope the
+     * child's walk already marked; both must orphan */
+    {
+        RtScope base, outer, callsite, cinner, gcinner;
+        rt_scope_enter(&base);
+        rt_scope_enter(&outer);
+        RtTask *t = mk_task_in(&outer);
+        rt_scope_enter(&callsite);
+        t->frame->cur_scope = &callsite;
+        rt_scope_enter(&cinner);          /* child-level scope */
+        rt_scope_enter(&gcinner);         /* grandchild: parent=cinner */
+        RtFrame *gc = calloc(1, sizeof(RtFrame));
+        gc->cur_scope = &gcinner;
+        RtFrame *c = calloc(1, sizeof(RtFrame));
+        c->cur_scope = &cinner;
+        c->child = gc;
+        t->frame->child = c;
+        tls_task = NULL;
+        task_release_frame(t, 1);
+        assert(gcinner.orphan == 1 && gcinner.dead == 1);
+        assert(cinner.orphan == 1 && cinner.dead == 1);
+        printf("case10 grandchild spine ok\n");
+    }
+
+    /* case 11: child-frame scope with a live pending task — orphan
+     * keeps pending (frame hold taken), late scope_done drains it */
+    {
+        RtScope base, outer, callsite, cinner;
+        rt_scope_enter(&base);
+        rt_scope_enter(&outer);
+        RtTask *t = mk_task_in(&outer);
+        rt_scope_enter(&callsite);
+        t->frame->cur_scope = &callsite;
+        rt_scope_enter(&cinner);
+        cinner.pending = 1;              /* task spawned inside it lives */
+        RtFrame *c = calloc(1, sizeof(RtFrame));
+        c->cur_scope = &cinner;
+        t->frame->child = c;
+        tls_task = NULL;
+        task_release_frame(t, 1);
+        assert(cinner.orphan == 1);
+        assert(cinner.dead == 0 && "live orphan stays for its children");
+        scope_done(&cinner);             /* late child settle: pending->0 */
+        assert(cinner.dead == 1);
+        printf("case11 child live-orphan drain ok\n");
+    }
+
     printf("probe_321: all cases pass\n");
     return 0;
 }

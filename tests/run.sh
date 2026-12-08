@@ -2688,7 +2688,7 @@ if command -v clang >/dev/null 2>&1; then
     for f in select_cancel cancel_join; do
         par "l2t-$f" l2_trap "$f"
     done
-    par "l2t-defer_trap" l2_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
+    par "l2t-defer_trap" l2_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran' 'post-cancel caller defer ran' 'callee-scope task drained'
     par_join "llvm l2 traps" || exit 1
 else
     echo "  (skipped: clang not installed)"
@@ -2762,7 +2762,7 @@ if command -v clang >/dev/null 2>&1; then
     for f in select_cancel cancel_join; do
         par "l3x-$f" l3_trap "$f"
     done
-    par "l3x-defer_trap" l3_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
+    par "l3x-defer_trap" l3_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran' 'post-cancel caller defer ran' 'callee-scope task drained'
     par_join "llvm l3 traps" || exit 1
     # --emit-llvm keeps <out>.ll beside the binary — and the kept IR
     # must stay triple-neutral (no `target triple`/`datalayout` lines:
@@ -3714,6 +3714,11 @@ grep -q 'post-trap defer ran' <<<"$out" || { echo "FAIL defer_trap: drain droppe
 # same marker for the settle_skipped lane — a cancel-after-start task's
 # trapping defer must not drop the remaining drain either
 grep -q 'post-cancel defer ran' <<<"$out" || { echo "FAIL defer_trap: cancel-drain dropped a defer: $out"; exit 1; }
+# oxl#325: a susp-call child frame's inner scope must orphan-walk before
+# the frame frees — the caller's trapping defer still drains, and the
+# task spawned inside the callee's scope still settles
+grep -q 'post-cancel caller defer ran' <<<"$out" || { echo "FAIL defer_trap: caller drain dropped a defer: $out"; exit 1; }
+grep -q 'callee-scope task drained' <<<"$out" || { echo "FAIL defer_trap: child-scope task missing: $out"; exit 1; }
 
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary
@@ -4315,7 +4320,7 @@ if command -v node >/dev/null 2>&1; then
     for f in select_cancel cancel_join; do
         par "jsx-$f" js_trap "$f"
     done
-    par "jsx-defer_trap" js_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
+    par "jsx-defer_trap" js_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran' 'post-cancel caller defer ran' 'callee-scope task drained'
     par_join "js lane traps" || exit 1
 else
     echo "  (skipped: node not installed)"

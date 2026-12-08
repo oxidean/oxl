@@ -48,6 +48,40 @@ fn trapper() {
     assert(false) // scope cancel → parker force-wakes into settle_skipped
 }
 
+// oxl#325: midcaller susp-calls callee_parked — the child frame parks
+// inside the CALLEE's own inner scope, which holds ctask's pending
+// ref. On cancel the child frame settles without re-polling; its
+// inner scope must orphan-mark before the frame frees, or the late
+// scope_done from ctask lands on freed frame memory (rt.c) / the
+// scope never drains (rt.mjs).
+fn ctask(c: chan) {
+    defer println("callee-scope task drained")
+    select {
+        v := recv(c) => {
+            println(v)
+        }
+    }
+}
+
+fn callee_parked() {
+    scope {
+        cq := mkchan()
+        spawn ctask(cq)
+        never := mkchan()
+        select {
+            v := recv(never) => {
+                println(v)
+            }
+        }
+    }
+}
+
+fn midcaller() {
+    defer println("post-cancel caller defer ran")
+    defer boom()
+    callee_parked()
+}
+
 fn main() {
     scope {
         c := mkchan()
@@ -58,6 +92,15 @@ fn main() {
         spawn child()
     }
     println("joined")
+
+    // oxl#325: the child frame's inner scope is off the caller's
+    // release walk — midcaller is cancelled while its susp callee
+    // parks inside that scope with ctask pending on it
+    scope {
+        spawn midcaller()
+        spawn trapper()
+    }
+    println("child-frame scope joined")
 
     // oxl#321: the ROOT task parks inside an inner scope — trapper
     // (bound to main's own spawn scope) cancels it mid-park; boom()

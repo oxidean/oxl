@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "WI-0038",
+  "title": "test budget flakes: h3_conn_test drive_wait + relserve port capture (#314 #315)",
+  "state": "intake",
+  "profile": "normal",
+  "current_stage": "intake",
+  "created_at": "2026-12-08T01:14:36Z",
+  "git_baseline": "104c7ab61ad8d4ab34e9bdb9b573c825e8a2c8d2"
+}

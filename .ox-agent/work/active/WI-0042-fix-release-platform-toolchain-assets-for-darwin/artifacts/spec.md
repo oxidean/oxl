@@ -15,7 +15,8 @@ die exists and fires, but the asset it asks for can never exist.
 self-gates, packages, and uploads the missing toolchain assets:
 
 - `macos-latest` → `oxl-toolchain-darwin-arm64.tar.gz`
-- `macos-13` → `oxl-toolchain-darwin-x86_64.tar.gz`
+- `macos-15-intel` → `oxl-toolchain-darwin-x86_64.tar.gz`
+  (macos-13 retired 2025-12; macos-15-intel is the Intel runner)
 - `windows-latest` → `oxl-toolchain-windows-x86_64.tar.gz`
 - `ubuntu-24.04-arm` → `oxl-toolchain-linux-arm64.tar.gz`
 

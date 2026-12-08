@@ -36,10 +36,11 @@ sidecar; releases cut before it warn and skip). With no sha256 tool on
 `PATH` it warns and skips verification — install coreutils or openssl
 for a verified install. It never runs the toolchain — only unpacks it.
 
-Prebuilt tarballs ship for **Linux x86_64**. On any other platform the
-installer stops with a pointer to [building from
-source](#building-from-source) — macOS (aarch64) and Windows (x86_64,
-via MinGW gcc or LLVM clang) are supported that way.
+Prebuilt tarballs ship for **Linux x86_64**, **Linux aarch64**,
+**macOS arm64 + x86_64**, and **Windows x86_64** (via MinGW gcc or
+LLVM clang, under git-bash/MSYS). On any other platform the installer
+stops with a pointer to [building from
+source](#building-from-source).
 
 ## The version manager
 

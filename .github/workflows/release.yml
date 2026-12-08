@@ -637,8 +637,8 @@ jobs:
           "target/oxl$EXE" run bootstrap/cmd/codegen -- cmd/oxl > "$scratch/drv0.c"
           "target/oxl-self$EXE" run bootstrap/cmd/codegen -- cmd/oxl > "$scratch/drv1.c"
           "target/oxl-self2$EXE" run bootstrap/cmd/codegen -- cmd/oxl > "$scratch/drv2.c"
-          diff "$scratch/drv0.c" "$scratch/drv1.c" > /dev/null
-          diff "$scratch/drv1.c" "$scratch/drv2.c" > /dev/null
+          diff "$scratch/drv0.c" "$scratch/drv1.c" > /dev/null || { echo "FAIL driver C fixpoint (seed vs gen1)"; diff "$scratch/drv0.c" "$scratch/drv1.c" | head -20; exit 1; }
+          diff "$scratch/drv1.c" "$scratch/drv2.c" > /dev/null || { echo "FAIL driver C fixpoint (gen1 vs gen2)"; diff "$scratch/drv1.c" "$scratch/drv2.c" | head -20; exit 1; }
 
       - name: package toolchain
         shell: bash

@@ -923,6 +923,13 @@ static void run_task(RtTask *t) {
     task_defers_drain(t);
     tls_task = NULL;
     if (t->sel) rt_select_arm(t); /* dropped select wait: reclaim it */
+    /* walk before scope_done drops the spawn hold: a pending->0 lets a
+     * parked join return READY and rt_scope_finish destroy the scope
+     * (finish never rechecks pending) while a walk pin is outstanding —
+     * the :802 pin would lock a dead mutex, its drop write freed memory.
+     * The hold keeps pending>0 through every chain read; the pass inside
+     * task_release_frame then no-ops on the NULLed links. */
+    if (t->is_frame) release_frame_scope_chains(t);
     scope_done(t->scope);
     task_release_frame(t, trapped);
 }
@@ -993,10 +1000,13 @@ static void *worker(void *_p) {
             task_defers_drain(t);
             tls_task = NULL;
             if (t->sel) rt_select_arm(t);
-            scope_done(t->scope);
             /* suspended before cancel: inner scopes may sit open in
              * the frame — orphan them so their children settle and the
-             * frame frees at the last drain, same as the trap path */
+             * frame frees at the last drain, same as the trap path.
+             * Walk BEFORE scope_done: the spawn hold keeps pending>0 so
+             * a join can't finish the scope under an outstanding pin. */
+            if (t->is_frame) release_frame_scope_chains(t);
+            scope_done(t->scope);
             task_release_frame(t, 0);
         }
     }
@@ -1102,6 +1112,9 @@ static void *task_wrap_frame(void *p) {
     task_defers_drain(t);
     tls_task = NULL;
     if (t->sel) rt_select_arm(t);
+    /* walk before scope_done drops the spawn hold — same join/finish
+     * race as run_task: pending must stay >0 while pins are outstanding */
+    if (t->is_frame) release_frame_scope_chains(t);
     scope_done(t->scope);
     t->wk = NULL;
     oxl_mu_destroy(&wk.mu);

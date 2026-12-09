@@ -688,25 +688,49 @@ function task_unwind() {
  * above was handled and the walk ends (re-marking adds nothing). A
  * drain-time defer trap marked only from t.scope upward, so this walk
  * is what orphans the inner chain it missed. */
+/* walk one frame's abandoned inner-scope chain up to (not incl.)
+ * t.scope — called per frame: the task's own fr, then each linked
+ * inline child. A child frame's chain tops at the callsite scope,
+ * already marked by the parent's walk — the dead-or-orphan stop ends
+ * it with no dedup. */
+function release_scope_walk(t, x) {
+  for (; x && x !== t.scope; ) {
+    if (x.dead || x.orphan) break // rt_trap's contiguous walk covered it
+    /* a join_task naming the settling task is stale — its join was
+     * already consumed. Kept, scope_done picks it over orphan_drain at
+     * pending->0: park_claim fails on the released task and the scope
+     * never drains (rt.c parity). A still-parked live joiner keeps its
+     * slot — its resumed join runs the teardown instead. */
+    if (x.join_task === t) x.join_task = null
+    x.orphan = 1
+    x.cancel = 1
+    const live = x.pending > 0
+    if (live) x.pending++ // temp hold through the wake pass
+    else x.dead = 1
+    const up = x.parent
+    if (!live) {
+      scope_teardown(x)
+      x = up
+      continue
+    }
+    scope_cancel_wake(x)
+    scope_done(x)
+    x = up
+  }
+}
+
 function task_release_frame(t, trapped) {
   if (t.is_frame) {
-    for (let x = t.frame.cur_scope; x && x !== t.scope; ) {
-      if (x.dead || x.orphan) break // rt_trap's contiguous walk covered it
-      x.orphan = 1
-      x.cancel = 1
-      const live = x.pending > 0
-      if (live) x.pending++ // temp hold through the wake pass
-      else x.dead = 1
-      const up = x.parent
-      if (!live) {
-        scope_teardown(x)
-        x = up
-        continue
-      }
-      scope_cancel_wake(x)
-      scope_done(x)
-      x = up
-    }
+    release_scope_walk(t, t.frame.cur_scope)
+    /* linked susp-call children still owned by this frame: each has
+     * its own cur_scope chain — orphan-walk it before the link drops
+     * (GC frees the frame object; unmarked scopes would never drain —
+     * their chans/teardown would stall the same way as rt.c's UAF).
+     * iface-rewrap wrappers hang the real callee on `.inner`, not
+     * `.child` (js.oxl susp rewrap) — descend whichever exists. */
+    for (let c = t.frame.child; c; c = c.child ?? c.inner)
+      release_scope_walk(t, c.cur_scope)
+    t.frame.child = null
   }
   t.settled = true
   t.trapped_result = trapped
@@ -892,6 +916,9 @@ export function rt_trap(code) {
         x.err = BigInt(code)
       }
       x.cancel = 1
+      /* a join_task naming the trapping task is stale — it's running,
+       * not parked (rt.c parity: same clear in rt_trap's mark pass) */
+      if (x.join_task === t) x.join_task = null
       if (x !== t.scope) {
         x.orphan = 1
         x.pending++ // temp hold — dropped via scope_done below
@@ -937,6 +964,7 @@ export function rt_trap(code) {
       x.err = BigInt(code)
     }
     x.cancel = 1
+    if (x.join_task === t) x.join_task = null /* stale — see frame path */
     if (x !== t.scope) {
       x.orphan = 1
       x.pending++

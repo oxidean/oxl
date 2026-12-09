@@ -2688,7 +2688,7 @@ if command -v clang >/dev/null 2>&1; then
     for f in select_cancel cancel_join; do
         par "l2t-$f" l2_trap "$f"
     done
-    par "l2t-defer_trap" l2_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
+    par "l2t-defer_trap" l2_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran' 'post-cancel caller defer ran' 'callee-scope task drained' 'child-frame scope joined' 'main drained'
     par_join "llvm l2 traps" || exit 1
 else
     echo "  (skipped: clang not installed)"
@@ -2762,7 +2762,7 @@ if command -v clang >/dev/null 2>&1; then
     for f in select_cancel cancel_join; do
         par "l3x-$f" l3_trap "$f"
     done
-    par "l3x-defer_trap" l3_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
+    par "l3x-defer_trap" l3_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran' 'post-cancel caller defer ran' 'callee-scope task drained' 'child-frame scope joined' 'main drained'
     par_join "llvm l3 traps" || exit 1
     # --emit-llvm keeps <out>.ll beside the binary — and the kept IR
     # must stay triple-neutral (no `target triple`/`datalayout` lines:
@@ -3714,6 +3714,34 @@ grep -q 'post-trap defer ran' <<<"$out" || { echo "FAIL defer_trap: drain droppe
 # same marker for the settle_skipped lane — a cancel-after-start task's
 # trapping defer must not drop the remaining drain either
 grep -q 'post-cancel defer ran' <<<"$out" || { echo "FAIL defer_trap: cancel-drain dropped a defer: $out"; exit 1; }
+# oxl#325: a susp-call child frame's inner scope must orphan-walk before
+# the frame frees — the caller's trapping defer still drains, and the
+# task spawned inside the callee's scope still settles
+grep -q 'post-cancel caller defer ran' <<<"$out" || { echo "FAIL defer_trap: caller drain dropped a defer: $out"; exit 1; }
+grep -q 'callee-scope task drained' <<<"$out" || { echo "FAIL defer_trap: child-scope task missing: $out"; exit 1; }
+grep -q 'child-frame scope joined' <<<"$out" || { echo "FAIL defer_trap: child-frame join missing: $out"; exit 1; }
+grep -q 'main drained' <<<"$out" || { echo "FAIL defer_trap: main drain missing: $out"; exit 1; }
+
+# oxl#325 probes: the release walk's orphan/drain invariants asserted
+# directly against the runtime — defer_trap's markers can't distinguish
+# a silently-corrupt walk, these pin scope states after each scenario
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime tests/probes/inner_scope_orphan.c -o "$scratch/inner_scope_orphan$EXE" || {
+    echo "FAIL inner_scope_orphan probe: compile failed"; exit 1; }
+out=$(with_timeout 15 "$scratch/inner_scope_orphan$EXE") || { echo "FAIL inner_scope_orphan probe: $out"; exit 1; }
+[ "$(tail -1 <<<"$out")" = "probe_321: all cases pass" ] || { echo "FAIL inner_scope_orphan probe: $out"; exit 1; }
+# the same probe under ASan+UBSan where cc supports it — the UAF class
+# the walk guards against is silent on a plain build. Leak checking is
+# off: the probe leaves scopes parked on purpose to pin their states.
+if printf 'int main(void){return 0;}\n' | "$CC" -fsanitize=address,undefined -x c - -o "$scratch/asan_gate$EXE" >/dev/null 2>&1; then
+    "$CC" "$CCOPT" $THREAD_FLAG -fsanitize=address,undefined -Iruntime tests/probes/inner_scope_orphan.c -o "$scratch/inner_scope_orphan_asan$EXE" || {
+        echo "FAIL inner_scope_orphan asan probe: compile failed"; exit 1; }
+    out=$(ASAN_OPTIONS=detect_leaks=0 with_timeout 30 "$scratch/inner_scope_orphan_asan$EXE") || {
+        echo "FAIL inner_scope_orphan asan probe: $out"; exit 1; }
+    [ "$(tail -1 <<<"$out")" = "probe_321: all cases pass" ] || { echo "FAIL inner_scope_orphan asan probe: $out"; exit 1; }
+fi
+if command -v node >/dev/null 2>&1; then
+    node tests/probes/inner_scope_orphan.mjs || { echo "FAIL inner_scope_orphan.mjs"; exit 1; }
+fi
 
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary
@@ -4315,7 +4343,7 @@ if command -v node >/dev/null 2>&1; then
     for f in select_cancel cancel_join; do
         par "jsx-$f" js_trap "$f"
     done
-    par "jsx-defer_trap" js_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran'
+    par "jsx-defer_trap" js_trap defer_trap 'post-trap defer ran' 'post-cancel defer ran' 'post-cancel caller defer ran' 'callee-scope task drained' 'child-frame scope joined' 'main drained'
     par_join "js lane traps" || exit 1
 else
     echo "  (skipped: node not installed)"

@@ -48,6 +48,44 @@ fn trapper() {
     assert(false) // scope cancel → parker force-wakes into settle_skipped
 }
 
+// oxl#325: midcaller susp-calls callee_parked — the child frame parks
+// inside the CALLEE's own inner scope, which holds ctask's pending
+// ref. On cancel the child frame settles without re-polling; its
+// inner scope must orphan-mark before the frame frees, or the late
+// scope_done from ctask lands on freed frame memory (rt.c) / the
+// scope never drains (rt.mjs). ctask signals `done` from its defer so
+// main can barrier on the drain before the next scenario — ctask's
+// pending lands on the callee's scope, not main's outer one, so the
+// outer scope finishing is no proof ctask already printed.
+fn ctask(c: chan, done: chan) {
+    defer close(done)
+    defer println("callee-scope task drained")
+    select {
+        v := recv(c) => {
+            println(v)
+        }
+    }
+}
+
+fn callee_parked(done: chan) {
+    scope {
+        cq := mkchan()
+        spawn ctask(cq, done)
+        never := mkchan()
+        select {
+            v := recv(never) => {
+                println(v)
+            }
+        }
+    }
+}
+
+fn midcaller(done: chan) {
+    defer println("post-cancel caller defer ran")
+    defer boom()
+    callee_parked(done)
+}
+
 fn main() {
     scope {
         c := mkchan()
@@ -58,6 +96,20 @@ fn main() {
         spawn child()
     }
     println("joined")
+
+    // oxl#325: the child frame's inner scope is off the caller's
+    // release walk — midcaller is cancelled while its susp callee
+    // parks inside that scope with ctask pending on it
+    cdrain := mkchan(1)
+    scope {
+        spawn midcaller(cdrain)
+        spawn trapper()
+    }
+    // ctask drains on the callee's orphaned scope — after this scope's
+    // join. Barrier on its defer's send so the marker is printed before
+    // the final scenario starts; the outer join alone doesn't order it.
+    recv(cdrain)
+    println("child-frame scope joined")
 
     // oxl#321: the ROOT task parks inside an inner scope — trapper
     // (bound to main's own spawn scope) cancels it mid-park; boom()

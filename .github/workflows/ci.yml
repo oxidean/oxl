@@ -84,6 +84,13 @@ jobs:
 
       - name: run test suite
         shell: bash
+        env:
+          # ubuntu-latest: cap below nproc — two main runs lost the
+          # runner mid-suite ("lost communication with the server",
+          # annotation points at CPU/mem starvation). Leaving one core's
+          # worth of headroom keeps the par'd compile batches off the
+          # ceiling; macOS/Windows keep nproc.
+          OXL_PAR: ${{ runner.os == 'Linux' && '3' || '' }}
         run: bash tests/run.sh "$PWD/target/oxl${{ runner.os == 'Windows' && '.exe' || '' }}"
 
   # Commit-message gate (see scripts/commit-check.sh): SemVer-prefix

@@ -4204,6 +4204,101 @@ e2 = recv(); assert e2["error"]["code"] == -32700, e2
 send({"jsonrpc":"2.0","method":"exit","params":{}})
 PYEOF
 
+echo "== lsp publishDiagnostics lifecycle =="
+# the method probes above never look at the notification stream:
+# didOpen must publish (empty for clean docs), didChange republishes,
+# and a fix must push an empty list so clients clear stale squiggles.
+OXL_WINL=$(cygpath -w "$OXL" 2>/dev/null || printf '%s' "$OXL")
+$PY - "$OXL_WINL" "$scratch" <<'PYEOF'
+import collections, json, pathlib, queue, subprocess, sys, threading, time
+oxl = sys.argv[1]
+work = pathlib.Path(sys.argv[2]) / "lspdiags"
+work.mkdir(parents=True, exist_ok=True)
+f = work / "main.oxl"
+fb = work / "broken.oxl"
+f.write_text("package main\n\nfn main() {}\n")
+fb.write_text("package main\n\nfn bad() -> int {\n    return undefined_ident_xyz\n}\n")
+p = subprocess.Popen([oxl, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+buf = b""
+q = queue.Queue()
+# select() only accepts sockets under native Windows python — a daemon
+# reader thread feeding a queue gives the same read deadline portably.
+def reader():
+    try:
+        while True:
+            c = p.stdout.read1(65536)
+            if not c:
+                break
+            q.put(c)
+    except Exception:
+        pass
+    q.put(None)
+threading.Thread(target=reader, daemon=True).start()
+notifs = collections.defaultdict(list)
+def send(m):
+    b = json.dumps(m).encode()
+    p.stdin.write(b"Content-Length: %d\r\n\r\n" % len(b) + b); p.stdin.flush()
+def frame(timeout=30):
+    global buf
+    deadline = time.time() + timeout
+    while True:
+        if b"\r\n\r\n" in buf:
+            head, rest = buf.split(b"\r\n\r\n", 1)
+            n = int([l.split(b":")[1].strip() for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")][0])
+            if len(rest) >= n:
+                m = json.loads(rest[:n]); buf = rest[n:]
+                if "method" in m and "id" in m:
+                    send({"jsonrpc":"2.0","id":m["id"],"result":{}})
+                    continue
+                if "method" in m:
+                    notifs[m["method"]].append(m)
+                    continue
+                return m
+        rem = deadline - time.time()
+        if rem <= 0:
+            return None
+        try:
+            c = q.get(timeout=rem)
+        except queue.Empty:
+            return None
+        if c is None:
+            return None
+        buf += c
+def wait_diags(uri, want):
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        for m in [x for x in list(notifs["textDocument/publishDiagnostics"]) if x["params"]["uri"] == uri]:
+            notifs["textDocument/publishDiagnostics"].remove(m)
+            if want(m["params"]["diagnostics"]):
+                return m["params"]["diagnostics"]
+        frame(timeout=2)
+    raise AssertionError("no matching publishDiagnostics for " + uri)
+u, ub = f.as_uri(), fb.as_uri()
+send({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
+send({"jsonrpc":"2.0","method":"initialized","params":{}})
+send({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":ub,"languageId":"oxl","version":1,"text":fb.read_text()}}})
+d = wait_diags(ub, lambda ds: len(ds) > 0)
+assert "undefined_ident_xyz" in json.dumps(d), d
+# a broken sibling ships in the same package publish pass
+send({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":u,"languageId":"oxl","version":1,"text":f.read_text()}}})
+d = wait_diags(u, lambda ds: True)
+assert d == [], d
+# fixing the broken doc must push an empty list — clients clear squiggles
+fixed = "package main\n\nfn bad() -> int {\n    return 42\n}\n"
+send({"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":ub,"version":2},"contentChanges":[{"text":fixed}]}})
+d = wait_diags(ub, lambda ds: ds == [])
+send({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})
+while True:
+    m = frame()
+    assert m is not None, "shutdown: no response"
+    if m.get("id") == 2:
+        assert m.get("result", "x") is None, m
+        break
+send({"jsonrpc":"2.0","method":"exit","params":{}})
+assert p.wait(timeout=10) == 0
+print("lspdiags ok")
+PYEOF
+
 echo "== http pilot =="
 work=$(mktemp -d "$scratch/http.XXXXXX")
 "$OXL" build examples/http-crud-sqlite/main.oxl -o "$work/httpsrv$EXE"
@@ -4744,13 +4839,39 @@ if command -v luac >/dev/null 2>&1; then
 fi
 if command -v nvim >/dev/null 2>&1; then
     printf 'fn main() -> int {\n    return 0\n}\n' > "$scratch/ftcheck.oxl"
-    out=$(nvim --headless -u NONE \
+    out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
         --cmd "set rtp+=$PWD/editors/nvim" \
         -c "filetype on" \
         -c "e $scratch/ftcheck.oxl" \
         -c "lua io.write(vim.bo.filetype)" -c "qa!" 2>/dev/null)
     [ "$out" = "oxl" ] || { echo "FAIL nvim filetype: '$out'"; exit 1; }
     echo "nvim filetype ok"
+    # the fallback syntax file must actually load and tag scopes — a
+    # vimscript error in syntax/oxl.vim leaves nvim unhighlighted when
+    # no language server is attached (regression: every match item
+    # silently dead — PCRE-vs-vimregex porting bugs)
+    out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
+        --cmd "set rtp+=$PWD/editors/nvim" \
+        -c "filetype on" \
+        -c "e $scratch/ftcheck.oxl" \
+        -c "syntax on" \
+        -c "lua io.write(vim.fn.synIDattr(vim.fn.synID(1,1,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(1,4,0),'name'))" -c "qa!" 2>/dev/null)
+    [ "$out" = "oxlKeyword/oxlFunctionName" ] || { echo "FAIL nvim syntax: '$out'"; exit 1; }
+    echo "nvim syntax ok"
+    # drift probe: the two-position check above misses scope-fragment
+    # keywords (storage.type/control), a "+//" line-comment pattern, and
+    # double-backslash escape/skip — all three drifted once. Assert a
+    # line comment, an escape inside a skipped-quote string, and a word
+    # that must NOT be a keyword.
+    printf '// c\nlet q = "a\\"b"\nlet control = 1\nxfn foo = 1\n' > "$scratch/ftcheck2.oxl"
+    out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
+        --cmd "set rtp+=$PWD/editors/nvim" \
+        -c "filetype on" \
+        -c "e $scratch/ftcheck2.oxl" \
+        -c "syntax on" \
+        -c "lua io.write(vim.fn.synIDattr(vim.fn.synID(1,1,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(2,11,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(3,5,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(4,5,0),'name'))" -c "qa!" 2>/dev/null)
+    [ "$out" = "oxlCommentLine/oxlStringEscape//" ] || { echo "FAIL nvim syntax drift: '$out'"; exit 1; }
+    echo "nvim syntax drift ok"
 fi
 # vscode extension: package.json main must point at the esbuild bundle;
 # build it when node+npm are available (soft-skip on bare runners)

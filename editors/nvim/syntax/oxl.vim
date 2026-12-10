@@ -7,17 +7,17 @@ endif
 
 syn case match
 
-syn keyword oxlKeyword control fn struct enum interface extern return if else for let scope spawn go goin spawnBlocking chan select defer match as import package break continue
-syn keyword oxlType storage.type int float bool str byte void err cstr own ref mut unsafe nil true false any ordered eq add
-syn match   oxlFunctionName "\<fn\s\+\zs\k\+"
+syn keyword oxlKeyword fn struct enum interface extern return if else for let scope spawn go goin spawnBlocking chan select defer match as import package break continue
+syn keyword oxlType int float bool str byte void err cstr own ref mut unsafe nil true false any ordered eq add
+syn match   oxlFunctionName "\%(\<fn\s\+\)\@<=\k\+"
 syn match   oxlConstant "\<\u\k*\>"
-syn match   oxlNumber "\<\d\+\.\d\+\%([eE][+-]\=\d\+\)\?\>"
-syn match   oxlNumber "\<\d[\d_]*\>"
-syn region  oxlStringD start=+"+ end=+"+ skip=+\\\\\(.\|\n\)+ contains=oxlStringEscape
-syn region  oxlStringS start=+'+ end=+'+ skip=+\\\\\(.\|\n\)+ contains=oxlStringEscape
-syn match   oxlStringEscape "\\\\\(u[0-9a-fA-F]\{4\}\|x[0-9a-fA-F]\{2\}\|.\)" contained
-syn region  oxlCommentBlock start=+/\* end=+\*/ contains=oxlCommentTodo
-syn match   oxlCommentLine "+//.*$" contains=oxlCommentTodo
+syn match   oxlNumber "\<\d\+\.\d\+\%([eE][+-]\=\d\+\)\=\>"
+syn match   oxlNumber "\<\d[0-9_]*\>"
+syn region  oxlStringD start=+"+ end=+"+ skip=+\\.+ contains=oxlStringEscape
+syn region  oxlStringS start=+'+ end=+'+ skip=+\\.+ contains=oxlStringEscape
+syn match   oxlStringEscape +\\\(u[0-9a-fA-F]\{4\}\|x[0-9a-fA-F]\{2\}\|.\)+ contained
+syn region  oxlCommentBlock start=+/\*+ end=+\*/+ contains=oxlCommentTodo
+syn match   oxlCommentLine "//.*$" contains=oxlCommentTodo
 syn keyword oxlCommentTodo TODO FIXME XXX contained
 
 hi def link oxlKeyword        Keyword

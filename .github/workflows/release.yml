@@ -877,7 +877,9 @@ jobs:
           set -eu
           for d in $(find extra -name '*.oxl' -exec dirname {} \; | sort -u); do
             echo "== test $d"
-            ( cd "$d" && "$OLDPWD"/target/oxl test )
+            # pass the dir explicitly: inside the dir the package-name
+            # check compares the clause against `.`, which always fails
+            target/oxl test "$d"
           done
       - name: tag commit
         if: github.ref_type != 'tag'

@@ -9,7 +9,7 @@ syn case match
 
 syn keyword oxlKeyword fn struct enum interface extern return if else for let scope spawn go goin spawnBlocking chan select defer match as import package break continue
 syn keyword oxlType int float bool str byte void err cstr own ref mut unsafe nil true false any ordered eq add
-syn match   oxlFunctionName "\%(fn\s\+\)\@<=\k\+"
+syn match   oxlFunctionName "\%(\<fn\s\+\)\@<=\k\+"
 syn match   oxlConstant "\<\u\k*\>"
 syn match   oxlNumber "\<\d\+\.\d\+\%([eE][+-]\=\d\+\)\=\>"
 syn match   oxlNumber "\<\d[0-9_]*\>"

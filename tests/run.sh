@@ -4857,14 +4857,14 @@ if command -v nvim >/dev/null 2>&1; then
     # double-backslash escape/skip — all three drifted once. Assert a
     # line comment, an escape inside a skipped-quote string, and a word
     # that must NOT be a keyword.
-    printf '// c\nlet q = "a\\"b"\nlet control = 1\n' > "$scratch/ftcheck2.oxl"
+    printf '// c\nlet q = "a\\"b"\nlet control = 1\nxfn foo = 1\n' > "$scratch/ftcheck2.oxl"
     out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
         --cmd "set rtp+=$PWD/editors/nvim" \
         -c "filetype on" \
         -c "e $scratch/ftcheck2.oxl" \
         -c "syntax on" \
-        -c "lua io.write(vim.fn.synIDattr(vim.fn.synID(1,1,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(2,11,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(3,5,0),'name'))" -c "qa!" 2>/dev/null)
-    [ "$out" = "oxlCommentLine/oxlStringEscape/" ] || { echo "FAIL nvim syntax drift: '$out'"; exit 1; }
+        -c "lua io.write(vim.fn.synIDattr(vim.fn.synID(1,1,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(2,11,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(3,5,0),'name') .. '/' .. vim.fn.synIDattr(vim.fn.synID(4,5,0),'name'))" -c "qa!" 2>/dev/null)
+    [ "$out" = "oxlCommentLine/oxlStringEscape//" ] || { echo "FAIL nvim syntax drift: '$out'"; exit 1; }
     echo "nvim syntax drift ok"
 fi
 # vscode extension: package.json main must point at the esbuild bundle;

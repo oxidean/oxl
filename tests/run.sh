@@ -3437,6 +3437,12 @@ done
 ( cd extra && "$TB/extra__aws__sns$EXE" ) || { echo "FAIL extra/aws/sns module build"; exit 1; }
 ( cd extra && "$TB/extra__aws__sqs$EXE" ) || { echo "FAIL extra/aws/sqs module build"; exit 1; }
 ( cd extra && "$TB/extra__aws__dynamodb$EXE" ) || { echo "FAIL extra/aws/dynamodb module build"; exit 1; }
+# #336: the driver run inside a named package dir resolves the clause
+# check against the canonical dir name — "." and ".." are cwd paths,
+# not literal package names
+( cd extra/aws && "$OXL" test ) || { echo "FAIL in-dir oxl test"; exit 1; }
+( cd extra/aws && "$OXL" test . ) || { echo "FAIL in-dir oxl test ."; exit 1; }
+( cd extra/aws/dynamodb && "$OXL" test .. ) || { echo "FAIL oxl test .."; exit 1; }
 # a `use`d+`require`d module: tidy keeps the require without a fetch,
 # verify needs no cache slot, and no oxl.sum lines are written for it
 wsw="$scratch/wsuse"

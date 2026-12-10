@@ -19696,8 +19696,12 @@ OxlStr o_f_check_load_pkg_inner(struct o_s_check_Ck* ck, struct o_s_check_Loader
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
     }
-    if (((!rt_streq(clause0, rt_str_lit("main"))) && (!rt_streq(clause0, o_f_check_base_name(dir))))) {
-    o_f_check_diag(ck, rt_str_lit("check"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("package name `"), clause0), rt_str_lit("` does not match directory `")), o_f_check_base_name(dir)), rt_str_lit("`")));
+    OxlStr dn = o_f_check_base_name(dir);
+    if (((rt_streq(dn, rt_str_lit("."))) || (rt_streq(dn, rt_str_lit(".."))))) {
+    dn = o_f_check_base_name(o_f_check_canon_or(dir));
+    }
+    if (((!rt_streq(clause0, rt_str_lit("main"))) && (!rt_streq(clause0, dn)))) {
+    o_f_check_diag(ck, rt_str_lit("check"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("package name `"), clause0), rt_str_lit("` does not match directory `")), dn), rt_str_lit("`")));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
     }

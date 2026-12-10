@@ -11754,8 +11754,14 @@ fn load_pkg_inner(ck: mut Ck, ld: mut Loader, dir: str, imp: str, as_import: int
         diag(ck, "check", "`" + imp + "` is a program, not an importable package")
         return ""
     }
-    if clause0 != "main" && clause0 != base_name(dir) {
-        diag(ck, "check", "package name `" + clause0 + "` does not match directory `" + base_name(dir) + "`")
+    // `oxl test` inside a package dir passes "." — the clause check
+    // wants the canonical dir name, not the literal relative arg
+    dn := base_name(dir)
+    if dn == "." || dn == ".." {
+        dn = base_name(canon_or(dir))
+    }
+    if clause0 != "main" && clause0 != dn {
+        diag(ck, "check", "package name `" + clause0 + "` does not match directory `" + dn + "`")
         return ""
     }
     ck.loaded_names = new(ModEnt{alias: dir, stem: clause0, ver: "", next: ck.loaded_names})

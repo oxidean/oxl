@@ -4204,7 +4204,7 @@ echo "== lsp publishDiagnostics lifecycle =="
 # and a fix must push an empty list so clients clear stale squiggles.
 OXL_WINL=$(cygpath -w "$OXL" 2>/dev/null || printf '%s' "$OXL")
 $PY - "$OXL_WINL" "$scratch" <<'PYEOF'
-import collections, json, pathlib, select, subprocess, sys, time
+import collections, json, pathlib, queue, subprocess, sys, threading, time
 oxl = sys.argv[1]
 work = pathlib.Path(sys.argv[2]) / "lspdiags"
 work.mkdir(parents=True, exist_ok=True)
@@ -4213,7 +4213,21 @@ fb = work / "broken.oxl"
 f.write_text("package main\n\nfn main() {}\n")
 fb.write_text("package main\n\nfn bad() -> int {\n    return undefined_ident_xyz\n}\n")
 p = subprocess.Popen([oxl, "lsp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-fd = p.stdout.fileno(); buf = b""
+buf = b""
+q = queue.Queue()
+# select() only accepts sockets under native Windows python — a daemon
+# reader thread feeding a queue gives the same read deadline portably.
+def reader():
+    try:
+        while True:
+            c = p.stdout.read1(65536)
+            if not c:
+                break
+            q.put(c)
+    except Exception:
+        pass
+    q.put(None)
+threading.Thread(target=reader, daemon=True).start()
 notifs = collections.defaultdict(list)
 def send(m):
     b = json.dumps(m).encode()
@@ -4221,7 +4235,7 @@ def send(m):
 def frame(timeout=30):
     global buf
     deadline = time.time() + timeout
-    while time.time() < deadline:
+    while True:
         if b"\r\n\r\n" in buf:
             head, rest = buf.split(b"\r\n\r\n", 1)
             n = int([l.split(b":")[1].strip() for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")][0])
@@ -4234,12 +4248,16 @@ def frame(timeout=30):
                     notifs[m["method"]].append(m)
                     continue
                 return m
-        r, _, _ = select.select([fd], [], [], deadline - time.time())
-        if not r: return None
-        c = p.stdout.read1(65536)
-        if not c: return None
+        rem = deadline - time.time()
+        if rem <= 0:
+            return None
+        try:
+            c = q.get(timeout=rem)
+        except queue.Empty:
+            return None
+        if c is None:
+            return None
         buf += c
-    return None
 def wait_diags(uri, want):
     deadline = time.time() + 30
     while time.time() < deadline:
@@ -4815,7 +4833,7 @@ if command -v luac >/dev/null 2>&1; then
 fi
 if command -v nvim >/dev/null 2>&1; then
     printf 'fn main() -> int {\n    return 0\n}\n' > "$scratch/ftcheck.oxl"
-    out=$(nvim --headless -u NONE \
+    out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
         --cmd "set rtp+=$PWD/editors/nvim" \
         -c "filetype on" \
         -c "e $scratch/ftcheck.oxl" \
@@ -4826,7 +4844,7 @@ if command -v nvim >/dev/null 2>&1; then
     # vimscript error in syntax/oxl.vim leaves nvim unhighlighted when
     # no language server is attached (regression: every match item
     # silently dead — PCRE-vs-vimregex porting bugs)
-    out=$(nvim --headless -u NONE \
+    out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
         --cmd "set rtp+=$PWD/editors/nvim" \
         -c "filetype on" \
         -c "e $scratch/ftcheck.oxl" \
@@ -4840,7 +4858,7 @@ if command -v nvim >/dev/null 2>&1; then
     # line comment, an escape inside a skipped-quote string, and a word
     # that must NOT be a keyword.
     printf '// c\nlet q = "a\\"b"\nlet control = 1\n' > "$scratch/ftcheck2.oxl"
-    out=$(nvim --headless -u NONE \
+    out=$(with_timeout 30 nvim --headless -u NONE -i NONE \
         --cmd "set rtp+=$PWD/editors/nvim" \
         -c "filetype on" \
         -c "e $scratch/ftcheck2.oxl" \

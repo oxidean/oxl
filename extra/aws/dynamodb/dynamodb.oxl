@@ -290,3 +290,98 @@ fn (c ref Client) query(table: str, key_cond: str, index: str, names: []aws.Pair
     }
     return out, nil
 }
+
+/// delete_table removes the named table — setup/teardown and reset
+/// flows need it and previously shelled out to a raw signed request.
+fn (c ref Client) delete_table(table: str) -> err {
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    [_r, e] = c.s.json10_call("dynamodb", PREFIX, "DeleteTable", o)
+    return e
+}
+
+/// TableDesc is the DescribeTable subset callers branch on — status
+/// for readiness polling, arn/count/size for inventory and health
+/// checks.
+struct TableDesc {
+    name: str,
+    status: str,
+    arn: str,
+    item_count: int,
+    size_bytes: int,
+}
+
+/// describe_table fetches the table's description; a missing table
+/// surfaces as a boxed aws.AwsError (ResourceNotFoundException).
+fn (c ref Client) describe_table(table: str) -> [TableDesc, err] {
+    bad := TableDesc{name: "", status: "", arn: "", item_count: 0, size_bytes: 0}
+    o := json.jobj()
+    json.jadd(o, "TableName", json.jstr(table))
+    [r, e] = c.s.json10_call("dynamodb", PREFIX, "DescribeTable", o)
+    if e != nil {
+        return bad, e
+    }
+    t := json.jget(r, "Table")
+    if t == nil {
+        return bad, nil
+    }
+    out := TableDesc{name: "", status: "", arn: "", item_count: 0, size_bytes: 0}
+    n := json.jget(t, "TableName")
+    if n != nil {
+        out.name = n.s
+    }
+    s := json.jget(t, "TableStatus")
+    if s != nil {
+        out.status = s.s
+    }
+    a := json.jget(t, "TableArn")
+    if a != nil {
+        out.arn = a.s
+    }
+    ic := json.jget(t, "ItemCount")
+    if ic != nil {
+        out.item_count = ic.i
+    }
+    sb := json.jget(t, "TableSizeBytes")
+    if sb != nil {
+        out.size_bytes = sb.i
+    }
+    return out, nil
+}
+
+/// Tables is the ListTables page — names plus last/has_more for
+/// caller-driven pagination, the same shape as query's Items page.
+struct Tables { names: []str, last: str, has_more: bool }
+
+/// list_tables pages table names; limit <= 0 omits Limit (AWS's
+/// default), start "" omits ExclusiveStartTableName. The page's
+/// LastEvaluatedTableName lands in last with has_more=true.
+fn (c ref Client) list_tables(limit: int, start: str) -> [Tables, err] {
+    bad := Tables{names: mkslice(str, 0), last: "", has_more: false}
+    o := json.jobj()
+    if limit > 0 {
+        json.jadd(o, "Limit", json.jint(limit))
+    }
+    if len(start) > 0 {
+        json.jadd(o, "ExclusiveStartTableName", json.jstr(start))
+    }
+    [r, e] = c.s.json10_call("dynamodb", PREFIX, "ListTables", o)
+    if e != nil {
+        return bad, e
+    }
+    out := Tables{names: mkslice(str, 0), last: "", has_more: false}
+    arr := json.jget(r, "TableNames")
+    if arr != nil {
+        m := arr.child
+        for m != nil {
+            out.names = push(out.names, m.s)
+            m = m.next
+        }
+    }
+    le := json.jget(r, "LastEvaluatedTableName")
+    if le != nil && len(le.s) > 0 {
+        out.last = le.s
+        out.has_more = true
+    }
+    return out, nil
+}

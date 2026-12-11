@@ -345,6 +345,17 @@ out=$("$TB/tests__native_lir_test$EXE")
 for t in test_lir_add test_lir_alloc_add test_lir_ctrl test_lir_match test_lir_spill; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-lir: $out"; exit 1; }
 done
+# exercise the real CLI path: every fixture must emit through both LIR
+# modes, produce a well-formed dump, and repeated dumps must be
+# byte-identical (WI-0044 determinism contract)
+for f in add ctrl match spill; do
+    for m in lir lir-alloc; do
+        "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.1" || { echo "FAIL native-lir cli $m $f"; exit 1; }
+        "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.2" || { echo "FAIL native-lir cli $m $f rerun"; exit 1; }
+        cmp "$scratch/lir-$m-$f.1" "$scratch/lir-$m-$f.2" || { echo "FAIL native-lir determinism $m $f"; exit 1; }
+        head -1 "$scratch/lir-$m-$f.1" | grep -q '^lir v1' || { echo "FAIL native-lir header $m $f"; exit 1; }
+    done
+done
 
 sect "oxl test: io (s2)"
 out=$("$TB/tests__io_test$EXE")

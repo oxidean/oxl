@@ -522,4 +522,71 @@ fn test_endpoint_default() {
     testing.expect(aws.service_endpoint(cfg2, "sns") == "https://sns.us-east-1.amazonaws.com", "region fallback")
 }
 
+// ---------- #332/#333/#334 ----------
+fn test_sqs_short_poll() {
+    cap_reset()
+    cap_script(200, "<ReceiveMessageResponse><ReceiveMessageResult/></ReceiveMessageResponse>")
+    cap_script(200, "<ReceiveMessageResponse><ReceiveMessageResult/></ReceiveMessageResponse>")
+    cap_script(200, "<ReceiveMessageResponse><ReceiveMessageResult/></ReceiveMessageResponse>")
+    cl := sqs.new_sess(mk_sess())
+    // wait_seconds <= 0 still omits WaitTimeSeconds — the queue's own
+    // long-poll default applies for callers that want it
+    [_m0, e0] = cl.receive_message("http://q", 5, 0)
+    testing.expect(e0 == nil, "receive default ok")
+    testing.expect(find(CAP.reqs[0].body, "WaitTimeSeconds") < 0, "default omits wait")
+    [_m1, e1] = cl.receive_message("http://q", 5, 7)
+    testing.expect(e1 == nil, "receive wait ok")
+    testing.expect(find(CAP.reqs[1].body, "WaitTimeSeconds=7") >= 0, "long poll sent")
+    // receive_short forces an explicit 0 onto the wire — a queue's
+    // long-poll default can never apply
+    [_m2, e2] = cl.receive_short("http://q", 5)
+    testing.expect(e2 == nil, "short poll ok")
+    testing.expect(find(CAP.reqs[2].body, "WaitTimeSeconds=0") >= 0, "short poll sends 0")
+}
+
+fn test_ddb_table_ops() {
+    cap_reset()
+    cap_script(200, "{}")
+    cap_script(200, "{\"Table\":{\"TableName\":\"t\",\"TableStatus\":\"ACTIVE\",\"TableArn\":\"arn:aws:dynamodb:us-east-1:1:table/t\",\"ItemCount\":42,\"TableSizeBytes\":1024}}")
+    cap_script(200, "{\"TableNames\":[\"a\",\"b\"],\"LastEvaluatedTableName\":\"b\"}")
+    cap_script(200, "{\"TableNames\":[\"c\"]}")
+    cl := dynamodb.new_sess(mk_sess())
+    de := cl.delete_table("t")
+    testing.expect(de == nil, "delete_table")
+    testing.expect(hdr(CAP.reqs[0], "x-amz-target") == "DynamoDB_20120810.DeleteTable", "delete target")
+    testing.expect(CAP.reqs[0].body == "{\"TableName\":\"t\"}", "delete body")
+    [d, e] = cl.describe_table("t")
+    testing.expect(e == nil, "describe_table")
+    testing.expect(hdr(CAP.reqs[1], "x-amz-target") == "DynamoDB_20120810.DescribeTable", "describe target")
+    testing.expect(d.name == "t" && d.status == "ACTIVE" && d.arn == "arn:aws:dynamodb:us-east-1:1:table/t", "desc fields")
+    testing.expect(d.item_count == 42 && d.size_bytes == 1024, "desc counts")
+    [p1, e1] = cl.list_tables(0, "")
+    testing.expect(e1 == nil && len(p1.names) == 2 && p1.has_more && p1.last == "b", "page 1")
+    testing.expect(find(CAP.reqs[2].body, "ExclusiveStartTableName") < 0, "page 1 omits start")
+    testing.expect(find(CAP.reqs[2].body, "Limit") < 0, "limit omitted at 0")
+    [p2, e2] = cl.list_tables(0, p1.last)
+    testing.expect(e2 == nil && len(p2.names) == 1 && !p2.has_more, "page 2")
+    testing.expect(find(CAP.reqs[3].body, "\"ExclusiveStartTableName\":\"b\"") >= 0, "start key sent")
+}
+
+fn test_attrv_value_ctor() {
+    // av_keyed_v returns AttrMap by value — it reaches the value
+    // params and []AttrMap slots that own returns can't
+    keys := mkslice(str, 0)
+    keys = push(keys, "id")
+    keys = push(keys, "n")
+    vals := mkslice(dynamodb.AttrV, 0)
+    vals = push(vals, dynamodb.av_s("u1"))
+    vals = push(vals, dynamodb.av_n("42"))
+    m := dynamodb.av_keyed_v(keys, vals)
+    testing.expect(len(m.pairs) == 2 && m.pairs[0].key == "id", "value ctor pairs")
+    holder := mkslice(dynamodb.AttrMap, 0)
+    holder = push(holder, m)
+    j := dynamodb.item_to_json(new(holder[0]))
+    testing.expect(json.tojson(j) == "{\"id\":{\"S\":\"u1\"},\"n\":{\"N\":\"42\"}}", "value ctor marshals")
+    // mismatched lengths truncate to the shorter side, same as av_keyed
+    m2 := dynamodb.av_keyed_v(keys, mkslice(dynamodb.AttrV, 0))
+    testing.expect(len(m2.pairs) == 0, "short side truncates")
+}
+
 fn main() {}

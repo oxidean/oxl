@@ -31,14 +31,19 @@ if e != nil { exit(errors.msg(e)) }
 - `extra/aws/sns` — `new_client`/`new_sess`, `create_topic`,
   `publish`, `subscribe`, `list_subscriptions_by_topic` (paged).
 - `extra/aws/sqs` — `create_queue`, `send_message`,
-  `receive_message`, `delete_message`, `get_queue_attributes`.
+  `receive_message`, `receive_short` (explicit `WaitTimeSeconds=0`,
+  bypassing a queue's long-poll default), `delete_message`,
+  `get_queue_attributes`.
 - `extra/aws/dynamodb` — JSON 1.0 protocol (`x-amz-target`,
   `application/x-amz-json-1.0`): `create_table` (incl. GSIs),
-  `put_item`, `put_item_cond`, `get_item`, `update_item`,
-  `delete_item`, `query` (pages via `Items.last_key` /
-  `has_more`). `attrv` covers the nine `AttrV` kinds both directions
-  (`av_marshal`/`av_unmarshal`, `item_to_json`/`item_from_json`,
-  `av_keyed` for key maps).
+  `delete_table`, `describe_table`, `list_tables` (pages via
+  `Tables.last` / `has_more`), `put_item`, `put_item_cond`,
+  `get_item`, `update_item`, `delete_item`, `query` (pages via
+  `Items.last_key` / `has_more`). `attrv` covers the nine `AttrV`
+  kinds both directions (`av_marshal`/`av_unmarshal`,
+  `item_to_json`/`item_from_json`, `av_keyed`/`av_keyed_v` for key
+  maps — the `_v` form returns `AttrMap` by value for value params
+  and `[]AttrMap` slots).
 
 ## Errors
 

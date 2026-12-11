@@ -79,10 +79,25 @@ fn av_l(v: []AttrV) -> AttrV {
 }
 
 /// av_keyed builds an AttrMap from parallel key/value slices — the
-/// ergonomic shape for PutItem items and expression values.
+/// ergonomic shape for PutItem items and expression values. When the
+/// map feeds a value param or a []AttrMap slot use av_keyed_v — own
+/// returns can't reach either.
 fn av_keyed(keys: []str, vals: []AttrV) -> own AttrMap {
     m := new(AttrMap)
     m.pairs = mkslice(AttrPair, 0)
+    i := 0
+    for i < len(keys) && i < len(vals) {
+        m.pairs = push(m.pairs, AttrPair{key: keys[i], val: vals[i]})
+        i = i + 1
+    }
+    return m
+}
+
+/// av_keyed_v is av_keyed's value-returning twin: same pairs, no heap
+/// box — the map can be stored into []AttrMap slots and passed to
+/// value-param helpers directly.
+fn av_keyed_v(keys: []str, vals: []AttrV) -> AttrMap {
+    m := AttrMap{pairs: mkslice(AttrPair, 0)}
     i := 0
     for i < len(keys) && i < len(vals) {
         m.pairs = push(m.pairs, AttrPair{key: keys[i], val: vals[i]})

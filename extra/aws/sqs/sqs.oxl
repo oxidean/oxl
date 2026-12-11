@@ -78,8 +78,23 @@ struct Msg { message_id: str, receipt_handle: str, body: str, md5: str }
 struct Msgs { msgs: []Msg }
 
 /// receive_message long/short-polls queue_url. max_messages is clamped
-/// to AWS's 1..10; wait_seconds <= 0 omits WaitTimeSeconds.
+/// to AWS's 1..10; wait_seconds <= 0 omits WaitTimeSeconds so the
+/// queue's own default applies — use receive_short for an explicit
+/// short poll (WaitTimeSeconds=0 on the wire).
 fn (c ref Client) receive_message(queue_url: str, max_messages: int, wait_seconds: int) -> [Msgs, err] {
+    return c.recv(queue_url, max_messages, wait_seconds, false)
+}
+
+/// receive_short short-polls queue_url: WaitTimeSeconds=0 is always
+/// sent, so a queue's long-poll default never applies — the bounded
+/// receive for reconciliation loops and shutdown-responsive workers.
+fn (c ref Client) receive_short(queue_url: str, max_messages: int) -> [Msgs, err] {
+    return c.recv(queue_url, max_messages, 0, true)
+}
+
+// recv is the shared ReceiveMessage body — send_wait forces
+// WaitTimeSeconds onto the wire even at wait_seconds == 0.
+fn (c ref Client) recv(queue_url: str, max_messages: int, wait_seconds: int, send_wait: bool) -> [Msgs, err] {
     bad := Msgs{msgs: mkslice(Msg, 0)}
     n := max_messages
     if n < 1 {
@@ -91,7 +106,7 @@ fn (c ref Client) receive_message(queue_url: str, max_messages: int, wait_second
     ps := mkslice(aws.Pair, 0)
     ps = push(ps, aws.Pair{k: "QueueUrl", v: queue_url})
     ps = push(ps, aws.Pair{k: "MaxNumberOfMessages", v: itoa(n)})
-    if wait_seconds > 0 {
+    if send_wait || wait_seconds > 0 {
         ps = push(ps, aws.Pair{k: "WaitTimeSeconds", v: itoa(wait_seconds)})
     }
     [body, e] = c.s.query_call("sqs", "ReceiveMessage", VERSION, ps)

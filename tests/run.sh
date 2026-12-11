@@ -154,10 +154,15 @@ sect() {
     sect_i=$((sect_i + 1))
     echo "== $1 =="
     [ -r /proc/meminfo ] || return 0
-    local mem dsk
-    mem=$(awk '/MemAvailable/{printf "%.1fG", $2/1048576}' /proc/meminfo)
+    # git-bash mounts /proc but without MemAvailable — emit whichever
+    # halves resolve rather than a blank field
+    local mem dsk snap=""
+    mem=$(awk '/MemAvailable/{printf "%.1fG", $2/1048576}' /proc/meminfo 2>/dev/null)
     dsk=$(df -kP . 2>/dev/null | awk 'END{printf "%.1fG", $4/1048576}' || true)
-    echo "  [sect $sect_i · mem $mem avail · disk $dsk free]"
+    [ -n "$mem" ] && snap="mem $mem avail"
+    [ -n "$dsk" ] && snap="${snap:+$snap · }disk $dsk free"
+    [ -n "$snap" ] && echo "  [sect $sect_i · $snap]"
+    return 0
 }
 
 # one run-owned scratch dir: fixed /tmp paths collide between parallel

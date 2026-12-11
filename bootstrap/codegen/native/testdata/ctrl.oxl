@@ -22,9 +22,15 @@ fn sum(xs: []int) -> int {
 fn classify(n: int) -> str {
     r := "?"
     match n {
-        0 => { r = "zero" }
-        1 => { r = "one" }
-        _ => { r = "many" }
+        0 => {
+            r = "zero"
+        }
+        1 => {
+            r = "one"
+        }
+        _ => {
+            r = "many"
+        }
     }
     return r
 }

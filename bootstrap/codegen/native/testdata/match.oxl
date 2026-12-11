@@ -3,8 +3,12 @@ package main
 fn cls(n: int) -> str {
     r := "?"
     match n {
-        0 => { r = "zero" }
-        _ => { r = "many" }
+        0 => {
+            r = "zero"
+        }
+        _ => {
+            r = "many"
+        }
     }
     return r
 }

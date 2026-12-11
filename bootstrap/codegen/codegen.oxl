@@ -6925,7 +6925,7 @@ fn run() {
         ai = ai + 1
     }
     if len(file) == 0 {
-        println("usage: codegen [--test] [--emit c|js|llvm] <file.oxl>")
+        println("usage: codegen [--test] [--emit c|js|llvm|lir|lir-alloc] <file.oxl>")
         exit(1)
     }
     r := check.check_file(file, 1 - testm)

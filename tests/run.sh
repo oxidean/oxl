@@ -4761,14 +4761,16 @@ srv = ThreadingHTTPServer(('127.0.0.1', 0), H)
 print(srv.server_address[1], flush=True)
 srv.serve_forever()
 PY
+# starved macos/windows runners can take tens of seconds just to
+# import python's http.server — prewarm the interpreter first so the
+# spawned server only has to bind+print, and keep a wide wall-clock
+# budget rather than proceeding with an empty port (oxl#315)
+"$PY" -c 'import http.server' >/dev/null 2>&1 || true
 "$PY" "$scratch/relserve.py" "$reldir2" > "$scratch/relserve.port" &
 relsrv=$!
-# starved macos/windows runners can exceed the old 2s startup budget
-# just importing python's http.server — wait on a wall-clock deadline
-# and fail loudly rather than proceeding with an empty port (oxl#315)
-rel_deadline=$((SECONDS + 30))
+rel_deadline=$((SECONDS + 90))
 while [ ! -s "$scratch/relserve.port" ] && kill -0 "$relsrv" 2>/dev/null && [ "$SECONDS" -lt "$rel_deadline" ]; do sleep 0.2; done
-[ -s "$scratch/relserve.port" ] || { echo "FAIL relserve port never materialized after 30s"; kill "$relsrv" 2>/dev/null || true; exit 1; }
+[ -s "$scratch/relserve.port" ] || { echo "FAIL relserve port never materialized after 90s"; kill "$relsrv" 2>/dev/null || true; exit 1; }
 relport=$(cat "$scratch/relserve.port")
 rc=0
 out=$(OXL_HOME="$tch2" OXL_RELEASE_BASE="http://127.0.0.1:$relport/releases" \

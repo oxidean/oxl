@@ -1787,7 +1787,7 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
             i := 0
             for bl != nil {
                 match bl.v {
-                    parser.Node.PatBind{name} => {
+                    parser.Node.Name{n} => {
                         ft := check.t_unk(lx.ck)
                         fl := vfields
                         j := 0
@@ -1811,10 +1811,10 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
                             s2 := lnewslot(lx, lsize(lx.ck, ft))
                             sa := lslotaddr(lx, s2)
                             lcopy(lx, sa, pw, lsize(lx.ck, ft))
-                            lbind(lx, name, ft, s2, 1)
+                            lbind(lx, n, ft, s2, 1)
                         } else {
                             pv := lload(lx, sv, 8 + i * 8, fw)
-                            lbind(lx, name, ft, pv, 0)
+                            lbind(lx, n, ft, pv, 0)
                         }
                     }
                     _ => {
@@ -1861,6 +1861,14 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
             }
         }
         parser.Node.PatBind{name} => {
+            // unconditional bind — wire the pending else-block into
+            // hit like PatWild does (M12)
+            if lx.cur >= 0 {
+                ob := lop(k_bra())
+                ob.aux = hit
+                lemit(lx, ob)
+                ledge(lx, lx.cur, hit)
+            }
             lx.cur = hit
             lpush(lx)
             fw2 := lw(lx.ck, st)
@@ -2552,6 +2560,11 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
                 _ => {
                 }
             }
+        }
+        if check.nk(it.node) == 10 {
+            // top-level let — globals-with-initializers are P2;
+            // loud per the phase-1 drop contract (M16)
+            ldiag(lx, "lir: global value decl unsupported")
         }
         i = i + 1
     }

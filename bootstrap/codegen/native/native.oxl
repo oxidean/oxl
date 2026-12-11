@@ -9,7 +9,7 @@ import "oxl/bootstrap/check"
 // Walks a LirFn (pre- or post-allocation) asserting the invariants
 // the encoders will rely on. Returns diagnostic strings; an empty
 // slice means the fn is well-formed.
-fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc) -> []str {
+fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str {
     d := mkslice(str, 0)
     // 1. block id sanity + edge consistency
     i := 0
@@ -75,8 +75,16 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc) -> []str {
         j3 := 0
         for j3 < len(b3.ops) {
             o := b3.ops[j3]
-            if o.dst >= nvreg || o.a >= nvreg || o.b >= nvreg {
+            // b is a vreg except for brc (false-target block id)
+            if o.dst >= nvreg || o.a >= nvreg || o.k != k_brc() && o.b >= nvreg {
                 d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": vreg out of range")
+            }
+            // branch targets are real block ids
+            if o.k == k_bra() && (o.aux < 0 || o.aux >= len(ops)) {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": bra target out of range")
+            }
+            if o.k == k_brc() && (o.aux < 0 || o.aux >= len(ops) || o.b < 0 || o.b >= len(ops)) {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": brc target out of range")
             }
             k5 := 0
             for k5 < len(o.v) {
@@ -94,7 +102,7 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc) -> []str {
     }
     // 4. allocation invariants (post-alloc only)
     if a != nil {
-        d = verify_alloc(ops, nvreg, a, d)
+        d = verify_alloc(ops, nvreg, a, params, d)
     }
     return d
 }
@@ -111,7 +119,7 @@ fn emit_lir(r: own check.CkRes, testm: int, only: str) -> str {
     i := 0
     for i < len(p.fns) {
         f := p.fns[i]
-        ds := verify_lir(f.blocks, f.nvreg, nil)
+        ds := verify_lir(f.blocks, f.nvreg, nil, f.params)
         j := 0
         for j < len(ds) {
             vs = vs + "verify: " + ds[j] + "\n"
@@ -152,7 +160,7 @@ fn emit_lir_alloc(r: own check.CkRes, testm: int, only: str) -> str {
         a := alloc(p.fns[i], rf)
         w = wapp(w, dump_fn(p.fns[i]))
         w = wapp(w, dump_alloc(p.fns[i], a))
-        ds := verify_lir(a.ops, a.nvreg, a)
+        ds := verify_lir(a.ops, a.nvreg, a, p.fns[i].params)
         j := 0
         for j < len(ds) {
             w = wapp(w, "verify: " + ds[j])

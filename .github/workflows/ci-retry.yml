@@ -35,9 +35,18 @@ jobs:
             echo "attempt $ATTEMPT already auto-retried — leaving for a human"
             exit 0
           }
+          # evaluate THIS event's attempt and bail when the run has
+          # already moved past it: a watcher queued behind a manual
+          # rerun would otherwise score the new attempt's dead steps
+          # against the old one and rerun past the cap.
+          current=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '.run_attempt')
+          if [ "$current" != "$ATTEMPT" ]; then
+            echo "run is on attempt $current now — a later rerun already handled it"
+            exit 0
+          fi
           # a leg that dies before its first step reports steps:null —
           # count it as dead alongside unconcluded steps
-          dead=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
+          dead=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
             --jq '([.jobs[] | select(.conclusion == "failure" and .steps == null)] | length)
                   + ([.jobs[] | select(.conclusion == "failure") | (.steps // [])[]
                       | select(.conclusion == null)] | length)')

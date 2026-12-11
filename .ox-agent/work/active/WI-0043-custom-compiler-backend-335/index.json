@@ -2,9 +2,10 @@
   "schema_version": 1,
   "id": "WI-0043",
   "title": "Custom compiler backend (#335)",
-  "state": "intake",
+  "state": "implementing",
   "profile": "normal",
-  "current_stage": "intake",
+  "current_stage": "implementation",
   "created_at": "2026-12-10T22:05:51Z",
+  "updated_at": "2026-12-11T14:13:57Z",
   "git_baseline": "d9e3e2fb5e49bfe2b501d5069800fd2f0c47f549"
 }

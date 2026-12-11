@@ -1,0 +1,12 @@
+schema_version: 1
+request_id: IN-0021
+work_item_id: WI-0043
+run_id: run_1796998442683_e178fa
+kind: decision
+question: Planning complete (ADR-0027/0028, spec, plan, phase WIs WI-0044..0048 allocated). Start WI-0044 phase-1 implementation now, or hold?
+options:
+    - 'A: Start WI-0044 (phase 1) through its pipeline now'
+    - 'B: Hold at planning — land the planning-state PR first, phase 1 on your word'
+status: pending
+created_by: ox-agent
+created_at: "2026-12-11T14:14:25Z"

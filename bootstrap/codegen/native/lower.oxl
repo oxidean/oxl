@@ -95,16 +95,41 @@ fn lpush(lx: mut L) {
     lx.dpn = push(lx.dpn, 0)
 }
 
-// drain this scope's defers, then pop
+// pop a scope's env. Defers are fn-scoped (the C lane drains to the
+// fn-entry mark at every return / fn end) — a scope exit does NOT
+// drain, but the scope's pending count rolls up into the parent so
+// a later ret drains defers registered in now-closed scopes. The
+// drain is emitted at ret sites via ldefer_drain.
 fn lpop(lx: mut L) {
     n := lx.dpn[len(lx.dpn) - 1]
     lx.dpn = lx.dpn[0:len(lx.dpn) - 1]
+    if n > 0 && len(lx.dpn) > 0 {
+        lx.dpn[len(lx.dpn) - 1] = lx.dpn[len(lx.dpn) - 1] + n
+    }
+    check.env_pop(lx.env)
+}
+
+// total defers registered in the fn so far — the operand deferr
+// carries (informational; the runtime drains to the entry mark).
+fn lpending_defers(lx: ref L) -> int {
+    n := 0
+    i := 0
+    for i < len(lx.dpn) {
+        n = n + lx.dpn[i]
+        i = i + 1
+    }
+    return n
+}
+
+// emit the fn-exit defer drain when any defers are registered —
+// must precede every ret op (explicit returns + fn-end implicit).
+fn ldefer_drain(lx: mut L) {
+    n := lpending_defers(lx)
     if n > 0 {
         o := lop(k_deferr())
         o.aux = n
         lemit(lx, o)
     }
-    check.env_pop(lx.env)
 }
 
 // ---------- rodata ----------
@@ -389,9 +414,10 @@ fn lmov(lx: mut L, dst: int, src: int, w: int) {
     lemit(lx, o)
 }
 
-fn lnewslot(lx: mut L) -> int {
+fn lnewslot(lx: mut L, sz: int) -> int {
     s := lx.f.nslot
     lx.f.nslot = s + 1
+    lx.f.slotw = push(lx.f.slotw, sz)
     return s
 }
 
@@ -610,7 +636,7 @@ fn lexpr(lx: mut L, e: ref parser.Node) -> int {
         parser.Node.As{e, ty} => lexpr_as(lx, e, ty)
         parser.Node.Match{e, arms} => lexpr_match(lx, e, arms)
         parser.Node.Closure{params, body} => lexpr_closure(lx, params, body)
-        parser.Node.Ty{f0} => limm(lx, 0, w64())
+        parser.Node.Ty{f0} => lexpr_tyval(lx)
         parser.Node.Spawn{e} => lexpr_frame(lx, "spawn", e)
         parser.Node.SpawnBlocking{e} => lexpr_frame(lx, "spawnb", e)
         parser.Node.Go{e} => lexpr_frame(lx, "go", e)
@@ -622,6 +648,13 @@ fn lexpr(lx: mut L, e: ref parser.Node) -> int {
 
 fn lexpr_unsupported(lx: mut L, e: ref parser.Node) -> int {
     ldiag(lx, "unsupported expr node nk" + itoa(check.nk(e)))
+    return limm(lx, 0, w64())
+}
+
+// a type expression in value position is a lowering gap, not a
+// silent zero — diag it so the dump's diags: line flags the miss
+fn lexpr_tyval(lx: mut L) -> int {
+    ldiag(lx, "type expression in value position")
     return limm(lx, 0, w64())
 }
 
@@ -675,7 +708,7 @@ fn lexpr_str(lx: mut L, s: str) -> int {
     o.dst = p
     o.s = nm
     lemit(lx, o)
-    sl := lnewslot(lx)
+    sl := lnewslot(lx, 16)
     a := lslotaddr(lx, sl)
     lstore(lx, a, 0, p, w64())
     n := limm(lx, len(s), w64())
@@ -991,64 +1024,54 @@ fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> in
     return d2
 }
 
-// && / || — materialize 0/1 with a join block
+// && / || — materialize 0/1 through a proper diamond: the true
+// edge writes 1, the false edge 0, both branch to a bare join.
+// (Writing the 1 inside join itself overwrote the false edge —
+// every && / || returned 1.)
 fn llogic(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int {
     d2 := lnewv(lx, w8())
     a := lexpr(lx, lhs)
     tset := lnewb(lx)
     fset := lnewb(lx)
+    trueset := lnewb(lx)
     join := lnewb(lx)
+    o3 := lop(k_brc())
+    o3.a = a
     if op == "&&" {
-        o3 := lop(k_brc())
-        o3.a = a
         o3.aux = tset
         o3.b = fset
         lemit(lx, o3)
         ledge(lx, lx.cur, tset)
         ledge(lx, lx.cur, fset)
-        lx.cur = tset
-        b := lexpr(lx, r)
-        o3 = lop(k_brc())
-        o3.a = b
-        o3.aux = join
-        o3.b = fset
-        lemit(lx, o3)
-        ledge(lx, lx.cur, join)
-        ledge(lx, lx.cur, fset)
-        lx.cur = fset
-        lmov(lx, d2, limm(lx, 0, w8()), w8())
-        o3 = lop(k_bra())
-        o3.aux = join
-        lemit(lx, o3)
-        ledge(lx, fset, join)
-        lx.cur = join
-        lmov(lx, d2, limm(lx, 1, w8()), w8())
     } else {
-        o23 := lop(k_brc())
-        o23.a = a
-        o23.aux = join
-        o23.b = tset
-        lemit(lx, o23)
-        ledge(lx, lx.cur, join)
+        o3.aux = trueset
+        o3.b = tset
+        lemit(lx, o3)
+        ledge(lx, lx.cur, trueset)
         ledge(lx, lx.cur, tset)
-        lx.cur = tset
-        b2 := lexpr(lx, r)
-        o23 = lop(k_brc())
-        o23.a = b2
-        o23.aux = join
-        o23.b = fset
-        lemit(lx, o23)
-        ledge(lx, lx.cur, join)
-        ledge(lx, lx.cur, fset)
-        lx.cur = fset
-        lmov(lx, d2, limm(lx, 0, w8()), w8())
-        o23 = lop(k_bra())
-        o23.aux = join
-        lemit(lx, o23)
-        ledge(lx, fset, join)
-        lx.cur = join
-        lmov(lx, d2, limm(lx, 1, w8()), w8())
     }
+    lx.cur = tset
+    b := lexpr(lx, r)
+    o3 = lop(k_brc())
+    o3.a = b
+    o3.aux = trueset
+    o3.b = fset
+    lemit(lx, o3)
+    ledge(lx, lx.cur, trueset)
+    ledge(lx, lx.cur, fset)
+    lx.cur = trueset
+    lmov(lx, d2, limm(lx, 1, w8()), w8())
+    o3 = lop(k_bra())
+    o3.aux = join
+    lemit(lx, o3)
+    ledge(lx, trueset, join)
+    lx.cur = fset
+    lmov(lx, d2, limm(lx, 0, w8()), w8())
+    o3 = lop(k_bra())
+    o3.aux = join
+    lemit(lx, o3)
+    ledge(lx, fset, join)
+    lx.cur = join
     return d2
 }
 
@@ -1061,7 +1084,7 @@ fn lstr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int
         o3.v = push(mkslice(int, 0), a)
         o3.v = push(o3.v, b)
         o3.aux = 1
-        sl := lnewslot(lx)
+        sl := lnewslot(lx, 16)
         d2 := lslotaddr(lx, sl)
         o3.dst = d2
         lemit(lx, o3)
@@ -1321,15 +1344,27 @@ fn linst_name(lx: mut L, qn: str, fi: int, bind: ref collections.Map) -> str {
     return s
 }
 
+// builtins whose first arg is a type node — their lbuiltin path
+// re-lowers the args it needs; pre-walking would lexpr the type as
+// a value (spurious unresolved-name diag + dead imm)
+fn lbuiltin_typearg(n: str) -> int {
+    if n == "mkslice" || n == "new" || n == "tdesc" || n == "tqual" || n == "type_of" {
+        return 1
+    }
+    return 0
+}
+
 fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     kind := lcallee(lx, f)
     pay := lx.cc_pay
     iv := lx.cc_iv
     argv := mkslice(int, 0)
     al := args
-    for al != nil {
-        argv = push(argv, lexpr(lx, al.v))
-        al = al.next
+    if !(kind == 3 && lbuiltin_typearg(pay) == 1) {
+        for al != nil {
+            argv = push(argv, lexpr(lx, al.v))
+            al = al.next
+        }
     }
     if kind == 3 {
         d23 := lbuiltin(lx, pay, args, argv)
@@ -1391,7 +1426,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     w2 := lw(lx.ck, rt2)
     if w2 == 0 && rt2 >= 0 {
         // aggregate return — caller provides the destination slot
-        sl := lnewslot(lx)
+        sl := lnewslot(lx, lsize(lx.ck, rt2))
         d233 := lslotaddr(lx, sl)
         o233.v = push(mkslice(int, 0), d233)
         i := 0
@@ -1545,7 +1580,7 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
     o.a = ocap
     o.b = lov
     lemit(lx, o)
-    sl := lnewslot(lx)
+    sl := lnewslot(lx, 24)
     a := lslotaddr(lx, sl)
     lstore(lx, a, 0, np, w64())
     lstore(lx, a, 8, nl, w64())
@@ -1556,7 +1591,7 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
 fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
     t := lty_lit(lx, obj)
     dt := ldt(lx.ck, t)
-    sl := lnewslot(lx)
+    sl := lnewslot(lx, lsize(lx.ck, t))
     a := lslotaddr(lx, sl)
     if dt >= 0 && dt < len(lx.ck.tyv) && lx.ck.tyv[dt].k == check.k_enum() {
         // enum literal: `E.V{...}` — callee_name gave "E.V"; tag at +0
@@ -1630,7 +1665,7 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
     p := lnewv(lx, w64())
     o.dst = p
     lemit(lx, o)
-    sl := lnewslot(lx)
+    sl := lnewslot(lx, 24)
     a := lslotaddr(lx, sl)
     lstore(lx, a, 0, p, w64())
     lstore(lx, a, 8, nv, w64())
@@ -1773,7 +1808,7 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
                             o2.a = sv
                             o2.b = limm(lx, 8 + i * 8, w64())
                             lemit(lx, o2)
-                            s2 := lnewslot(lx)
+                            s2 := lnewslot(lx, lsize(lx.ck, ft))
                             sa := lslotaddr(lx, s2)
                             lcopy(lx, sa, pw, lsize(lx.ck, ft))
                             lbind(lx, name, ft, s2, 1)
@@ -1830,7 +1865,13 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
             lpush(lx)
             fw2 := lw(lx.ck, st)
             if fw2 == 0 {
-                lbind(lx, name, st, 0, 1)
+                // aggregate scrutinee is address-valued (sv) — bind
+                // the name to a private slot holding a copy, never
+                // to slot 0 (which may not even be the scrutinee)
+                s2 := lnewslot(lx, lsize(lx.ck, st))
+                sa := lslotaddr(lx, s2)
+                lcopy(lx, sa, sv, lsize(lx.ck, st))
+                lbind(lx, name, st, s2, 1)
             } else {
                 lbind(lx, name, st, sv, 0)
             }
@@ -1879,7 +1920,7 @@ fn lexpr_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
     rt := lty_match(lx, sc, arms)
     w := lw(lx.ck, rt)
     if w == 0 {
-        sl := lnewslot(lx)
+        sl := lnewslot(lx, lsize(lx.ck, rt))
         d := lslotaddr(lx, sl)
         lmatch(lx, sc, arms, d, 0, lsize(lx.ck, rt))
         return d
@@ -2103,13 +2144,15 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             lstmt(lx, body)
         }
         parser.Node.Ret{vals} => {
+            // defers drain before the return transfers control
+            vl := vals
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)
-            vl := vals
             for vl != nil {
                 o4.v = push(o4.v, lexpr(lx, vl.v))
                 vl = vl.next
             }
+            ldefer_drain(lx)
             lemit(lx, o4)
             lx.cur = -1
         }
@@ -2155,7 +2198,7 @@ fn lstmt_let(lx: mut L, name: str, ty: ref parser.Node, init: ref parser.Node) {
             v := limm(lx, 0, w)
             lbind(lx, name, t, v, 0)
         } else {
-            s := lnewslot(lx)
+            s := lnewslot(lx, lsize(lx.ck, t))
             a := lslotaddr(lx, s)
             z := limm(lx, 0, w64())
             lstore(lx, a, 0, z, w64())
@@ -2170,7 +2213,7 @@ fn lstmt_let(lx: mut L, name: str, ty: ref parser.Node, init: ref parser.Node) {
         lbind(lx, name, t, d2, 0)
         return
     }
-    s2 := lnewslot(lx)
+    s2 := lnewslot(lx, lsize(lx.ck, t))
     a2 := lslotaddr(lx, s2)
     v3 := lexpr(lx, init)
     lcopy(lx, a2, v3, lsize(lx.ck, t))
@@ -2316,7 +2359,7 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
 // pre-scan: names needing memory (aggregate or address-taken) get
 // slots; everything else gets vregs.
 fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
-    lx.f = LirFn{qn: qn, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0}
+    lx.f = LirFn{qn: qn, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0)}
     lx.env = check.env_new()
     lx.lv = collections.map_new()
     lx.ls = collections.map_new()
@@ -2362,7 +2405,7 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
                 rt2 := lty_ty(lx, recv)
                 w := lw(lx.ck, rt2)
                 if w == 0 {
-                    s := lnewslot(lx)
+                    s := lnewslot(lx, lsize(lx.ck, rt2))
                     lbind(lx, "self", rt2, s, 1)
                 } else {
                     lbind(lx, "self", rt2, pv, 0)
@@ -2375,7 +2418,7 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
                         pt := lsub(lx, lty_ty(lx, ty))
                         w2 := lw(lx.ck, pt)
                         if w2 == 0 {
-                            s2 := lnewslot(lx)
+                            s2 := lnewslot(lx, lsize(lx.ck, pt))
                             lbind(lx, name, pt, s2, 1)
                             lx.f.params = push(lx.f.params, -1)
                             lx.f.pw = push(lx.f.pw, 0)
@@ -2399,10 +2442,12 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
                 lemit(lx, o)
             }
             lstmt(lx, body)
-            // implicit ret at fn end when the last block is open
+            // implicit ret at fn end when the last block is open —
+            // fn-scoped defers drain first, same as an explicit ret
             if len(lx.f.blocks) > 0 && lx.cur >= 0 {
                 lb := lx.f.blocks[lx.cur]
                 if len(lb.ops) == 0 || !lis_term(lb.ops[len(lb.ops) - 1].k) {
+                    ldefer_drain(lx)
                     o2 := lop(k_ret())
                     o2.v = mkslice(int, 0)
                     lemit(lx, o2)

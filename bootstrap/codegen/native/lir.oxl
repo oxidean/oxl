@@ -172,6 +172,7 @@ struct LirFn {
     vw: []int, // vreg -> width (0 = slot-resident only)
     susp: int,
     nslot: int,
+    slotw: []int, // per-slot byte size (ids 0..nslot-1; spill slots extend past nslot at 8B each)
 }
 
 struct LirProg {

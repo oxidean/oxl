@@ -61,6 +61,7 @@ struct Alloc {
     iters: int, // split+rescan iterations
     ops: []LirBlock, // rewritten op stream (spill/reload inserted)
     nvreg: int, // post-split vreg count
+    slota: []int, // slot id -> frame offset (lowering slots sized by slotw, spills 8B each after them)
 }
 
 // vreg class from width
@@ -510,6 +511,7 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     fb.vw = f.vw
     fb.susp = f.susp
     fb.nslot = f.nslot
+    fb.slotw = f.slotw
     is := build_intervals(fb)
     scan(fb, rf, is)
     a.iters = a.iters + 1
@@ -549,7 +551,20 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     spill_params(fb, ever)
     a.ops = fb.blocks
     a.nspill = ops_nspill(fb)
-    a.frame = frame_size(a.nspill)
+    a.slota = frame_layout(fb, a.nspill)
+    a.frame = 0
+    i = 0
+    for i < len(a.slota) {
+        a.frame = a.slota[i] + slot_bytes(fb, i)
+        i = i + 1
+    }
+    r := a.frame % 16
+    if r > 0 {
+        a.frame = a.frame + 16 - r
+    }
+    if a.frame == 0 {
+        a.frame = 16
+    }
     return a
 }
 
@@ -565,7 +580,8 @@ fn nspilled(is: []Interval) -> int {
     return n
 }
 
-// frame: nspill*8 bytes, 16-aligned (call-edge rule)
+// frame: lowering slots sized by slotw (8-aligned each), spill
+// slots 8B each after them; total is 16-aligned (call-edge rule).
 fn frame_size(nsp: int) -> int {
     b := nsp * 8
     r := b % 16
@@ -576,6 +592,36 @@ fn frame_size(nsp: int) -> int {
         b = 16
     }
     return b
+}
+
+// byte size of slot id i — lowering slots carry slotw, spill
+// slots (id >= nslot) are always 8
+fn slot_bytes(f: ref LirFn, i: int) -> int {
+    if i < f.nslot && i < len(f.slotw) {
+        w := f.slotw[i]
+        if w > 0 {
+            return w
+        }
+    }
+    return 8
+}
+
+// slot id -> frame offset: each lowering slot starts 8-aligned,
+// spills tile at 8B in the tail region
+fn frame_layout(f: ref LirFn, nspill: int) -> []int {
+    n := f.nslot + nspill
+    off := mkslice(int, n)
+    cur := 0
+    i := 0
+    for i < n {
+        if cur % 8 != 0 {
+            cur = cur + (8 - cur % 8)
+        }
+        off[i] = cur
+        cur = cur + slot_bytes(f, i)
+        i = i + 1
+    }
+    return off
 }
 
 // ---------- verify_alloc ----------

@@ -23,12 +23,20 @@ fn ckfx(path: str) -> own check.CkRes {
     return r
 }
 
+// every dump assertion also insists the lowering itself emitted no
+// diagnostics — a silent `diags:` line is how unsupported nodes
+// surface, and it must never appear in these fixtures.
+fn nodiag(out: str, tag: str) {
+    testing.expect(!strings.contains(out, "diags:"), tag + ": lowering diags")
+}
+
 fn test_lir_add() {
     out := native.emit_lir(ckfx("add.oxl"), 0, "")
     testing.expect(strings.contains(out, "lir v1"), "lir header")
     testing.expect(strings.contains(out, "fn add("), "add fn present")
     testing.expect(strings.contains(out, "add %v"), "add op")
     testing.expect(strings.contains(out, "ret %v"), "ret op")
+    nodiag(out, "add")
 }
 
 fn test_lir_alloc_add() {
@@ -37,6 +45,7 @@ fn test_lir_alloc_add() {
     testing.expect(strings.contains(out, " -> p"), "preg binding")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "add-alloc")
 }
 
 fn test_lir_ctrl() {
@@ -45,6 +54,7 @@ fn test_lir_ctrl() {
     testing.expect(strings.contains(out, "bra b"), "branch ops")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "ctrl")
 }
 
 fn test_lir_match() {
@@ -53,6 +63,7 @@ fn test_lir_match() {
     testing.expect(strings.contains(out, "bra b"), "arm branches")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "match")
 }
 
 fn test_lir_spill() {
@@ -63,6 +74,52 @@ fn test_lir_spill() {
     testing.expect(strings.contains(out, "nspill="), "spill accounting")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "spill")
+}
+
+// occurrences of sub in s (split + walk — the strings pkg has no
+// count/index helpers)
+fn countoc(s: str, sub: str) -> int {
+    n := 0
+    p := strings.split(s, sub)
+    for p != nil {
+        n = n + 1
+        p = p.next
+    }
+    return n - 1
+}
+
+// && / || lower to a value-producing diamond: an imm-0 edge and an
+// imm-1 edge branch to a bare join. The fixture carries three
+// logical ops, so the dump must show >= 3 imm-0 and >= 3 imm-1
+// materializations (w8) — the old always-1 bug still printed both
+// constants but placed the 1-write in join, where the false edge's
+// 0 was dead; distinct-edge placement is what the counts pin.
+fn test_lir_logic() {
+    out := native.emit_lir_alloc(ckfx("logic.oxl"), 0, "")
+    testing.expect(strings.contains(out, "fn both("), "both fn present")
+    testing.expect(strings.contains(out, "fn either("), "either fn present")
+    testing.expect(strings.contains(out, "brc %v"), "cond branches")
+    testing.expect(strings.contains(out, "imm %v"), "constant materialization")
+    testing.expect(countoc(out, ", 0 w8") >= 3, "imm-0 false edges >= 3")
+    testing.expect(countoc(out, ", 1 w8") >= 3, "imm-1 true edges >= 3")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    nodiag(out, "logic")
+}
+
+// defer is fn-scoped: deferp registers at push; a single deferr
+// drain precedes each ret — work() drains 2 before its explicit
+// ret, loopdef() drains before its implicit fn-end ret, and no
+// scope-exit drains appear anywhere else.
+fn test_lir_defer() {
+    out := native.emit_lir_alloc(ckfx("defer.oxl"), 0, "")
+    testing.expect(strings.contains(out, "fn work("), "work fn present")
+    testing.expect(strings.contains(out, "deferp "), "defer push ops")
+    testing.expect(countoc(out, "deferp ") >= 3, "defer pushes >= 3")
+    testing.expect(countoc(out, "deferr ") == 2, "one drain per ret")
+    testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    nodiag(out, "defer")
 }
 
 fn main() {}

@@ -85,7 +85,7 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc) -> []str {
                 }
                 k5 = k5 + 1
             }
-            if j3 < len(b3.ops) - 1 && (o.k == k_ret() || o.k == k_bra()) {
+            if j3 < len(b3.ops) - 1 && (o.k == k_ret() || o.k == k_bra() || o.k == k_brc()) {
                 d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": terminator not last")
             }
             j3 = j3 + 1
@@ -104,7 +104,22 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc) -> []str {
 // the dump when the flag string carries it.
 fn emit_lir(r: own check.CkRes, testm: int, only: str) -> str {
     p := lower(r, testm, only)
-    return dump_lir(p)
+    // dev assert per spec: run the verifier pre-alloc and surface
+    // its diagnostics in the dump (emit_lir_alloc does the same
+    // post-alloc). Runs before dump_lir moves p.
+    vs := ""
+    i := 0
+    for i < len(p.fns) {
+        f := p.fns[i]
+        ds := verify_lir(f.blocks, f.nvreg, nil)
+        j := 0
+        for j < len(ds) {
+            vs = vs + "verify: " + ds[j] + "\n"
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return dump_lir(p) + vs
 }
 
 // allocation map for one fn: `%vN -> pK` or `%vN -> [sK]` per vreg

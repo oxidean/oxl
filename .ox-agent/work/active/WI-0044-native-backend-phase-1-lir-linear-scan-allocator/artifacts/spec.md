@@ -134,3 +134,36 @@ phase-1 oracle.
   lirverify + synthetic-RegFile stress tests; the real
   end-to-end oracle arrives in P2.
 - Snapshot regen churn — expected; same flow as prior lane work.
+
+## Amendment — review-fix decisions (2025-12-11)
+
+Recorded during the PR #350 review cycle; these clarify semantics the
+original spec left implicit.
+
+- **defer is fn-scoped** (matches the C lane's `rt_defer_drain_to` at
+  fn-entry mark): `deferr` drains the entire pending set before every
+  `ret`, including the implicit fn-end ret. Scope exit never drains;
+  `lpop` rolls the popped scope's pending count into the parent so a
+  later ret still drains defers registered in closed scopes. The
+  `deferr` aux operand is informational — the runtime drains to the
+  mark, so a loop-body defer registered N times drains N times.
+- **`&&`/`||` value diamond**: the `1` materialization lives on the
+  true edge, `0` on the false edge, and the join block stays bare.
+- **Aggregate scrutinee binds** (`match s { v => ... }` on a
+  non-scalar): the bound name gets a private slot + `copy`, never a
+  reference to slot 0.
+- **`nslot` sizes tracked**: `LirFn.slotw[]` records byte size per
+  lowering slot; `Alloc.slota[]` gives the frame offset map
+  (lowering slots 8-aligned, spill slots 8B each in the tail);
+  `Alloc.frame` covers the whole footprint, not just spills.
+- **Type-position operands** (`mkslice`/`new`/type builtins) are not
+  value-lowered; a `Node.Ty` in genuine value position is a loud
+  `diags:` entry, not a silent zero.
+- **verify_lir** runs pre-alloc inside `emit_lir` (spec/ADR-0029
+  dev-assert) and post-alloc in `emit_lir_alloc`; `brc` counts as a
+  terminator. The verify subset stays structural (block graph,
+  terminator placement, width tags) — full SSA-dominance and
+  frame-offset checks are P2's ABI-contract extension.
+- **retk2** returns `[T, err]`: first value in the first ret reg,
+  error in the second — the concrete reg binding is P2's encoder
+  contract, the LIR only fixes operand order.

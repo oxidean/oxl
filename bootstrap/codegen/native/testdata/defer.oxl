@@ -1,0 +1,21 @@
+package main
+
+fn work() -> int {
+    defer println("d1")
+    defer println("d2")
+    return 42
+}
+
+fn loopdef() -> int {
+    i := 0
+    for i < 3 {
+        defer println(itoa(i))
+        i = i + 1
+    }
+    return i
+}
+
+fn main() {
+    println(itoa(work()))
+    println(itoa(loopdef()))
+}

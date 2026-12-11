@@ -1,0 +1,29 @@
+package main
+
+fn both(a: int, b: int) -> int {
+    if a > 0 && b > 0 {
+        return 1
+    }
+    return 0
+}
+
+fn either(a: int, b: int) -> int {
+    if a > 0 || b > 0 {
+        return 1
+    }
+    return 0
+}
+
+fn flag(a: int) -> int {
+    ok := a > 0 && a < 10
+    if ok {
+        return 7
+    }
+    return 3
+}
+
+fn main() {
+    println(itoa(both(1, 2)))
+    println(itoa(either(0, 5)))
+    println(itoa(flag(5)))
+}

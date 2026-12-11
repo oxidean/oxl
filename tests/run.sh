@@ -340,6 +340,12 @@ sect "oxl test: os"
 out=$("$TB/tests__os_test$EXE")
 grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
+sect "oxl test: native LIR + regalloc"
+out=$("$TB/tests__native_lir_test$EXE")
+for t in test_lir_add test_lir_alloc_add test_lir_ctrl test_lir_match test_lir_spill; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-lir: $out"; exit 1; }
+done
+
 sect "oxl test: io (s2)"
 out=$("$TB/tests__io_test$EXE")
 printf '%s

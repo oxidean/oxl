@@ -1,0 +1,535 @@
+package native
+
+// bootstrap/codegen/native — LIR + linear-scan allocator.
+// Phase 1 of the native backend (ADR-0027/0029): a flat
+// machine-close three-address IR lowered from checked AST, plus a
+// target-agnostic linear-scan allocator over a parameterized
+// RegFile. No instruction encoding or object writing yet.
+//
+//   oxl run bootstrap/cmd/codegen -- --emit lir file.oxl
+//
+// Op list (ADR-0029): flat records — LirOp carries every field the
+// set needs; unused fields stay 0/"". Vregs %vN are the only value
+// names before allocation; `dst`/`a`/`b` are vreg ids, `aux` holds
+// block ids / slot ids / retk / immediates, `v` carries extra
+// operands (call args, ret values).
+import "oxl/bootstrap/check"
+
+import "std/collections"
+
+// ---------- op kinds ----------
+// emits cmp chains until an encoder wants tables)
+
+// ---------- widths ----------
+// Scalar vregs carry byte widths; 0 = non-scalar (slot-resident).
+
+// op-kind getters (const-free consts — codebase idiom)
+fn k_dbg() -> int {
+    return 0
+}
+
+fn k_imm() -> int {
+    return 1
+}
+
+fn k_fimm() -> int {
+    return 2
+}
+
+fn k_mov() -> int {
+    return 3
+}
+
+fn k_bin() -> int {
+    return 4
+}
+
+fn k_fbin() -> int {
+    return 5
+}
+
+fn k_cmp() -> int {
+    return 6
+}
+
+fn k_un() -> int {
+    return 7
+}
+
+fn k_ld() -> int {
+    return 8
+}
+
+fn k_st() -> int {
+    return 9
+}
+
+fn k_lea() -> int {
+    return 10
+}
+
+fn k_leag() -> int {
+    return 11
+}
+
+fn k_call() -> int {
+    return 12
+}
+
+fn k_calli() -> int {
+    return 13
+}
+
+fn k_callv() -> int {
+    return 14
+}
+
+fn k_ret() -> int {
+    return 15
+}
+
+fn k_bra() -> int {
+    return 16
+}
+
+fn k_brc() -> int {
+    return 17
+}
+
+fn k_deferp() -> int {
+    return 18
+}
+
+fn k_deferr() -> int {
+    return 19
+}
+
+fn k_frame() -> int {
+    return 20
+}
+
+fn k_clos() -> int {
+    return 21
+}
+
+fn k_reload() -> int {
+    return 22
+}
+
+fn k_spill() -> int {
+    return 23
+}
+
+fn k_swt() -> int {
+    return 24
+}
+
+fn k_copy() -> int {
+    return 25
+}
+
+fn w8() -> int {
+    return 8
+}
+
+fn w16() -> int {
+    return 16
+}
+
+fn w32() -> int {
+    return 32
+}
+
+fn w64() -> int {
+    return 64
+}
+
+fn wf64() -> int {
+    return 65
+}
+
+struct LirOp {
+    k: int,
+    w: int,
+    dst: int,
+    a: int,
+    b: int,
+    aux: int,
+    s: str,
+    v: []int,
+}
+
+struct LirBlock { id: int, ops: []LirOp, succ: []int, pred: []int }
+
+struct LirFn {
+    qn: str,
+    params: []int, // vreg ids, entry defs
+    pw: []int, // param widths
+    retk: int,
+    rw: int, // primary ret width (0 none/aggregate)
+    blocks: []LirBlock,
+    nvreg: int,
+    vw: []int, // vreg -> width (0 = slot-resident only)
+    susp: int,
+    nslot: int,
+}
+
+struct LirProg {
+    fns: []LirFn,
+    rodata: []str, // string literals, .Lstr<i> order
+    romap: own collections.Map,
+    diags: []str,
+}
+
+// ---------- lowering state ----------
+struct L {
+    ck: own check.Ck,
+    its: []check.It,
+    prog: own LirProg,
+    f: LirFn,
+    env: own check.Env, // name -> tyid (checker scopes)
+    lv: own collections.Map, // name -> vreg (scalar locals)
+    ls: own collections.Map, // name -> slot id (memory locals)
+    lvty: own collections.Map, // name -> tyid for env_get misses
+    cur: int, // current block id
+    cont: int, // loop continue target (-1)
+    brk: int, // loop break target (-1)
+    dpn: []int, // defer counts per env scope depth
+    insts: own collections.Map, // inst qname -> 1 (lowered)
+    iqueue: []int, // pending inst fn-sig indices
+    iqnames: []str,
+    ibinds: []LInst, // pending inst (fi, qname, bind) entries
+    subst: own collections.Map, // tyvar name -> tyid (active inst)
+    only: str,
+    testm: int,
+    cc_pay: str, // lcallee payload (qname / method name)
+    cc_iv: int, // lcallee indirect vreg
+    bt: int, // lbuiltin result tyid
+    evi: int, // levar variant index
+    cw_seen: own collections.Map, // closure-capture dedup
+    cw_out: []str, // closure-capture accumulator
+}
+
+// ---------- vreg/emit helpers ----------
+fn lop(k: int) -> LirOp {
+    return LirOp{k: k, w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: nil}
+}
+
+fn lnewv(lx: mut L, w: int) -> int {
+    v := lx.f.nvreg
+    lx.f.nvreg = v + 1
+    lx.f.vw = push(lx.f.vw, w)
+    return v
+}
+
+fn lemit(lx: mut L, o: LirOp) {
+    if lx.cur < 0 {
+        lx.cur = lnewb(lx)
+    }
+    b := lx.cur
+    lx.f.blocks[b].ops = push(lx.f.blocks[b].ops, o)
+}
+
+fn lnewb(lx: mut L) -> int {
+    id := len(lx.f.blocks)
+    lx.f.blocks = push(lx.f.blocks, LirBlock{id: id, ops: mkslice(LirOp, 0), succ: mkslice(int, 0), pred: mkslice(int, 0)})
+    return id
+}
+
+fn ledge(lx: mut L, from: int, to: int) {
+    if to < 0 || from < 0 {
+        return
+    }
+    lx.f.blocks[from].succ = push(lx.f.blocks[from].succ, to)
+    lx.f.blocks[to].pred = push(lx.f.blocks[to].pred, from)
+}
+
+fn lnsucc(b: ref LirBlock) -> int {
+    if len(b.succ) == 0 {
+        return 0
+    }
+    return b.succ[len(b.succ) - 1]
+}
+
+fn ldiag(lx: mut L, m: str) {
+    lx.prog.diags = push(lx.prog.diags, "lir: " + lx.f.qn + ": " + m)
+}
+
+// ---------- type -> width ----------
+// Scalar kinds live in vregs; aggregates live in stack slots.
+fn lw(ck: ref check.Ck, t: int) -> int {
+    if t < 0 || t >= len(ck.tyv) {
+        return w64()
+    }
+    k := ck.tyv[t].k
+    if k == check.k_int() {
+        return w64()
+    }
+    if k == check.k_byte() {
+        return w8()
+    }
+    if k == check.k_bool() {
+        return w8()
+    }
+    if k == check.k_float() {
+        return wf64()
+    }
+    if k == check.k_cstr() || k == check.k_own() || k == check.k_ref() || k == check.k_mut() || k == check.k_chan() || k == check.k_fn() || k == check.k_scope() || k == check.k_err() || k == check.k_var() {
+        return w64()
+    }
+    return 0 // str/slice/struct/enum/iface/shared/void -> memory
+}
+
+// byte size of a type for slot layout — aggregates only; scalars
+// answered by lw(). Word-aligned, min 8.
+fn lsize(ck: ref check.Ck, t: int) -> int {
+    w := lw(ck, t)
+    if w == wf64() {
+        return 8
+    }
+    if w > 0 {
+        return (w + 7) / 8
+    }
+    if t < 0 || t >= len(ck.tyv) {
+        return 8
+    }
+    k := ck.tyv[t].k
+    if k == check.k_str() {
+        return 16 // {ptr, len}
+    }
+    if k == check.k_slice() {
+        return 24 // {ptr, len, cap}
+    }
+    if k == check.k_iface() {
+        return 16 // {data, vtab}
+    }
+    if k == check.k_enum() {
+        return 16 // {tag:32, pad, payload:64}
+    }
+    return 16 // struct/unknown: header estimate — field walk is P2
+}
+
+// ---------- dump ----------
+// pairwise fold — repeated `+` concat is quadratic at file scale
+fn ljoin(parts: []str, sep: str) -> str {
+    if len(parts) == 0 {
+        return ""
+    }
+    for len(parts) > 1 {
+        next := mkslice(str, (len(parts) + 1) / 2)
+        j := 0
+        i := 0
+        for i < len(parts) {
+            if i + 1 < len(parts) {
+                next[j] = parts[i] + sep + parts[i + 1]
+            } else {
+                next[j] = parts[i]
+            }
+            i = i + 2
+            j = j + 1
+        }
+        parts = next
+    }
+    return parts[0]
+}
+
+fn wapp(w: []str, s: str) -> []str {
+    return push(w, s)
+}
+
+fn vlist(v: []int) -> str {
+    if len(v) == 0 {
+        return ""
+    }
+    s := ""
+    i := 0
+    for i < len(v) {
+        if i > 0 {
+            s = s + ", "
+        }
+        if v[i] <= -2 {
+            s = s + "[s" + itoa(0 - v[i] - 2) + "]"
+        } else {
+            s = s + "%v" + itoa(v[i])
+        }
+        i = i + 1
+    }
+    return s
+}
+
+fn wtag(w: int) -> str {
+    if w == 0 {
+        return ""
+    }
+    if w == wf64() {
+        return " f64"
+    }
+    return " w" + itoa(w)
+}
+
+fn dump_op(o: LirOp) -> str {
+    k := o.k
+    if k == k_dbg() {
+        return "dbg \"" + o.s + "\""
+    }
+    if k == k_imm() {
+        return "imm %v" + itoa(o.dst) + ", " + itoa(o.aux) + wtag(o.w)
+    }
+    if k == k_fimm() {
+        return "fimm %v" + itoa(o.dst) + ", " + o.s
+    }
+    if k == k_mov() {
+        return "mov %v" + itoa(o.dst) + ", %v" + itoa(o.a) + wtag(o.w)
+    }
+    if k == k_bin() {
+        return o.s + " %v" + itoa(o.dst) + ", %v" + itoa(o.a) + ", %v" + itoa(o.b) + wtag(o.w)
+    }
+    if k == k_fbin() {
+        return o.s + " %v" + itoa(o.dst) + ", %v" + itoa(o.a) + ", %v" + itoa(o.b)
+    }
+    if k == k_cmp() {
+        return "cmp." + o.s + " %v" + itoa(o.dst) + ", %v" + itoa(o.a) + ", %v" + itoa(o.b) + wtag(o.w)
+    }
+    if k == k_un() {
+        return o.s + " %v" + itoa(o.dst) + ", %v" + itoa(o.a) + wtag(o.w)
+    }
+    if k == k_ld() {
+        return "ld %v" + itoa(o.dst) + ", [%v" + itoa(o.a) + "+" + itoa(o.aux) + "]" + wtag(o.w)
+    }
+    if k == k_st() {
+        return "st [%v" + itoa(o.a) + "+" + itoa(o.aux) + "], %v" + itoa(o.b) + wtag(o.w)
+    }
+    if k == k_lea() {
+        return "lea %v" + itoa(o.dst) + ", [s" + itoa(o.aux) + "]"
+    }
+    if k == k_leag() {
+        return "leag %v" + itoa(o.dst) + ", " + o.s
+    }
+    if k == k_call() {
+        r := "call " + o.s + "(" + vlist(o.v) + ")"
+        if o.dst >= 0 {
+            r = r + " -> %v" + itoa(o.dst)
+        }
+        if o.b >= 0 {
+            r = r + ", %v" + itoa(o.b)
+        }
+        return r
+    }
+    if k == k_calli() {
+        r2 := "calli %v" + itoa(o.a) + "(" + vlist(o.v) + ")"
+        if o.dst >= 0 {
+            r2 = r2 + " -> %v" + itoa(o.dst)
+        }
+        return r2
+    }
+    if k == k_callv() {
+        r3 := "callv " + o.s + "(" + vlist(o.v) + ")"
+        if o.dst >= 0 {
+            r3 = r3 + " -> %v" + itoa(o.dst)
+        }
+        return r3
+    }
+    if k == k_ret() {
+        return "ret " + vlist(o.v)
+    }
+    if k == k_bra() {
+        return "bra b" + itoa(o.aux)
+    }
+    if k == k_brc() {
+        return "brc %v" + itoa(o.a) + ", b" + itoa(o.aux) + ", b" + itoa(o.b)
+    }
+    if k == k_deferp() {
+        n := o.s
+        if len(n) == 0 {
+            n = "*%v" + itoa(o.a)
+        }
+        return "deferp " + n + "(" + vlist(o.v) + ")"
+    }
+    if k == k_deferr() {
+        return "deferr " + itoa(o.aux)
+    }
+    if k == k_frame() {
+        return "frame " + o.s + " " + itoa(o.aux)
+    }
+    if k == k_clos() {
+        return "clos %v" + itoa(o.dst) + ", " + o.s + "(" + vlist(o.v) + ")"
+    }
+    if k == k_reload() {
+        return "reload %v" + itoa(o.dst) + ", [s" + itoa(o.aux) + "]"
+    }
+    if k == k_spill() {
+        return "spill %v" + itoa(o.a) + ", [s" + itoa(o.aux) + "]"
+    }
+    if k == k_copy() {
+        return "copy [%v" + itoa(o.a) + "], [%v" + itoa(o.b) + "], " + itoa(o.aux)
+    }
+    return "?op" + itoa(k)
+}
+
+fn dump_fn(f: LirFn) -> str {
+    w := mkslice(str, 0)
+    hdr := "fn " + f.qn + "("
+    i := 0
+    for i < len(f.params) {
+        if i > 0 {
+            hdr = hdr + ", "
+        }
+        hdr = hdr + "%v" + itoa(f.params[i])
+        i = i + 1
+    }
+    hdr = hdr + ") retk" + itoa(f.retk)
+    if f.susp == 1 {
+        hdr = hdr + " susp"
+    }
+    w = wapp(w, hdr + " {")
+    i = 0
+    for i < len(f.blocks) {
+        b := f.blocks[i]
+        w = wapp(w, "b" + itoa(b.id) + ":")
+        j := 0
+        for j < len(b.ops) {
+            w = wapp(w, "  " + dump_op(b.ops[j]))
+            j = j + 1
+        }
+        i = i + 1
+    }
+    w = wapp(w, "}")
+    return ljoin(w, "\n")
+}
+
+fn dump_hdr(p: ref LirProg) -> []str {
+    w := mkslice(str, 0)
+    w = wapp(w, "lir v1")
+    if len(p.rodata) > 0 {
+        w = wapp(w, "rodata:")
+        i := 0
+        for i < len(p.rodata) {
+            w = wapp(w, "  .Lstr" + itoa(i) + " \"" + p.rodata[i] + "\"")
+            i = i + 1
+        }
+    }
+    return w
+}
+
+fn dump_diags(p: ref LirProg, w: []str) -> []str {
+    if len(p.diags) > 0 {
+        w = wapp(w, "diags:")
+        i := 0
+        for i < len(p.diags) {
+            w = wapp(w, "  " + p.diags[i])
+            i = i + 1
+        }
+    }
+    return w
+}
+
+fn dump_lir(p: own LirProg) -> str {
+    w := dump_hdr(p)
+    i2 := 0
+    for i2 < len(p.fns) {
+        w = wapp(w, dump_fn(p.fns[i2]))
+        i2 = i2 + 1
+    }
+    w = dump_diags(p, w)
+    return ljoin(w, "\n") + "\n"
+}

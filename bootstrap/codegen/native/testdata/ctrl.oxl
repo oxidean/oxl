@@ -1,0 +1,38 @@
+package main
+
+struct Pt { x: int, y: int }
+
+fn fib(n: int) -> int {
+    if n < 2 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn sum(xs: []int) -> int {
+    s := 0
+    i := 0
+    for i < len(xs) {
+        s = s + xs[i]
+        i = i + 1
+    }
+    return s
+}
+
+fn classify(n: int) -> str {
+    r := "?"
+    match n {
+        0 => { r = "zero" }
+        1 => { r = "one" }
+        _ => { r = "many" }
+    }
+    return r
+}
+
+fn main() {
+    p := Pt{x: 3, y: 4}
+    xs := mkslice(int, 2)
+    xs[0] = fib(6)
+    xs[1] = p.x * p.y
+    println(classify(sum(xs)))
+}

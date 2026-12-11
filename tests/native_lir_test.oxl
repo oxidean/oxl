@@ -1,0 +1,68 @@
+package main
+
+// WI-0044 phase-1 native backend: LIR lower + linear-scan allocation
+// driven end-to-end over the bootstrap parser/checker on the
+// testdata fixtures. Assertions are dump-shape invariants plus the
+// verifier's silence — golden text stays out of scope on purpose.
+import "std/strings"
+
+import "std/testing"
+
+import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/codegen/native"
+
+// check a fixture program; the checker must accept it cleanly
+// (relative to the repo root — `oxl test` runs from the workdir).
+fn ckfx(path: str) -> own check.CkRes {
+    r := check.check_file("bootstrap/codegen/native/testdata/" + path, 1)
+    testing.expect(r != nil, "check " + path + ": nil result")
+    if r != nil {
+        testing.expect(len(r.ck.diags) == 0, "check " + path + ": " + itoa(len(r.ck.diags)) + " diags")
+    }
+    return r
+}
+
+fn test_lir_add() {
+    out := native.emit_lir(ckfx("add.oxl"), 0, "")
+    testing.expect(strings.contains(out, "lir v1"), "lir header")
+    testing.expect(strings.contains(out, "fn add("), "add fn present")
+    testing.expect(strings.contains(out, "add %v"), "add op")
+    testing.expect(strings.contains(out, "ret %v"), "ret op")
+}
+
+fn test_lir_alloc_add() {
+    out := native.emit_lir_alloc(ckfx("add.oxl"), 0, "")
+    testing.expect(strings.contains(out, "alloc add:"), "alloc header")
+    testing.expect(strings.contains(out, " -> p"), "preg binding")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+}
+
+fn test_lir_ctrl() {
+    out := native.emit_lir_alloc(ckfx("ctrl.oxl"), 0, "")
+    testing.expect(strings.contains(out, "fn fib("), "fib fn present")
+    testing.expect(strings.contains(out, "bra b"), "branch ops")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+}
+
+fn test_lir_match() {
+    out := native.emit_lir_alloc(ckfx("match.oxl"), 0, "")
+    testing.expect(strings.contains(out, "fn cls("), "cls fn present")
+    testing.expect(strings.contains(out, "bra b"), "arm branches")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+}
+
+fn test_lir_spill() {
+    out := native.emit_lir_alloc(ckfx("spill.oxl"), 0, "")
+    testing.expect(strings.contains(out, "spill %v"), "spill op")
+    testing.expect(strings.contains(out, "reload %v"), "reload op")
+    testing.expect(strings.contains(out, "[s"), "slot operand")
+    testing.expect(strings.contains(out, "nspill="), "spill accounting")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+}
+
+fn main() {}

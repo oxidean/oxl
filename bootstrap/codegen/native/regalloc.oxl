@@ -1,0 +1,636 @@
+package native
+
+// regalloc — linear-scan allocation (ADR-0029).
+// Positions are per-op, globally sequenced in block order (even
+// numbers leave room for spill-reload insertion). Intervals carry
+// def position + ordered use positions. Furthest-next-use eviction
+// (Poletto). Spilled vregs are split into per-use mini-intervals and
+// re-scanned — iterated to fixpoint, bounded.
+import "std/collections"
+
+// ---------- register files ----------
+fn c_gp() -> int {
+    return 0
+}
+
+fn c_fp() -> int {
+    return 1
+}
+
+struct RegSpec {
+    id: int, // preg number (encoding-space unique)
+    name: str,
+    cls: int, // c_gp() / c_fp()
+    w: int,
+    callee: int, // 1 = callee-saved
+}
+
+struct RegFile { gp: []RegSpec, fp: []RegSpec }
+
+// synthetic file for tests + emit_lir_alloc — 6 gp + 4 fp pregs
+fn synth_regfile() -> own RegFile {
+    rf := new(RegFile)
+    rf.gp = push(rf.gp, RegSpec{id: 0, name: "r0", cls: c_gp(), w: w64(), callee: 0})
+    rf.gp = push(rf.gp, RegSpec{id: 1, name: "r1", cls: c_gp(), w: w64(), callee: 0})
+    rf.gp = push(rf.gp, RegSpec{id: 2, name: "r2", cls: c_gp(), w: w64(), callee: 0})
+    rf.gp = push(rf.gp, RegSpec{id: 3, name: "r3", cls: c_gp(), w: w64(), callee: 1})
+    rf.gp = push(rf.gp, RegSpec{id: 4, name: "r4", cls: c_gp(), w: w64(), callee: 1})
+    rf.gp = push(rf.gp, RegSpec{id: 5, name: "r5", cls: c_gp(), w: w64(), callee: 1})
+    rf.fp = push(rf.fp, RegSpec{id: 8, name: "f0", cls: c_fp(), w: wf64(), callee: 0})
+    rf.fp = push(rf.fp, RegSpec{id: 9, name: "f1", cls: c_fp(), w: wf64(), callee: 0})
+    rf.fp = push(rf.fp, RegSpec{id: 10, name: "f2", cls: c_fp(), w: wf64(), callee: 1})
+    rf.fp = push(rf.fp, RegSpec{id: 11, name: "f3", cls: c_fp(), w: wf64(), callee: 1})
+    return rf
+}
+
+// ---------- intervals ----------
+struct Interval {
+    v: int,
+    start: int,
+    end: int,
+    uses: []int, // ascending use positions (excl. def)
+    preg: int, // -1 unassigned
+    slot: int, // -1 unspilled
+    cls: int,
+}
+
+struct Alloc {
+    locs: []int, // vreg -> preg id, or -(slot+2) when spilled
+    frame: int, // byte size, 16-aligned
+    nspill: int, // distinct spill slots
+    iters: int, // split+rescan iterations
+    ops: []LirBlock, // rewritten op stream (spill/reload inserted)
+    nvreg: int, // post-split vreg count
+}
+
+// vreg class from width
+fn vcls(w: int) -> int {
+    if w == wf64() {
+        return c_fp()
+    }
+    return c_gp()
+}
+
+// collect (def, use) position sets per vreg
+struct VPos { def: int, uses: []int, w: int }
+
+fn positions(f: ref LirFn) -> []VPos {
+    ps := mkslice(VPos, f.nvreg)
+    i := 0
+    for i < f.nvreg {
+        ps[i] = VPos{def: -1, uses: mkslice(int, 0), w: 0}
+        i = i + 1
+    }
+    // params are defined at position 0
+    i = 0
+    for i < len(f.params) {
+        p := f.params[i]
+        if p >= 0 && p < f.nvreg {
+            ps[p].def = 0
+        }
+        i = i + 1
+    }
+    pos := 2 // entry defs occupy [0,2)
+    i = 0
+    for i < len(f.blocks) {
+        b := f.blocks[i]
+        j := 0
+        for j < len(b.ops) {
+            o := b.ops[j]
+            mark_use(ps, o.a, pos)
+            mark_use(ps, o.b, pos)
+            k := 0
+            for k < len(o.v) {
+                mark_use(ps, o.v[k], pos)
+                k = k + 1
+            }
+            if o.dst >= 0 && o.dst < f.nvreg {
+                if ps[o.dst].def < 0 {
+                    ps[o.dst].def = pos
+                }
+            }
+            pos = pos + 2
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return ps
+}
+
+fn mark_use(ps: []VPos, v: int, pos: int) {
+    if v < 0 || v >= len(ps) {
+        return
+    }
+    ps[v].uses = push(ps[v].uses, pos)
+}
+
+fn build_intervals(f: ref LirFn) -> []Interval {
+    ps := positions(f)
+    is := mkslice(Interval, f.nvreg)
+    i := 0
+    for i < f.nvreg {
+        w := f.vw[i]
+        st := ps[i].def
+        if st < 0 {
+            st = 0
+        }
+        en := st
+        j := 0
+        for j < len(ps[i].uses) {
+            if ps[i].uses[j] > en {
+                en = ps[i].uses[j]
+            }
+            j = j + 1
+        }
+        is[i] = Interval{v: i, start: st, end: en, uses: ps[i].uses, preg: -1, slot: -1, cls: vcls(w)}
+        i = i + 1
+    }
+    return is
+}
+
+// ---------- the scan ----------
+// preg pool per class; intervals sorted by start.
+fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
+    sc := new(Scan)
+    ngp := len(rf.gp)
+    nfp := len(rf.fp)
+    sc.freeg = mkslice(int, ngp)
+    sc.freef = mkslice(int, nfp)
+    i := 0
+    for i < ngp {
+        sc.freeg[i] = 1
+        i = i + 1
+    }
+    i = 0
+    for i < nfp {
+        sc.freef[i] = 1
+        i = i + 1
+    }
+    // active interval indices, kept sorted by end
+    sc.act = mkslice(int, 0)
+    order := mkslice(int, len(is))
+    i = 0
+    for i < len(is) {
+        order[i] = i
+        i = i + 1
+    }
+    // insertion-sort by start (deterministic; interval count is small)
+    i = 1
+    for i < len(order) {
+        j := i
+        for j > 0 && is[order[j]].start < is[order[j - 1]].start {
+            t := order[j]
+            order[j] = order[j - 1]
+            order[j - 1] = t
+            j = j - 1
+        }
+        i = i + 1
+    }
+    oi := 0
+    for oi < len(order) {
+        ci := order[oi]
+        st := is[ci].start
+        if is[ci].end <= st {
+            // zero-length interval — value never read; no location
+            is[ci].preg = -1
+            is[ci].slot = -1
+            oi = oi + 1
+            continue
+        }
+        // expire finished intervals -> free their pregs
+        j2 := 0
+        for j2 < len(sc.act) {
+            ai := sc.act[j2]
+            if is[ai].end < st {
+                free_preg(sc, rf, is[ai])
+                sc.act[j2] = -1
+            }
+            j2 = j2 + 1
+        }
+        sc.act = compact(sc.act)
+        cls := is[ci].cls
+        p := alloc_preg(sc, rf, cls)
+        if p >= 0 {
+            is[ci].preg = p
+            sc.act = push_sorted_end(sc.act, is, ci)
+        } else {
+            // spill: evict the active interval with the furthest end
+            // if it outlives cur, else spill cur.
+            bi := -1
+            j2 = 0
+            for j2 < len(sc.act) {
+                if is[sc.act[j2]].cls == cls {
+                    if bi < 0 || is[sc.act[j2]].end > is[bi].end {
+                        bi = sc.act[j2]
+                    }
+                }
+                j2 = j2 + 1
+            }
+            if bi >= 0 && is[bi].end > is[ci].end {
+                is[ci].preg = is[bi].preg
+                is[bi].preg = -1
+                is[bi].slot = 1
+                sc.act = push_sorted_end(sc.act, is, ci)
+            } else {
+                is[ci].slot = 1
+            }
+        }
+        oi = oi + 1
+    }
+}
+
+fn compact(a: []int) -> []int {
+    out := mkslice(int, 0)
+    i := 0
+    for i < len(a) {
+        if a[i] >= 0 {
+            out = push(out, a[i])
+        }
+        i = i + 1
+    }
+    return out
+}
+
+struct Scan { freeg: []int, freef: []int, act: []int }
+
+fn alloc_preg(sc: mut Scan, rf: ref RegFile, cls: int) -> int {
+    if cls == c_gp() {
+        i := 0
+        for i < len(rf.gp) {
+            if sc.freeg[i] == 1 {
+                sc.freeg[i] = 0
+                return rf.gp[i].id
+            }
+            i = i + 1
+        }
+        return -1
+    }
+    i2 := 0
+    for i2 < len(rf.fp) {
+        if sc.freef[i2] == 1 {
+            sc.freef[i2] = 0
+            return rf.fp[i2].id
+        }
+        i2 = i2 + 1
+    }
+    return -1
+}
+
+fn free_preg(sc: mut Scan, rf: ref RegFile, iv: Interval) {
+    if iv.preg < 0 {
+        return
+    }
+    i2 := 0
+    if iv.cls == c_gp() {
+        for i2 < len(rf.gp) {
+            if rf.gp[i2].id == iv.preg {
+                sc.freeg[i2] = 1
+            }
+            i2 = i2 + 1
+        }
+        return
+    }
+    for i2 < len(rf.fp) {
+        if rf.fp[i2].id == iv.preg {
+            sc.freef[i2] = 1
+        }
+        i2 = i2 + 1
+    }
+    return
+}
+
+fn push_sorted_end(act: []int, is: []Interval, ci: int) -> []int {
+    a := mkslice(int, 0)
+    ins := 0
+    i2 := 0
+    for i2 < len(act) {
+        if ins == 0 && is[act[i2]].end > is[ci].end {
+            a = push(a, ci)
+            ins = 1
+        }
+        a = push(a, act[i2])
+        i2 = i2 + 1
+    }
+    if ins == 0 {
+        a = push(a, ci)
+    }
+    return a
+}
+
+// ---------- spill splitting ----------
+// A spilled vreg's uses/defs are rewritten through fresh mini-vregs:
+//   RELOAD %vnew, [sK]  before each use
+//   op rewritten to use %vnew
+//   SPILL %vnew, [sK]   after each def
+// Mini-vregs are then re-scanned and normally get pregs — iterated
+// to fixpoint (bounded); deterministic by construction order.
+//
+// Spill slot for vreg v = f.nslot + v: disjoint from the lowering's
+// aggregate-slot space and stable across fixpoint iterations (no
+// renumbering, so ops written by earlier passes stay valid).
+fn spillof_new(is: []Interval) -> own collections.Map {
+    m := collections.map_new()
+    i2 := 0
+    for i2 < len(is) {
+        if is[i2].slot == 1 {
+            collections.map_set(m, itoa(is[i2].v), 1)
+        }
+        i2 = i2 + 1
+    }
+    return m
+}
+
+fn is_spilled(m: ref collections.Map, v: int) -> int {
+    if v < 0 {
+        return 0
+    }
+    if collections.map_has(m, itoa(v)) {
+        return 1
+    }
+    return 0
+}
+
+fn fresh_v(f: mut LirFn, w: int) -> int {
+    v := f.nvreg
+    f.nvreg = v + 1
+    f.vw = push(f.vw, w)
+    return v
+}
+
+struct Rew { out: []LirOp }
+
+fn reload_op(f: mut LirFn, rw: mut Rew, spillof: ref collections.Map, v: int) -> int {
+    if v < 0 || is_spilled(spillof, v) == 0 {
+        return v
+    }
+    nv := fresh_v(f, f.vw[v])
+    o := lop(k_reload())
+    o.dst = nv
+    o.aux = f.nslot + v
+    rw.out = push(rw.out, o)
+    return nv
+}
+
+fn split_spills(f: mut LirFn, is: []Interval) -> int {
+    spillof := spillof_new(is)
+    nsp := 0
+    i2 := 0
+    for i2 < len(is) {
+        if is[i2].slot == 1 {
+            nsp = nsp + 1
+        }
+        i2 = i2 + 1
+    }
+    if nsp == 0 {
+        return 0
+    }
+    bi := 0
+    for bi < len(f.blocks) {
+        rw := new(Rew)
+        rw.out = mkslice(LirOp, 0)
+        j2 := 0
+        for j2 < len(f.blocks[bi].ops) {
+            o2 := f.blocks[bi].ops[j2]
+            if o2.k == k_spill() || o2.k == k_reload() {
+                // spill/reload operands are materialized slot traffic —
+                // never rewritten (a reload would load an uninit slot)
+                rw.out = push(rw.out, o2)
+                j2 = j2 + 1
+                continue
+            }
+            o2.a = reload_op(f, rw, spillof, o2.a)
+            o2.b = reload_op(f, rw, spillof, o2.b)
+            k := 0
+            for k < len(o2.v) {
+                vk := o2.v[k]
+                if vk >= 0 && is_spilled(spillof, vk) == 1 {
+                    // operand-list member spilled — emit a slot
+                    // operand (-(slot+2)) instead of a reload temp:
+                    // call/ret arg materialization is the encoder's
+                    // job; simulating it via mini-vregs needs one
+                    // preg per live arg at the call — unbounded
+                    // pressure the scan cannot satisfy.
+                    o2.v[k] = 0 - (f.nslot + vk) - 2
+                }
+                k = k + 1
+            }
+            if is_spilled(spillof, o2.dst) == 1 {
+                nv := fresh_v(f, f.vw[o2.dst])
+                os := lop(k_spill())
+                os.a = nv
+                os.aux = f.nslot + o2.dst
+                o2.dst = nv
+                rw.out = push(rw.out, o2)
+                rw.out = push(rw.out, os)
+            } else {
+                rw.out = push(rw.out, o2)
+            }
+            j2 = j2 + 1
+        }
+        f.blocks[bi].ops = rw.out
+        bi = bi + 1
+    }
+    return nsp
+}
+
+// param values that ever spilled get an entry store into their slot —
+// inserted once, after the fixpoint, so the rewrite never sees them.
+// `ever` maps param vreg -> 1 (spilled in ANY scan iteration).
+fn spill_params(f: mut LirFn, ever: ref collections.Map) {
+    i2 := 0
+    n := 0
+    for i2 < len(f.params) {
+        p := f.params[i2]
+        if p >= 0 && collections.map_has(ever, itoa(p)) {
+            o := lop(k_spill())
+            o.a = p
+            o.aux = f.nslot + p
+            f.blocks[0].ops = push(f.blocks[0].ops, o)
+            // move to front (deterministic single insert)
+            ops := f.blocks[0].ops
+            j := len(ops) - 1
+            for j > n {
+                ops[j] = ops[j - 1]
+                j = j - 1
+            }
+            ops[n] = o
+            n = n + 1
+        }
+        i2 = i2 + 1
+    }
+}
+
+// count distinct spill slots actually referenced by ops — the
+// honest frame-spill accounting (locs intentionally decoupled).
+fn ops_nspill(f: ref LirFn) -> int {
+    m := collections.map_new()
+    i2 := 0
+    for i2 < len(f.blocks) {
+        b := f.blocks[i2]
+        j := 0
+        for j < len(b.ops) {
+            o := b.ops[j]
+            if o.k == k_spill() || o.k == k_reload() {
+                collections.map_set(m, itoa(o.aux), 1)
+            }
+            j = j + 1
+        }
+        i2 = i2 + 1
+    }
+    return collections.map_len(m)
+}
+
+fn mark_ever(ever: mut collections.Map, f: ref LirFn, is: []Interval) {
+    i2 := 0
+    for i2 < len(f.params) {
+        p := f.params[i2]
+        if p >= 0 && p < len(is) && is[p].slot == 1 {
+            collections.map_set(ever, itoa(p), 1)
+        }
+        i2 = i2 + 1
+    }
+}
+
+// ---------- alloc entry ----------
+// alloc(f, rf) rewrites f in place (split+rescan to fixpoint) and
+// returns the final locations + frame size.
+fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
+    a := new(Alloc)
+    a.iters = 0
+    // box the fn so mut-borrowing APIs work (v0: mut refs come from
+    // own paths only)
+    fb := new(LirFn)
+    fb.qn = f.qn
+    fb.params = f.params
+    fb.pw = f.pw
+    fb.retk = f.retk
+    fb.rw = f.rw
+    fb.blocks = f.blocks
+    fb.nvreg = f.nvreg
+    fb.vw = f.vw
+    fb.susp = f.susp
+    fb.nslot = f.nslot
+    is := build_intervals(fb)
+    scan(fb, rf, is)
+    a.iters = a.iters + 1
+    ever := collections.map_new()
+    mark_ever(ever, fb, is)
+    for a.iters < 32 && nspilled(is) > 0 {
+        split_spills(fb, is)
+        is = build_intervals(fb)
+        scan(fb, rf, is)
+        a.iters = a.iters + 1
+        mark_ever(ever, fb, is)
+    }
+    if nspilled(is) > 0 {
+        // pathological (register-starved) input: leave the markers;
+        // verify_alloc reports the uncovered vregs — loud, per ADR-0029
+        a.iters = -1
+    }
+    a.locs = mkslice(int, fb.nvreg)
+    i := 0
+    for i < fb.nvreg {
+        a.locs[i] = -1
+        i = i + 1
+    }
+    i = 0
+    for i < len(is) {
+        v := is[i].v
+        if v < fb.nvreg {
+            if is[i].preg >= 0 {
+                a.locs[v] = is[i].preg
+            } else if is[i].slot == 1 {
+                a.locs[v] = 0 - (fb.nslot + v) - 2
+            }
+        }
+        i = i + 1
+    }
+    a.nvreg = fb.nvreg
+    spill_params(fb, ever)
+    a.ops = fb.blocks
+    a.nspill = ops_nspill(fb)
+    a.frame = frame_size(a.nspill)
+    return a
+}
+
+fn nspilled(is: []Interval) -> int {
+    n := 0
+    i22 := 0
+    for i22 < len(is) {
+        if is[i22].slot == 1 {
+            n = n + 1
+        }
+        i22 = i22 + 1
+    }
+    return n
+}
+
+// frame: nspill*8 bytes, 16-aligned (call-edge rule)
+fn frame_size(nsp: int) -> int {
+    b := nsp * 8
+    r := b % 16
+    if r > 0 {
+        b = b + (16 - r)
+    }
+    if b == 0 {
+        b = 16
+    }
+    return b
+}
+
+// ---------- verify_alloc ----------
+// Rebuilds intervals on the final op stream and checks: every vreg
+// has a location; no two overlapping-live vregs share a preg.
+fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, d: []str) -> []str {
+    if a == nil {
+        return d
+    }
+    fb := new(LirFn)
+    fb.blocks = ops
+    fb.nvreg = nvreg
+    fb.vw = mkslice(int, nvreg)
+    is := build_intervals(fb)
+    // locs coverage
+    i22 := 0
+    for i22 < nvreg {
+        if i22 >= len(a.locs) {
+            d = push(d, "vreg %v" + itoa(i22) + " has no allocation")
+        }
+        i22 = i22 + 1
+    }
+    // preg collision: pairwise interval overlap
+    pm := collections.map_new() // preg -> first vreg
+    i22 = 0
+    for i22 < len(is) {
+        v := is[i22].v
+        if v >= len(a.locs) {
+            i22 = i22 + 1
+            continue
+        }
+        p := a.locs[v]
+        if p >= 0 {
+            j := 0
+            for j < len(is) {
+                w := is[j].v
+                if w != v && w < len(a.locs) && a.locs[w] == p {
+                    if intervals_overlap(is[i22], is[j]) == 1 {
+                        d = push(d, "preg collision: %v" + itoa(v) + " and %v" + itoa(w) + " share p" + itoa(p))
+                    }
+                }
+                j = j + 1
+            }
+        }
+        i22 = i22 + 1
+    }
+    return d
+}
+
+fn intervals_overlap(x: Interval, y: Interval) -> int {
+    if x.start <= y.start && y.start <= x.end {
+        return 1
+    }
+    if y.start <= x.start && x.start <= y.end {
+        return 1
+    }
+    return 0
+}

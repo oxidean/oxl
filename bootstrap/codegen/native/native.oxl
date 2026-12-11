@@ -1,0 +1,150 @@
+package native
+
+// package surface: emit_lir is the dev-driver hook
+// (`--emit lir`); verify_lir is the phase-1 invariant oracle —
+// the "compiler for the compiler" in absence of object bytes.
+import "oxl/bootstrap/check"
+
+// ---------- lirverify ----------
+// Walks a LirFn (pre- or post-allocation) asserting the invariants
+// the encoders will rely on. Returns diagnostic strings; an empty
+// slice means the fn is well-formed.
+fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc) -> []str {
+    d := mkslice(str, 0)
+    // 1. block id sanity + edge consistency
+    i := 0
+    for i < len(ops) {
+        b := ops[i]
+        if b.id != i {
+            d = push(d, "b" + itoa(i) + ": id " + itoa(b.id) + " != position")
+        }
+        j := 0
+        for j < len(b.succ) {
+            s := b.succ[j]
+            if s < 0 || s >= len(ops) {
+                d = push(d, "b" + itoa(i) + ": succ " + itoa(s) + " out of range")
+            } else {
+                // pred must contain i
+                k := 0
+                ok := 0
+                for k < len(ops[s].pred) {
+                    if ops[s].pred[k] == i {
+                        ok = 1
+                    }
+                    k = k + 1
+                }
+                if ok == 0 {
+                    d = push(d, "b" + itoa(i) + "->b" + itoa(s) + ": missing pred")
+                }
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    // 2. reachability from b0
+    seen := mkslice(int, len(ops))
+    wl := mkslice(int, 0)
+    if len(ops) > 0 {
+        wl = push(wl, 0)
+        seen[0] = 1
+    }
+    for len(wl) > 0 {
+        b2 := wl[len(wl) - 1]
+        wl = wl[0:len(wl) - 1]
+        j2 := 0
+        for j2 < len(ops[b2].succ) {
+            s2 := ops[b2].succ[j2]
+            if s2 >= 0 && s2 < len(ops) && seen[s2] == 0 {
+                seen[s2] = 1
+                wl = push(wl, s2)
+            }
+            j2 = j2 + 1
+        }
+    }
+    i = 0
+    for i < len(ops) {
+        if seen[i] == 0 && len(ops[i].ops) > 0 {
+            d = push(d, "b" + itoa(i) + ": unreachable non-empty block")
+        }
+        i = i + 1
+    }
+    // 3. op-level checks: vreg ids in range, terminators last
+    i = 0
+    for i < len(ops) {
+        b3 := ops[i]
+        j3 := 0
+        for j3 < len(b3.ops) {
+            o := b3.ops[j3]
+            if o.dst >= nvreg || o.a >= nvreg || o.b >= nvreg {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": vreg out of range")
+            }
+            k5 := 0
+            for k5 < len(o.v) {
+                if o.v[k5] >= nvreg {
+                    d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": operand vreg out of range")
+                }
+                k5 = k5 + 1
+            }
+            if j3 < len(b3.ops) - 1 && (o.k == k_ret() || o.k == k_bra()) {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": terminator not last")
+            }
+            j3 = j3 + 1
+        }
+        i = i + 1
+    }
+    // 4. allocation invariants (post-alloc only)
+    if a != nil {
+        d = verify_alloc(ops, nvreg, a, d)
+    }
+    return d
+}
+
+// ---------- emit_lir ----------
+// `--emit lir` — deterministic dump; `--alloc` folds allocation into
+// the dump when the flag string carries it.
+fn emit_lir(r: own check.CkRes, testm: int, only: str) -> str {
+    p := lower(r, testm, only)
+    return dump_lir(p)
+}
+
+// allocation map for one fn: `%vN -> pK` or `%vN -> [sK]` per vreg
+fn dump_alloc(f: LirFn, a: ref Alloc) -> str {
+    w := mkslice(str, 0)
+    w = wapp(w, "alloc " + f.qn + ": frame=" + itoa(a.frame) + " nspill=" + itoa(a.nspill) + " iters=" + itoa(a.iters))
+    i := 0
+    for i < len(a.locs) {
+        lc := a.locs[i]
+        if lc >= 0 {
+            w = wapp(w, "  %v" + itoa(i) + " -> p" + itoa(lc))
+        } else if lc <= -2 {
+            w = wapp(w, "  %v" + itoa(i) + " -> [s" + itoa(0 - lc - 2) + "]")
+        } else {
+            w = wapp(w, "  %v" + itoa(i) + " -> dead")
+        }
+        i = i + 1
+    }
+    return ljoin(w, "\n")
+}
+
+// `--emit lir-alloc`: lower + allocate over a synthetic RegFile +
+// verify, then dump with locations annotated.
+fn emit_lir_alloc(r: own check.CkRes, testm: int, only: str) -> str {
+    p := lower(r, testm, only)
+    rf := synth_regfile()
+    w := dump_hdr(p)
+    i := 0
+    for i < len(p.fns) {
+        a := alloc(p.fns[i], rf)
+        w = wapp(w, dump_fn(p.fns[i]))
+        w = wapp(w, dump_alloc(p.fns[i], a))
+        ds := verify_lir(a.ops, a.nvreg, a)
+        j := 0
+        for j < len(ds) {
+            w = wapp(w, "verify: " + ds[j])
+            j = j + 1
+        }
+        i = i + 1
+    }
+    w = dump_diags(p, w)
+    return ljoin(w, "\n") + "\n"
+}

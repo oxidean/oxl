@@ -154,8 +154,9 @@ sect() {
     sect_i=$((sect_i + 1))
     echo "== $1 =="
     [ -r /proc/meminfo ] || return 0
+    local mem dsk
     mem=$(awk '/MemAvailable/{printf "%.1fG", $2/1048576}' /proc/meminfo)
-    dsk=$(df -kP . | awk 'END{printf "%.1fG", $4/1048576}')
+    dsk=$(df -kP . 2>/dev/null | awk 'END{printf "%.1fG", $4/1048576}' || true)
     echo "  [sect $sect_i · mem $mem avail · disk $dsk free]"
 }
 

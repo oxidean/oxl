@@ -31,13 +31,16 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
-          [ "$ATTEMPT" -lt 3 ] || {
+          [ "${ATTEMPT:-99}" -lt 3 ] || {
             echo "attempt $ATTEMPT already auto-retried — leaving for a human"
             exit 0
           }
+          # a leg that dies before its first step reports steps:null —
+          # count it as dead alongside unconcluded steps
           dead=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" \
-            --jq '[.jobs[] | select(.conclusion == "failure")
-                   | .steps[] | select(.conclusion == null)] | length')
+            --jq '([.jobs[] | select(.conclusion == "failure" and .steps == null)] | length)
+                  + ([.jobs[] | select(.conclusion == "failure") | (.steps // [])[]
+                      | select(.conclusion == null)] | length)')
           if [ "${dead:-0}" -eq 0 ]; then
             echo "every failed leg concluded its steps — real failure, not runner loss"
             exit 0

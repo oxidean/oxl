@@ -34,9 +34,16 @@ fn wildfirst(n: int) -> int {
     }
 }
 
+fn bindv(n: int) -> int {
+    return match n {
+        v => v + 1
+    }
+}
+
 fn main() {
     println(cls(0))
     println(itoa(smatch("yes")))
     println(itoa(wildfirst(2)))
     println(itoa(bmatch(0)))
+    println(itoa(bindv(3)))
 }

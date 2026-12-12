@@ -111,10 +111,19 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str
             }
             k5 := 0
             for k5 < len(o.v) {
+                if o.v[k5] == -1 {
+                    d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": operand unset")
+                }
                 if o.v[k5] >= nvreg {
                     d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": operand vreg out of range")
                 }
+                if a != nil && o.v[k5] <= -2 && 0 - o.v[k5] - 2 >= len(a.slota) {
+                    d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": slot operand out of range")
+                }
                 k5 = k5 + 1
+            }
+            if a != nil && (o.dst <= -2 && 0 - o.dst - 2 >= len(a.slota) || o.a <= -2 && 0 - o.a - 2 >= len(a.slota) || o.k != k_brc() && o.b <= -2 && 0 - o.b - 2 >= len(a.slota)) {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": slot operand out of range")
             }
             if j3 < len(b3.ops) - 1 && (o.k == k_ret() || o.k == k_bra() || o.k == k_brc()) {
                 d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": terminator not last")

@@ -213,6 +213,8 @@ struct L {
     evi: int, // levar variant index
     cw_seen: own collections.Map, // closure-capture dedup
     cw_out: []str, // closure-capture accumulator
+    cw_bcnt: own collections.Map, // body-local bind counts (capture walk)
+    cw_blog: []str, // bind log — "" sentinels mark scope entries
     nclos: int, // monotonic closure counter — prog.fns only grows
     // after lfn returns, so len(prog.fns) collides across closures
     // of one fn (F17)

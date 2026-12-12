@@ -92,6 +92,8 @@ fn test_lir_match() {
     testing.expect(strings.contains(bout, "cv %v"), "byte match scrutinee widened")
     testing.expect(strings.contains(bout, "cmp.eq %v"), "byte match comparison present")
     testing.expect(preendline(bout, "cmp.eq %v", " w64"), "byte literal comparison at common width")
+    vout := fnsub(out, "fn bindv(")
+    testing.expect(preendline(vout, "mov %v", " w64"), "scalar pattern bind copies scrutinee")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "match")
@@ -99,10 +101,12 @@ fn test_lir_match() {
 
 fn test_lir_spill() {
     out := native.emit_lir_alloc(ckfx("spill.oxl"), 0, "")
-    testing.expect(strings.contains(out, "spill %v"), "spill op")
-    testing.expect(strings.contains(out, "reload %v"), "reload op")
-    testing.expect(strings.contains(out, "[s"), "slot operand")
-    testing.expect(strings.contains(out, "nspill="), "spill accounting")
+    // scope to many()'s dump — a spill/reload in main must not satisfy
+    mout := fnsub(out, "fn many(")
+    testing.expect(strings.contains(mout, "spill %v"), "spill op")
+    testing.expect(strings.contains(mout, "reload %v"), "reload op")
+    testing.expect(strings.contains(mout, "[s"), "slot operand")
+    testing.expect(strings.contains(allocsub(out, "alloc many:"), "nspill="), "spill accounting")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "spill")
@@ -234,6 +238,7 @@ fn test_lir_defer() {
     testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
     testing.expect(strings.contains(out, "deferr 2\n  ret"), "work drain precedes ret")
     testing.expect(strings.contains(out, "deferr 1\n  ret"), "loopdef drain precedes ret")
+    testing.expect(strings.contains(out, "deferp rt_println_str"), "deferred builtin carries rt specialization")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "defer")
 }

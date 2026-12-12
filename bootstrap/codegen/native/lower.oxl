@@ -660,24 +660,37 @@ fn lbuiltin_passthrough(n: str) -> int {
     return 0
 }
 
-// print/println pick rt_<name>_<i64,str,f64> by arg type (C-lane rule)
+// rt symbol a builtin call maps to — print/println pick
+// rt_<name>_<i64,str,f64> by arg type (C-lane rule), passthrough
+// names carry straight to rt_<n>; builtins with bespoke lowering
+// (assert, mkslice, ...) keep their own name as the contract.
+fn lrt_bname(lx: mut L, n: str, args: ref parser.NList) -> str {
+    if n == "print" || n == "println" {
+        sfx := "i64"
+        t := check.t_unk(lx.ck)
+        if args != nil {
+            t = ldt(lx.ck, lty(lx, args.v))
+        }
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_str() {
+            sfx = "str"
+        }
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_float() {
+            sfx = "f64"
+        }
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_cstr() {
+            sfx = "str"
+        }
+        return "rt_" + n + "_" + sfx
+    }
+    if lbuiltin_passthrough(n) == 1 {
+        return "rt_" + n
+    }
+    return n
+}
+
 fn lbuiltin_print(lx: mut L, n: str, args: ref parser.NList, argv: []int) -> int {
-    sfx := "i64"
-    t := check.t_unk(lx.ck)
-    if args != nil {
-        t = ldt(lx.ck, lty(lx, args.v))
-    }
-    if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_str() {
-        sfx = "str"
-    }
-    if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_float() {
-        sfx = "f64"
-    }
-    if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_cstr() {
-        sfx = "str"
-    }
     o := lop(k_call())
-    o.s = "rt_" + n + "_" + sfx
+    o.s = lrt_bname(lx, n, args)
     o.v = argv
     o.aux = 0
     lemit(lx, o)
@@ -1082,6 +1095,9 @@ fn laddr(lx: mut L, e: ref parser.Node) -> int {
             ot := ldt(lx.ck, lty(lx, obj))
             off := 0
             fl := lsfields(lx.ck, ot)
+            if fl == nil {
+                ldiag(lx, "field `" + name + "` has no layout")
+            }
             if fl != nil {
                 off = lfoff(lx.ck, fl, name)
             }
@@ -1799,6 +1815,11 @@ fn lexpr_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
     off := 0
     ft := check.t_unk(lx.ck)
     fl := lsfields(lx.ck, ot)
+    if fl == nil {
+        // enum/iface/primitive receiver — `.N` payload or method
+        // access aliases the base address without this diag
+        ldiag(lx, "field `" + name + "` has no layout on its receiver type")
+    }
     if fl != nil {
         off = lfoff(lx.ck, fl, name)
         for fl != nil {
@@ -2256,11 +2277,17 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
             if p >= 0 {
                 vn = substr(path, p + 1, len(path))
             }
+            if isenum == 0 {
+                ldiag(lx, "match arm: variant pattern `" + vn + "` on non-enum scrutinee")
+                lx.cur = next
+                return
+            }
             vfields := levar(lx, st, vn)
             vi := lx.evi
             if vi < 0 {
                 ldiag(lx, "match arm: unknown variant `" + vn + "`")
-                vi = 0
+                lx.cur = next
+                return
             }
             tag := lload(lx, sv, 0, w32())
             tv := limm(lx, vi, w32())
@@ -2373,7 +2400,12 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
                 lcopy(lx, sa, sv, lsize(lx.ck, st))
                 lbind(lx, name, st, s2, 1)
             } else {
-                lbind(lx, name, st, sv, 0)
+                // scalar scrutinee — bind the name to a fresh copy
+                // like the C lane's frame-slot bind: writes through
+                // the binding must not mutate the scrutinee
+                db := lnewv(lx, fw2)
+                lmov(lx, db, sv, fw2)
+                lbind(lx, name, st, db, 0)
             }
             lmatch_body(lx, body, dst, dstw, rtsz)
             lpop(lx)
@@ -2468,7 +2500,7 @@ fn lexpr_closure(lx: mut L, params: ref parser.NList, body: ref parser.Node) -> 
     o := lop(k_clos())
     o.s = cn
     o.v = mkslice(int, 0)
-    caps := lclos_uses(lx, body)
+    caps := lclos_uses(lx, body, params)
     i := 0
     for i < len(caps) {
         loc := lfind(lx, caps[i])
@@ -2489,13 +2521,124 @@ fn lexpr_closure(lx: mut L, params: ref parser.NList, body: ref parser.Node) -> 
     return d2
 }
 
-// collect unique Name strings in a subtree (bounded walk — capture
-// analysis is representation-level in phase 1)
-fn lclos_uses(lx: mut L, n: ref parser.Node) -> []str {
+// collect unique free-Name strings in a subtree — the clos op's
+// capture contract. Names bound inside the body (lets, destructures,
+// match-arm binds, nested params) are tracked per scope so they are
+// never reported as captures; the closure's own params are seeded
+// bound by the caller for the same reason.
+fn lclos_uses(lx: mut L, n: ref parser.Node, params: ref parser.NList) -> []str {
     lx.cw_seen = collections.map_new()
     lx.cw_out = mkslice(str, 0)
+    lx.cw_bcnt = collections.map_new()
+    lx.cw_blog = mkslice(str, 0)
+    lclos_scope(lx)
+    pl := params
+    for pl != nil {
+        match pl.v {
+            parser.Node.Param{name} => {
+                lclos_bind(lx, name)
+            }
+            _ => {
+            }
+        }
+        pl = pl.next
+    }
     lclos_walk(lx, n)
     return lx.cw_out
+}
+
+// bound-name scoping for the capture walk: cw_blog records binds in
+// order with "" sentinels between scopes; unwinding to a sentinel
+// decrements each name's count so a binding dies with its scope.
+fn lclos_scope(lx: mut L) {
+    lx.cw_blog = push(lx.cw_blog, "")
+}
+
+fn lclos_unscope(lx: mut L) {
+    for len(lx.cw_blog) > 0 {
+        n := lx.cw_blog[len(lx.cw_blog) - 1]
+        lx.cw_blog = lx.cw_blog[0:len(lx.cw_blog) - 1]
+        if len(n) == 0 {
+            return
+        }
+        [c, e] = collections.map_get(lx.cw_bcnt, n)
+        if e == nil && c > 1 {
+            collections.map_set(lx.cw_bcnt, n, c - 1)
+        } else {
+            collections.map_set(lx.cw_bcnt, n, 0)
+        }
+    }
+}
+
+fn lclos_bind(lx: mut L, n: str) {
+    if len(n) == 0 || n == "_" {
+        return
+    }
+    c := 0
+    if collections.map_has(lx.cw_bcnt, n) {
+        [v, e] = collections.map_get(lx.cw_bcnt, n)
+        if e == nil {
+            c = v
+        }
+    }
+    collections.map_set(lx.cw_bcnt, n, c + 1)
+    lx.cw_blog = push(lx.cw_blog, n)
+}
+
+fn lclos_bound(lx: mut L, n: str) -> int {
+    if !collections.map_has(lx.cw_bcnt, n) {
+        return 0
+    }
+    [v, e] = collections.map_get(lx.cw_bcnt, n)
+    if e == nil && v > 0 {
+        return 1
+    }
+    return 0
+}
+
+// comma-joined destructure names — bind each
+fn lclos_bind_names(lx: mut L, names: str) {
+    nn := names
+    for len(nn) > 0 {
+        ci := find(nn, ",")
+        if ci < 0 {
+            lclos_bind(lx, nn)
+            return
+        }
+        lclos_bind(lx, substr(nn, 0, ci))
+        nn = substr(nn, ci + 1, len(nn))
+    }
+}
+
+// seed an arm's pattern binds — Pat/PatBind names bind for the arm
+// body; anything else keeps walking so a const inside a literal
+// pattern still counts as a use
+fn lclos_pat_binds(lx: mut L, pat: ref parser.Node) {
+    if pat == nil {
+        return
+    }
+    match pat {
+        parser.Node.Pat{binds} => {
+            bl := binds
+            for bl != nil {
+                match bl.v {
+                    parser.Node.Name{n} => {
+                        lclos_bind(lx, n)
+                    }
+                    _ => {
+                        lclos_walk(lx, bl.v)
+                    }
+                }
+                bl = bl.next
+            }
+        }
+        parser.Node.PatBind{name} => {
+            lclos_bind(lx, name)
+        }
+        _ => {
+            lclos_walk(lx, pat)
+        }
+    }
 }
 
 fn lclos_walk(lx: mut L, n: ref parser.Node) {
@@ -2505,7 +2648,7 @@ fn lclos_walk(lx: mut L, n: ref parser.Node) {
     match n {
         parser.Node.Name{n} => {
             nm := n
-            if !collections.map_has(lx.cw_seen, nm) {
+            if lclos_bound(lx, nm) == 0 && !collections.map_has(lx.cw_seen, nm) {
                 collections.map_set(lx.cw_seen, nm, 1)
                 lx.cw_out = push(lx.cw_out, nm)
             }
@@ -2531,17 +2674,67 @@ fn lclos_walk(lx: mut L, n: ref parser.Node) {
             lclos_walk(lx, obj)
             lclos_walk(lx, idx)
         }
+        parser.Node.Slice{obj, lo, hi} => {
+            lclos_walk(lx, obj)
+            lclos_walk(lx, lo)
+            lclos_walk(lx, hi)
+        }
+        parser.Node.As{e, ty} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.Lit{obj, fields} => {
+            lclos_walk(lx, obj)
+            fl := fields
+            for fl != nil {
+                match fl.v {
+                    parser.Node.NamedField{val} => {
+                        lclos_walk(lx, val)
+                    }
+                    _ => {
+                        lclos_walk(lx, fl.v)
+                    }
+                }
+                fl = fl.next
+            }
+        }
         parser.Node.Root{items} => {
             for items != nil {
                 lclos_walk(lx, items.v)
                 items = items.next
             }
         }
+        parser.Node.List{items} => {
+            lclos_scope(lx)
+            for items != nil {
+                lclos_walk(lx, items.v)
+                items = items.next
+            }
+            lclos_unscope(lx)
+        }
+        parser.Node.Scope{body} => {
+            lclos_scope(lx)
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
+        parser.Node.Unsafe{body} => {
+            lclos_scope(lx)
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
         parser.Node.ExprStmt{e} => {
             lclos_walk(lx, e)
         }
         parser.Node.Let{name, init} => {
             lclos_walk(lx, init)
+            lclos_bind(lx, name)
+        }
+        parser.Node.Bind{name, init} => {
+            lclos_walk(lx, init)
+            lclos_bind(lx, name)
+        }
+        parser.Node.Let2{names, call} => {
+            lclos_walk(lx, call)
+            lclos_bind_names(lx, names)
         }
         parser.Node.Assign{target, val} => {
             lclos_walk(lx, target)
@@ -2549,12 +2742,87 @@ fn lclos_walk(lx: mut L, n: ref parser.Node) {
         }
         parser.Node.If{cond, then, els} => {
             lclos_walk(lx, cond)
+            lclos_scope(lx)
             lclos_walk(lx, then)
+            lclos_unscope(lx)
+            lclos_scope(lx)
             lclos_walk(lx, els)
+            lclos_unscope(lx)
         }
         parser.Node.For{cond, body} => {
+            lclos_scope(lx)
             lclos_walk(lx, cond)
             lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
+        parser.Node.Match{e, arms} => {
+            lclos_walk(lx, e)
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.MArm{pat, body} => {
+                        lclos_scope(lx)
+                        lclos_pat_binds(lx, pat)
+                        lclos_walk(lx, body)
+                        lclos_unscope(lx)
+                    }
+                    _ => {
+                        lclos_walk(lx, al.v)
+                    }
+                }
+                al = al.next
+            }
+        }
+        parser.Node.Defer{call} => {
+            lclos_walk(lx, call)
+        }
+        parser.Node.Spawn{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.Go{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.GoIn{sc, e} => {
+            lclos_walk(lx, sc)
+            lclos_walk(lx, e)
+        }
+        parser.Node.Select{arms} => {
+            sl := arms
+            for sl != nil {
+                match sl.v {
+                    parser.Node.SArm{ch, bind, ms, body} => {
+                        lclos_scope(lx)
+                        lclos_walk(lx, ch)
+                        lclos_walk(lx, ms)
+                        lclos_bind(lx, bind)
+                        lclos_walk(lx, body)
+                        lclos_unscope(lx)
+                    }
+                    _ => {
+                        lclos_walk(lx, sl.v)
+                    }
+                }
+                sl = sl.next
+            }
+        }
+        parser.Node.Closure{params, body} => {
+            lclos_scope(lx)
+            pl := params
+            for pl != nil {
+                match pl.v {
+                    parser.Node.Param{name} => {
+                        lclos_bind(lx, name)
+                    }
+                    _ => {
+                    }
+                }
+                pl = pl.next
+            }
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
         }
         parser.Node.Ret{vals} => {
             for vals != nil {
@@ -2769,11 +3037,15 @@ fn lstmt_let2(lx: mut L, names: str, call: ref parser.Node) {
     v3 := lexpr(lx, call)
     // the call's second dst lives in the emitted op — re-fetch:
     // convention: k_call() with retk2 put first ret in dst, second in b;
-    // lexpr returned dst. Bind a->dst, b->(op.b of last emitted).
+    // lexpr returned dst. Bind a->dst, b->(op.b of last emitted) — but
+    // only when the trailing op really is the pair-returning call.
     bi := len(lx.f.blocks[lx.cur].ops) - 1
     b := -1
     if bi >= 0 {
-        b = lx.f.blocks[lx.cur].ops[bi].b
+        lo := lx.f.blocks[lx.cur].ops[bi]
+        if lo.k == k_call() {
+            b = lo.b
+        }
     }
     p := find(names, ",")
     n0 := names
@@ -2797,6 +3069,9 @@ fn lstmt_let2(lx: mut L, names: str, call: ref parser.Node) {
     }
     if len(n1) > 0 && b >= 0 {
         lbind(lx, n1, check.t_err(lx.ck), b, 0)
+    }
+    if len(n1) > 0 && b < 0 {
+        ldiag(lx, "let2 destructure: callee produced no pair return — only direct `[T, err]` calls are supported")
     }
 }
 
@@ -2899,8 +3174,14 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             kind := lcallee(lx, f)
             pay := lx.cc_pay
             iv := lx.cc_iv
-            if kind == 0 || kind == 3 {
+            if kind == 0 {
                 o.s = pay
+            }
+            if kind == 3 {
+                // deferred builtin — record the resolved rt symbol
+                // (rt_println_str, not bare println) so the drain
+                // names the specialization it must call
+                o.s = lrt_bname(lx, pay, args)
             }
             if kind == 1 {
                 o.a = iv

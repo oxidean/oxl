@@ -1,0 +1,17 @@
+package main
+
+fn spin(flag: bool) -> int {
+    n := 0
+    for flag {
+        println("tick")
+        n = n + 1
+        if n > 2 {
+            break
+        }
+    }
+    return n
+}
+
+fn main() {
+    println(itoa(spin(true)))
+}

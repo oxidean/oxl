@@ -1,0 +1,3759 @@
+package native
+
+// lowering: checked AST (CkRes items) -> LIR.
+// Scalar locals live in vregs; aggregates live in stack slots.
+// Coverage is explicit: anything not yet lowered emits a loud
+// `lir: unsupported` diag — never a silent drop (spec contract).
+import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/parser"
+
+import "std/collections"
+
+// ---------- ty helpers ----------
+fn ltyi(ck: ref check.Ck, t: int) -> int {
+    if t < 0 || t >= len(ck.tyv) {
+        return t
+    }
+    return ck.tyv[t].i
+}
+
+fn ldt(ck: ref check.Ck, t: int) -> int {
+    for t >= 0 && t < len(ck.tyv) && (ck.tyv[t].k == check.k_own() || ck.tyv[t].k == check.k_ref() || ck.tyv[t].k == check.k_mut()) {
+        t = ck.tyv[t].i
+    }
+    return t
+}
+
+fn lsub(lx: ref L, t: int) -> int {
+    if t < 0 || lx.subst == nil {
+        return t
+    }
+    return check.subst_ty(lx.ck, t, lx.subst)
+}
+
+// ---------- env (name -> loc, scope-gen keyed) ----------
+fn lkey(n: str, gen: int) -> str {
+    return n + "|" + itoa(gen)
+}
+
+fn lgen(lx: ref L) -> int {
+    s := lx.env.scopes
+    if len(s) == 0 {
+        return 0
+    }
+    return s[len(s) - 1].gen
+}
+
+// define name -> vreg or slot in the current scope
+fn lbind(lx: mut L, n: str, t: int, loc: int, isslot: int) {
+    check.env_set(lx.env, n, t, 0, 0)
+    k := lkey(n, lgen(lx))
+    if isslot == 1 {
+        collections.map_set(lx.ls, k, loc)
+    } else {
+        collections.map_set(lx.lv, k, loc)
+    }
+    collections.map_set(lx.lvty, k, t)
+}
+
+// look up name -> encoded loc: >=0 vreg, -(v+2) slot, -1 miss
+fn lfind(lx: mut L, n: str) -> int {
+    s := lx.env.scopes
+    i := len(s) - 1
+    for i >= 0 {
+        k := lkey(n, s[i].gen)
+        if collections.map_has(lx.lv, k) {
+            [v, e] = collections.map_get(lx.lv, k)
+            return v
+        }
+        if collections.map_has(lx.ls, k) {
+            [v, e] = collections.map_get(lx.ls, k)
+            return 0 - v - 2
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn ltyof(lx: mut L, n: str) -> int {
+    s := lx.env.scopes
+    i := len(s) - 1
+    for i >= 0 {
+        k := lkey(n, s[i].gen)
+        if collections.map_has(lx.lvty, k) {
+            [t, e] = collections.map_get(lx.lvty, k)
+            return t
+        }
+        i = i - 1
+    }
+    return -1
+}
+
+fn lpush(lx: mut L) {
+    check.env_push(lx.env)
+}
+
+// pop a scope's env. Defers are fn-scoped (the C lane drains to the
+// fn-entry mark at every return / fn end) — a scope exit does NOT
+// drain. Drain placement is a post-pass: see lfix_defer_returns.
+fn lpop(lx: mut L) {
+    check.env_pop(lx.env)
+}
+
+// ---------- rodata ----------
+fn lrodata(lx: mut L, s: str) -> str {
+    if collections.map_has(lx.prog.romap, s) {
+        [v, e] = collections.map_get(lx.prog.romap, s)
+        return ".Lstr" + itoa(v)
+    }
+    i := len(lx.prog.rodata)
+    lx.prog.rodata = push(lx.prog.rodata, s)
+    collections.map_set(lx.prog.romap, s, i)
+    return ".Lstr" + itoa(i)
+}
+
+// ---------- struct field layout ----------
+// field offset (8-aligned) of `name` in struct/enum-variant fields
+fn lfoff(ck: ref check.Ck, fl: ref check.FList, name: str) -> int {
+    off := 0
+    lx := fl
+    for lx != nil {
+        if lx.v.n == name {
+            return off
+        }
+        sz := lsize(ck, lx.v.t)
+        if sz < 8 {
+            sz = 8
+        }
+        off = off + sz
+        lx = lx.next
+    }
+    return -1
+}
+
+// byte offset of payload/field index under the same max(size,8)
+// layout math lfoff uses. Enum payloads are positional, so the
+// name-based helper cannot serve them.
+fn lfioff(ck: ref check.Ck, fl: ref check.FList, want: int) -> int {
+    off := 0
+    i := 0
+    lx := fl
+    for lx != nil {
+        if i == want {
+            return off
+        }
+        sz := lsize(ck, lx.v.t)
+        if sz < 8 {
+            sz = 8
+        }
+        off = off + sz
+        i = i + 1
+        lx = lx.next
+    }
+    return off
+}
+
+fn lsfields(ck: ref check.Ck, t: int) -> own check.FList {
+    t = ldt(ck, t)
+    if t < 0 || t >= len(ck.tyv) {
+        return nil
+    }
+    ty := ck.tyv[t]
+    if ty.k != check.k_struct() {
+        return nil
+    }
+    [si, e] = collections.map_get(ck.structs, ty.name)
+    if e != nil {
+        return nil
+    }
+    return ck.structsv[si].fields
+}
+
+// enum variant lookup — field list returned; index in lx.evi (-1 miss)
+fn levar(lx: mut L, t: int, vn: str) -> own check.FList {
+    lx.evi = -1
+    t = ldt(lx.ck, t)
+    if t < 0 || t >= len(lx.ck.tyv) {
+        return nil
+    }
+    ty := lx.ck.tyv[t]
+    [ei, e] = collections.map_get(lx.ck.enums, ty.name)
+    if e != nil {
+        return nil
+    }
+    vl := lx.ck.enumsv[ei].vars
+    i := 0
+    for vl != nil {
+        if vl.v.n == vn {
+            lx.evi = i
+            return vl.v.fields
+        }
+        i = i + 1
+        vl = vl.next
+    }
+    return nil
+}
+
+fn llastdot(s: str) -> int {
+    r := -1
+    i := 0
+    for i < len(s) {
+        if byteat(s, i) == 46 {
+            r = i
+        }
+        i = i + 1
+    }
+    return r
+}
+
+fn ltype_exists(ck: ref check.Ck, q: str) -> int {
+    if collections.map_has(ck.structs, q) {
+        return 1
+    }
+    if collections.map_has(ck.enums, q) {
+        return 1
+    }
+    if collections.map_has(ck.ifaces, q) {
+        return 1
+    }
+    return 0
+}
+
+// declared type of a named struct/enum-variant field; unknown when the
+// name is absent so bad input keeps the existing failure edge rather
+// than inventing a width.
+fn lftbyname(ck: ref check.Ck, fl: ref check.FList, name: str) -> int {
+    lx := fl
+    for lx != nil {
+        if lx.v.n == name {
+            return lx.v.t
+        }
+        lx = lx.next
+    }
+    return -1
+}
+
+// ---------- expression typing (pruned xty port) ----------
+fn lty(lx: mut L, e: ref parser.Node) -> int {
+    if e == nil {
+        return check.t_unk(lx.ck)
+    }
+    t := match e {
+        parser.Node.JInt(_) => check.t_int(lx.ck)
+        parser.Node.JFloat(_) => check.tk(lx.ck, check.k_float())
+        parser.Node.JStr(_) => check.t_str(lx.ck)
+        parser.Node.Name{n} => lty_name(lx, n)
+        parser.Node.Call{f, args} => lty_call(lx, f, args)
+        parser.Node.Field{obj, name} => lty_field(lx, obj, name)
+        parser.Node.Lit{obj} => lty_lit(lx, obj)
+        parser.Node.As{ty} => lty_as(lx, ty)
+        parser.Node.Index{obj} => lty_elem(lx, obj)
+        parser.Node.Slice{obj} => lty(lx, obj)
+        parser.Node.Bin{op, l, r} => lty_bin(lx, op, l, r)
+        parser.Node.Un{op, e} => lty_un(lx, op, e)
+        parser.Node.Match{e, arms} => lty_match(lx, e, arms)
+        parser.Node.Closure{params, body} => lty_closure(lx, params, body)
+        _ => check.t_unk(lx.ck)
+    }
+    return t
+}
+
+fn lty_name(lx: mut L, n: str) -> int {
+    if n == "nil" {
+        return check.t_err(lx.ck)
+    }
+    if n == "true" || n == "false" {
+        return check.t_bool(lx.ck)
+    }
+    loc := lfind(lx, n)
+    t := ltyof(lx, n)
+    if loc != -1 && loc != -2 || t >= 0 {
+        if t >= 0 {
+            return t
+        }
+    }
+    if collections.map_has(lx.ck.globals, n) {
+        [gt, e] = collections.map_get(lx.ck.globals, n)
+        return gt
+    }
+    // a fn name used as a value
+    if collections.map_has(lx.ck.fns, n) {
+        [fi, e] = collections.map_get(lx.ck.fns, n)
+        sig := lx.ck.fnsv[fi]
+        if sig.typarams == nil {
+            r1 := sig.ret1
+            if sig.retk == 0 {
+                r1 = check.t_void(lx.ck)
+            }
+            return check.tm(lx.ck, check.k_fn(), -1, sig.params, r1, "")
+        }
+    }
+    return check.t_unk(lx.ck)
+}
+
+fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
+    ft := lty(lx, f)
+    if ft >= 0 && ft < len(lx.ck.tyv) && lx.ck.tyv[ft].k == check.k_fn() {
+        return lx.ck.tyv[ft].r
+    }
+    name := check.callee_name(f)
+    if len(name) == 0 {
+        return check.t_unk(lx.ck)
+    }
+    qn := check.resolve_named(lx.ck, name)
+    if collections.map_has(lx.ck.fns, qn) {
+        [fi, e] = collections.map_get(lx.ck.fns, qn)
+        sig := lx.ck.fnsv[fi]
+        if sig.retk == 0 {
+            return check.t_void(lx.ck)
+        }
+        return lsub(lx, sig.ret1)
+    }
+    if collections.map_has(lx.ck.fns, name) {
+        [fi, e] = collections.map_get(lx.ck.fns, name)
+        sig2 := lx.ck.fnsv[fi]
+        if sig2.retk == 0 {
+            return check.t_void(lx.ck)
+        }
+        return lsub(lx, sig2.ret1)
+    }
+    if lbuiltin_known(name) == 1 {
+        return lty_builtin(lx, name, args)
+    }
+    return check.t_unk(lx.ck)
+}
+
+// resolve mkslice's first type operand once for both the type and
+// lowering paths — the element type must be one authoritative input
+// to allocation stride and indexing layout.
+fn lmkslice_elem(lx: mut L, args: ref parser.NList) -> int {
+    et := check.t_unk(lx.ck)
+    if args != nil {
+        if check.nk(args.v) == 2 || check.nk(args.v) == 9 {
+            an := check.callee_name(args.v)
+            if len(an) > 0 {
+                et = lsub(lx, check.ty_parse(lx.ck, an))
+            }
+        }
+        if check.nk(args.v) == 3 {
+            et = lty_ty(lx, args.v)
+        }
+    }
+    return et
+}
+
+// builtin result types — mirrors the bt each lbuiltin arm assigns.
+// Without this `x := <builtin>(..)` types t_unk: every result took the
+// aggregate slot-copy path, reading a scalar vreg as an address.
+fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
+    if n == "print" || n == "println" || n == "assert" {
+        return check.t_void(lx.ck)
+    }
+    if n == "itoa" || n == "itoh" || n == "substr" {
+        return check.t_str(lx.ck)
+    }
+    if n == "atof" {
+        return check.tk(lx.ck, check.k_float())
+    }
+    if n == "mkslice" {
+        return check.ti(lx.ck, check.k_slice(), lmkslice_elem(lx, args))
+    }
+    if n == "new" {
+        // own<T> — a bare k_own would strip to t_unk under ldt, so
+        // field/method resolution on `new(T)` receivers fell through
+        // to the fn-field arm (indirect call through offset +0)
+        et := lmkslice_elem(lx, args)
+        if et >= 0 {
+            return check.ti(lx.ck, check.k_own(), et)
+        }
+        return check.tk(lx.ck, check.k_own())
+    }
+    if lbuiltin_passthrough(n) == 1 {
+        return check.t_int(lx.ck)
+    }
+    return check.t_unk(lx.ck)
+}
+
+fn lty_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
+    ot := ldt(lx.ck, lty(lx, obj))
+    if ot < 0 || ot >= len(lx.ck.tyv) {
+        return check.t_unk(lx.ck)
+    }
+    fl := lsfields(lx.ck, ot)
+    for fl != nil {
+        if fl.v.n == name {
+            return fl.v.t
+        }
+        fl = fl.next
+    }
+    // enum variant payload access `.0`/`.1` handled by callers
+    return check.t_unk(lx.ck)
+}
+
+fn lty_lit(lx: mut L, obj: ref parser.Node) -> int {
+    name := check.callee_name(obj)
+    if len(name) > 0 {
+        q := check.resolve_named(lx.ck, name)
+        // `E.V` in a literal is the variant constructor, not a type
+        // named E.V. Named-payload variants also carry a structural
+        // descriptor under the constructor name, so the enum check
+        // must win before the exact-name struct lookup. Strip the
+        // terminal variant segment after import resolution and use
+        // the enclosing enum as the literal type; the enum arm below
+        // re-reads the full constructor for the tag.
+        p := llastdot(q)
+        if p > 0 {
+            base := substr(q, 0, p)
+            if collections.map_has(lx.ck.enums, base) {
+                return check.ty_parse(lx.ck, base)
+            }
+        }
+        if ltype_exists(lx.ck, q) == 1 {
+            return check.ty_parse(lx.ck, q)
+        }
+    }
+    return check.t_unk(lx.ck)
+}
+
+fn lty_as(lx: mut L, ty: ref parser.Node) -> int {
+    name := check.callee_name(ty)
+    if len(name) == 0 {
+        return check.t_unk(lx.ck)
+    }
+    q := check.resolve_named(lx.ck, name)
+    t := check.ty_parse(lx.ck, q)
+    if t < 0 {
+        return check.t_unk(lx.ck)
+    }
+    return lsub(lx, t)
+}
+
+fn lty_elem(lx: mut L, obj: ref parser.Node) -> int {
+    ot := ldt(lx.ck, lty(lx, obj))
+    if ot < 0 || ot >= len(lx.ck.tyv) {
+        return check.t_unk(lx.ck)
+    }
+    ty := lx.ck.tyv[ot]
+    if ty.k == check.k_slice() {
+        return ty.i
+    }
+    return check.t_unk(lx.ck)
+}
+
+fn lty_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int {
+    if op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "&&" || op == "||" {
+        return check.t_bool(lx.ck)
+    }
+    lt := lty(lx, lhs)
+    if lt >= 0 {
+        return lt
+    }
+    return lty(lx, r)
+}
+
+fn lty_un(lx: mut L, op: str, e: ref parser.Node) -> int {
+    if op == "!" {
+        return check.t_bool(lx.ck)
+    }
+    if op == "&" || op == "&mut" {
+        // address-of — a mut/ref word over the operand type
+        return check.tk(lx.ck, check.k_mut())
+    }
+    if op == "*" {
+        ot := lty(lx, e)
+        if ot >= 0 && ot < len(lx.ck.tyv) {
+            return lx.ck.tyv[ot].i
+        }
+        return check.t_unk(lx.ck)
+    }
+    return lty(lx, e)
+}
+
+fn lty_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
+    // Arm bodies are expressions; unify on the first arm's type.
+    // Pattern bindings are not otherwise in scope yet, so type the
+    // body inside a temporary scope carrying those binding types
+    // (the locations are irrelevant for typing). The parser wraps a
+    // one-line braced arm in List[ExprStmt]; unwrap that shape too.
+    sraw := lty(lx, sc)
+    st := ldt(lx.ck, sraw)
+    a := arms
+    for a != nil {
+        match a.v {
+            parser.Node.MArm{pat, body} => {
+                if body != nil {
+                    pushed := 0
+                    match pat {
+                        parser.Node.Pat{path, binds} => {
+                            vn := path
+                            pp := llastdot(path)
+                            if pp >= 0 {
+                                vn = substr(path, pp + 1, len(path))
+                            }
+                            vf := levar(lx, st, vn)
+                            lpush(lx)
+                            pushed = 1
+                            bl := binds
+                            pi := 0
+                            for bl != nil {
+                                match bl.v {
+                                    parser.Node.Name{n} => {
+                                        ft := check.t_unk(lx.ck)
+                                        fl := vf
+                                        fj := 0
+                                        for fl != nil {
+                                            if fj == pi {
+                                                ft = fl.v.t
+                                            }
+                                            fj = fj + 1
+                                            fl = fl.next
+                                        }
+                                        lbind(lx, n, ft, 0, 0)
+                                    }
+                                    _ => {
+                                    }
+                                }
+                                pi = pi + 1
+                                bl = bl.next
+                            }
+                        }
+                        parser.Node.PatBind{name} => {
+                            lpush(lx)
+                            pushed = 1
+                            // bind the raw scrutinee type — a `ref`
+                            // scrutinee keeps pointer width here too
+                            lbind(lx, name, sraw, 0, 0)
+                        }
+                        _ => {
+                        }
+                    }
+                    rt := check.t_unk(lx.ck)
+                    match body {
+                        parser.Node.List{items} => {
+                            if items != nil && items.next == nil {
+                                match items.v {
+                                    parser.Node.ExprStmt{e} => {
+                                        rt = lty(lx, e)
+                                    }
+                                    _ => {
+                                        rt = lty(lx, body)
+                                    }
+                                }
+                            } else {
+                                rt = lty(lx, body)
+                            }
+                        }
+                        _ => {
+                            rt = lty(lx, body)
+                        }
+                    }
+                    if pushed == 1 {
+                        lpop(lx)
+                    }
+                    return rt
+                }
+            }
+            _ => {
+            }
+        }
+        a = a.next
+    }
+    return check.t_unk(lx.ck)
+}
+
+fn lty_closure(lx: mut L, params: ref parser.NList, body: ref parser.Node) -> int {
+    return check.tk(lx.ck, check.k_fn())
+}
+
+// ---------- operand emission ----------
+fn limm(lx: mut L, v: int, w: int) -> int {
+    d := lnewv(lx, w)
+    o := lop(k_imm())
+    o.dst = d
+    o.aux = v
+    o.w = w
+    lemit(lx, o)
+    return d
+}
+
+fn lmov(lx: mut L, dst: int, src: int, w: int) {
+    o := lop(k_mov())
+    o.dst = dst
+    o.a = src
+    o.w = w
+    lemit(lx, o)
+}
+
+fn lnewslot(lx: mut L, sz: int) -> int {
+    s := lx.f.nslot
+    lx.f.nslot = s + 1
+    lx.f.slotw = push(lx.f.slotw, sz)
+    return s
+}
+
+fn lslotaddr(lx: mut L, s: int) -> int {
+    d := lnewv(lx, w64())
+    o := lop(k_lea())
+    o.dst = d
+    o.aux = s
+    lemit(lx, o)
+    return d
+}
+
+fn lstore(lx: mut L, addr: int, off: int, v: int, w: int) {
+    o := lop(k_st())
+    o.a = addr
+    o.aux = off
+    o.b = v
+    o.w = w
+    lemit(lx, o)
+}
+
+fn lload(lx: mut L, addr: int, off: int, w: int) -> int {
+    d := lnewv(lx, w)
+    o := lop(k_ld())
+    o.dst = d
+    o.a = addr
+    o.aux = off
+    o.w = w
+    lemit(lx, o)
+    return d
+}
+
+// copy `sz` bytes slot->slot via word ld/st pairs
+fn lcopy(lx: mut L, dst: int, src: int, sz: int) {
+    o := lop(k_copy())
+    o.a = dst
+    o.b = src
+    o.aux = sz
+    lemit(lx, o)
+}
+
+// ---------- builtin calls ----------
+// names that pass straight to rt_<name>(args) unchanged
+fn lbuiltin_passthrough(n: str) -> int {
+    if n == "argc" || n == "len" || n == "byteat" || n == "find" || n == "atoi" || n == "ftoi" || n == "htons" || n == "htonl" || n == "sqlite_exec" || n == "writefile" || n == "sget" || n == "scas" || n == "sadd" || n == "now" || n == "now_ms" || n == "exit" || n == "close" || n == "is_root" || n == "msleep" || n == "sleep" || n == "recv" || n == "send" || n == "try_send" {
+        return 1
+    }
+    return 0
+}
+
+// rt symbol a builtin call maps to — print/println pick
+// rt_<name>_<i64,str,f64> by arg type (C-lane rule), passthrough
+// names carry straight to rt_<n>; builtins with bespoke lowering
+// (assert, mkslice, ...) keep their own name as the contract.
+fn lrt_bname(lx: mut L, n: str, args: ref parser.NList) -> str {
+    if n == "print" || n == "println" {
+        sfx := "i64"
+        t := check.t_unk(lx.ck)
+        if args != nil {
+            t = ldt(lx.ck, lty(lx, args.v))
+        }
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_str() {
+            sfx = "str"
+        }
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_float() {
+            sfx = "f64"
+        }
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_cstr() {
+            sfx = "str"
+        }
+        return "rt_" + n + "_" + sfx
+    }
+    if lbuiltin_passthrough(n) == 1 {
+        return "rt_" + n
+    }
+    return n
+}
+
+// cstr arg -> OxlStr header via rt_str, matching the C lane's
+// `rt_str(a0)` wrap in rt_print*/rt_println* (OxlStr is the 16-byte
+// sret slot; the print symbol's ABI is OxlStr, not char*).
+fn lstr_arg(lx: mut L, n: ref parser.Node, v: int) -> int {
+    t := ldt(lx.ck, lty(lx, n))
+    if t < 0 || t >= len(lx.ck.tyv) || lx.ck.tyv[t].k != check.k_cstr() {
+        return v
+    }
+    o := lop(k_call())
+    o.s = "rt_str"
+    sl := lnewslot(lx, 16)
+    d := lslotaddr(lx, sl)
+    // the sret slot leads v[0], same as aggregate user calls — dst
+    // must NOT carry it: regalloc records dst as a def, and a spill
+    // would alias the slot address with the call's return value
+    o.v = push(mkslice(int, 0), d)
+    o.v = push(o.v, v)
+    o.aux = 1
+    lemit(lx, o)
+    return d
+}
+
+fn lbuiltin_print(lx: mut L, n: str, args: ref parser.NList, argv: []int) -> int {
+    o := lop(k_call())
+    o.s = lrt_bname(lx, n, args)
+    i := 0
+    al := args
+    for al != nil && i < len(argv) {
+        argv[i] = lstr_arg(lx, al.v, argv[i])
+        i = i + 1
+        al = al.next
+    }
+    o.v = argv
+    o.aux = 0
+    lemit(lx, o)
+    return -1
+}
+
+// conditional trap: k_trap carries the boolean guard in a and the
+// runtime trap code in aux. Execution continues only when the guard
+// is true; the encoder's false edge calls rt_trap(aux). This keeps
+// bounds/assert failure explicit without inventing an rt_assert symbol.
+fn ltrap(lx: mut L, cond: int, code: int) {
+    o := lop(k_trap())
+    o.a = cond
+    o.aux = code
+    lemit(lx, o)
+}
+
+fn lcmpop(lx: mut L, op: str, a: int, b: int) -> int {
+    c := lnewv(lx, w8())
+    o := lop(k_cmp())
+    o.dst = c
+    o.a = a
+    o.b = b
+    o.w = w64()
+    o.s = op
+    lemit(lx, o)
+    return c
+}
+
+fn land(lx: mut L, a: int, b: int) -> int {
+    d := lnewv(lx, w8())
+    o := lop(k_bin())
+    o.s = "and"
+    o.w = w8()
+    o.dst = d
+    o.a = a
+    o.b = b
+    lemit(lx, o)
+    return d
+}
+
+// `assert` — rt surface is a conditional trap; LIR keeps the op
+fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
+    if name == "print" || name == "println" {
+        lbuiltin_print(lx, name, args, argv)
+        lx.bt = check.t_void(lx.ck)
+        return -1
+    }
+    if name == "assert" {
+        if len(argv) == 0 {
+            ldiag(lx, "assert without a condition")
+        } else {
+            ltrap(lx, argv[0], 3)
+        }
+        lx.bt = check.t_void(lx.ck)
+        return -1
+    }
+    if name == "itoa" || name == "itoh" {
+        // OxlStr is a 16-byte {ptr,len} aggregate — the caller's
+        // header slot leads v[0] (sret), and the result vreg is its
+        // address (the lexpr contract: aggregates return address
+        // vregs). dst must not carry the slot: regalloc records dst
+        // as a def, and a spill would alias it with the return value
+        o2 := lop(k_call())
+        o2.s = "rt_" + name
+        sl := lnewslot(lx, 16)
+        d := lslotaddr(lx, sl)
+        o2.v = push(mkslice(int, 0), d)
+        i2 := 0
+        for i2 < len(argv) {
+            o2.v = push(o2.v, argv[i2])
+            i2 = i2 + 1
+        }
+        o2.aux = 1
+        lemit(lx, o2)
+        lx.bt = check.t_str(lx.ck)
+        return d
+    }
+    if name == "atof" {
+        // rt_atof returns double — f64 vreg + float bt (was grouped
+        // with itoa/itoh: w64 dst + str bt)
+        o26 := lop(k_call())
+        o26.s = "rt_atof"
+        o26.v = argv
+        o26.aux = 1
+        d26 := lnewv(lx, wf64())
+        o26.dst = d26
+        lemit(lx, o26)
+        lx.bt = check.tk(lx.ck, check.k_float())
+        return d26
+    }
+    if name == "mkslice" {
+        // rt_mkslice(n, elemsz) — elem size needs the type arg
+        et := lmkslice_elem(lx, args)
+        sz := lsize(lx.ck, et)
+        // same stride rule as lelem_addr/lexpr_slice: lsize is the
+        // element stride (byte slices index at stride 1 — clamping
+        // to 8 here overstrided the alloc vs the indexer)
+        if sz < 1 {
+            sz = 8
+        }
+        n := limm(lx, 0, w64())
+        if args != nil && args.next != nil {
+            n = lexpr(lx, args.next.v)
+        }
+        sv := limm(lx, sz, w64())
+        o3 := lop(k_call())
+        o3.s = "rt_mkslice"
+        // RtSlice is a 32-byte {ptr,len,cap,heap} struct — the sret
+        // slot leads v[0] like user aggregate calls; the LIR view
+        // keeps {ptr,len,cap}. dst stays unset (see itoa above)
+        sl3 := lnewslot(lx, 32)
+        d2 := lslotaddr(lx, sl3)
+        o3.v = push(mkslice(int, 0), d2)
+        o3.v = push(o3.v, n)
+        o3.v = push(o3.v, sv)
+        o3.aux = 1
+        lemit(lx, o3)
+        lx.bt = check.ti(lx.ck, check.k_slice(), et)
+        return d2
+    }
+    if name == "new" {
+        // new(T) -> rt_alloc_own(sizeof(T))
+        sz2 := 8
+        if args != nil {
+            sn := check.callee_name(args.v)
+            if len(sn) > 0 {
+                q := check.resolve_named(lx.ck, sn)
+                t := check.ty_parse(lx.ck, q)
+                if t >= 0 {
+                    sz2 = lsize(lx.ck, lsub(lx, t))
+                }
+            }
+            if sz2 == 8 {
+                t2 := lty_ty(lx, args.v)
+                if t2 >= 0 {
+                    sz2 = lsize(lx.ck, t2)
+                }
+            }
+        }
+        if sz2 < 8 {
+            sz2 = 8
+        }
+        sv2 := limm(lx, sz2, w64())
+        o4 := lop(k_call())
+        o4.s = "rt_alloc_own"
+        o4.v = push(mkslice(int, 0), sv2)
+        o4.aux = 1
+        d3 := lnewv(lx, w64())
+        o4.dst = d3
+        lemit(lx, o4)
+        lx.bt = check.tk(lx.ck, check.k_own())
+        return d3
+    }
+    if name == "len" && args != nil {
+        lt := ldt(lx.ck, lty(lx, args.v))
+        if lt >= 0 && lt < len(lx.ck.tyv) && lx.ck.tyv[lt].k == check.k_slice() {
+            // slice arg — the header lives in memory; read `.len` at
+            // +8 like the C lane. rt_len's ABI is OxlStr, never a
+            // slice header, so the passthrough below must not take it.
+            lx.bt = check.t_int(lx.ck)
+            return lload(lx, argv[0], 8, w64())
+        }
+    }
+    if lbuiltin_passthrough(name) == 1 {
+        o5 := lop(k_call())
+        o5.s = "rt_" + name
+        o5.v = argv
+        o5.aux = 1
+        d4 := lnewv(lx, w64())
+        o5.dst = d4
+        lemit(lx, o5)
+        lx.bt = check.t_int(lx.ck)
+        return d4
+    }
+    lx.bt = check.t_unk(lx.ck)
+    return -2
+}
+
+// type-node -> tyid (for mkslice/new arg forms)
+fn lty_ty(lx: mut L, n: ref parser.Node) -> int {
+    if n == nil {
+        return check.t_unk(lx.ck)
+    }
+    t := check.ty_parse(lx.ck, check.ty_str(n))
+    if t < 0 {
+        return lty(lx, n)
+    }
+    return lsub(lx, t)
+}
+
+// ---------- expressions ----------
+// returns a vreg: scalars -> value vreg; aggregates -> address vreg
+// pointing at the value's memory.
+fn lexpr(lx: mut L, e: ref parser.Node) -> int {
+    if e == nil {
+        return limm(lx, 0, w64())
+    }
+    v := match e {
+        parser.Node.JInt(v) => lexpr_int(lx, v)
+        parser.Node.JFloat(s) => lexpr_float(lx, s)
+        parser.Node.JStr(s) => lexpr_str(lx, s)
+        parser.Node.Name{n} => lexpr_name(lx, n)
+        parser.Node.Bin{op, l, r} => lexpr_bin(lx, op, l, r)
+        parser.Node.Un{op, e} => lexpr_un(lx, op, e)
+        parser.Node.Call{f, args} => lexpr_call(lx, f, args)
+        parser.Node.Field{obj, name} => lexpr_field(lx, obj, name)
+        parser.Node.Index{obj, idx} => lexpr_index(lx, obj, idx)
+        parser.Node.Slice{obj, lo, hi} => lexpr_slice(lx, obj, lo, hi)
+        parser.Node.Lit{obj, fields} => lexpr_lit(lx, obj, fields)
+        parser.Node.List{items} => lexpr_list(lx, items)
+        parser.Node.As{e, ty} => lexpr_as(lx, e, ty)
+        parser.Node.Match{e, arms} => lexpr_match(lx, e, arms)
+        parser.Node.Closure{params, body} => lexpr_closure(lx, params, body)
+        parser.Node.Ty{f0} => lexpr_tyval(lx)
+        parser.Node.Spawn{e} => lexpr_frame(lx, "spawn", e)
+        parser.Node.SpawnBlocking{e} => lexpr_frame(lx, "spawnb", e)
+        parser.Node.Go{e} => lexpr_frame(lx, "go", e)
+        parser.Node.GoIn{sc, e} => lexpr_goin(lx, sc, e)
+        _ => lexpr_unsupported(lx, e)
+    }
+    return v
+}
+
+fn lexpr_unsupported(lx: mut L, e: ref parser.Node) -> int {
+    ldiag(lx, "unsupported expr node nk" + itoa(check.nk(e)))
+    return limm(lx, 0, w64())
+}
+
+// a type expression in value position is a lowering gap, not a
+// silent zero — diag it so the dump's diags: line flags the miss
+fn lexpr_tyval(lx: mut L) -> int {
+    ldiag(lx, "type expression in value position")
+    return limm(lx, 0, w64())
+}
+
+fn lexpr_frame(lx: mut L, name: str, e: ref parser.Node) -> int {
+    o := lop(k_frame())
+    o.s = name
+    if e != nil {
+        a := lexpr(lx, e)
+        o.v = push(mkslice(int, 0), a)
+    }
+    d := lnewv(lx, w64())
+    o.dst = d
+    lemit(lx, o)
+    return d
+}
+
+fn lexpr_goin(lx: mut L, sc: ref parser.Node, e: ref parser.Node) -> int {
+    o := lop(k_frame())
+    o.s = "goin"
+    o.v = mkslice(int, 0)
+    if sc != nil {
+        o.v = push(o.v, lexpr(lx, sc))
+    }
+    if e != nil {
+        o.v = push(o.v, lexpr(lx, e))
+    }
+    d := lnewv(lx, w64())
+    o.dst = d
+    lemit(lx, o)
+    return d
+}
+
+fn lexpr_int(lx: mut L, v: int) -> int {
+    return limm(lx, v, w64())
+}
+
+fn lexpr_float(lx: mut L, s: str) -> int {
+    d := lnewv(lx, wf64())
+    o := lop(k_fimm())
+    o.dst = d
+    o.s = s
+    lemit(lx, o)
+    return d
+}
+
+// string literal decode — the lexer's Str text carries source
+// escapes raw; rodata needs the decoded bytes, and the length store
+// the decoded length. Mirrors the llvm lane's lunesc: \n \t \r \0
+// decode, any other \<c> drops the backslash and the char survives
+// verbatim (byte-wise copy keeps UTF-8 whole).
+fn nunesc(s: str) -> str {
+    if find(s, "\\") < 0 {
+        return s
+    }
+    // Decoding never grows the literal, so the source length is a
+    // sufficient buffer. Writing through mkbuf/poke8 keeps embedded
+    // NUL bytes length-aware — a host "\0" literal would be truncated
+    // by the C lane's strlen-based string constructor.
+    buf := mkbuf(len(s) + 1)
+    outn := 0
+    i := 0
+    for i < len(s) {
+        c := byteat(s, i)
+        if c == 92 && i + 1 < len(s) {
+            x := byteat(s, i + 1)
+            v := x
+            if x == 110 {
+                v = 10
+            }
+            if x == 116 {
+                v = 9
+            }
+            if x == 114 {
+                v = 13
+            }
+            if x == 48 {
+                v = 0
+            }
+            poke8(buf, outn, v)
+            outn = outn + 1
+            i = i + 2
+        } else {
+            poke8(buf, outn, c)
+            outn = outn + 1
+            i = i + 1
+        }
+    }
+    out := bufstr(buf, outn)
+    rt_free(buf)
+    return out
+}
+
+// string literal -> slot holding {ptr,len}
+fn lexpr_str(lx: mut L, s: str) -> int {
+    d := nunesc(s)
+    nm := lrodata(lx, d)
+    p := lnewv(lx, w64())
+    o := lop(k_leag())
+    o.dst = p
+    o.s = nm
+    lemit(lx, o)
+    sl := lnewslot(lx, 16)
+    a := lslotaddr(lx, sl)
+    lstore(lx, a, 0, p, w64())
+    n := limm(lx, len(d), w64())
+    lstore(lx, a, 8, n, w64())
+    return a
+}
+
+fn lexpr_name(lx: mut L, n: str) -> int {
+    if n == "nil" {
+        return limm(lx, 0, w64())
+    }
+    if n == "true" {
+        return limm(lx, 1, w8())
+    }
+    if n == "false" {
+        return limm(lx, 0, w8())
+    }
+    loc := lfind(lx, n)
+    t := ltyof(lx, n)
+    if loc >= 0 {
+        return loc
+    }
+    if loc <= -2 {
+        return lslotaddr(lx, 0 - loc - 2)
+    }
+    // global or fn value
+    if collections.map_has(lx.ck.globals, n) {
+        [gt, e] = collections.map_get(lx.ck.globals, n)
+        g := lnewv(lx, w64())
+        o := lop(k_leag())
+        o.dst = g
+        o.s = "g:" + n
+        lemit(lx, o)
+        w := lw(lx.ck, gt)
+        if w > 0 && w != wf64() {
+            return lload(lx, g, 0, w)
+        }
+        if w == wf64() {
+            return lload(lx, g, 0, wf64())
+        }
+        return g
+    }
+    if collections.map_has(lx.ck.fns, n) {
+        // fn value -> its address
+        g2 := lnewv(lx, w64())
+        o2 := lop(k_leag())
+        o2.dst = g2
+        o2.s = "fn:" + n
+        lemit(lx, o2)
+        return g2
+    }
+    ldiag(lx, "unresolved name `" + n + "`")
+    return limm(lx, 0, w64())
+}
+
+// ---------- lvalues ----------
+// returns an address vreg for a writable location
+fn laddr(lx: mut L, e: ref parser.Node) -> int {
+    match e {
+        parser.Node.Name{n} => {
+            loc := lfind(lx, n)
+            t := ltyof(lx, n)
+            if loc <= -2 {
+                return lslotaddr(lx, 0 - loc - 2)
+            }
+            if loc >= 0 {
+                // scalar vreg — no address; demote is a lowering bug
+                ldiag(lx, "address taken of vreg local `" + n + "` — should have been slot-demoted")
+                return loc
+            }
+            if collections.map_has(lx.ck.globals, n) {
+                g := lnewv(lx, w64())
+                o := lop(k_leag())
+                o.dst = g
+                o.s = "g:" + n
+                lemit(lx, o)
+                return g
+            }
+            ldiag(lx, "unresolved lvalue `" + n + "`")
+            return limm(lx, 0, w64())
+        }
+        parser.Node.Field{obj, name} => {
+            // pointer-typed receiver (own/ref/mut) — the operand is
+            // already the base address; laddr(obj) would try to take
+            // the vreg's own address. Aggregate values need laddr.
+            rt := lty(lx, obj)
+            ot := ldt(lx.ck, rt)
+            a := 0
+            if lw(lx.ck, rt) > 0 {
+                a = lexpr(lx, obj)
+            } else {
+                a = laddr(lx, obj)
+            }
+            off := 0
+            fl := lsfields(lx.ck, ot)
+            if fl == nil {
+                ldiag(lx, "field `" + name + "` has no layout")
+            }
+            if fl != nil {
+                off = lfoff(lx.ck, fl, name)
+            }
+            if off < 0 {
+                ldiag(lx, "field `" + name + "` has no layout")
+                off = 0
+            }
+            if off == 0 {
+                return a
+            }
+            d := lnewv(lx, w64())
+            o2 := lop(k_bin())
+            o2.s = "add"
+            o2.w = w64()
+            o2.dst = d
+            o2.a = a
+            o2.b = limm(lx, off, w64())
+            lemit(lx, o2)
+            return d
+        }
+        parser.Node.Index{obj, idx} => {
+            return lelem_addr(lx, obj, idx)
+        }
+        parser.Node.Un{op, e} => {
+            if op == "*" {
+                return lexpr(lx, e)
+            }
+            ldiag(lx, "unsupported lvalue unary `" + op + "`")
+            return limm(lx, 0, w64())
+        }
+        _ => {
+            ldiag(lx, "unsupported lvalue node")
+            return limm(lx, 0, w64())
+        }
+    }
+    return limm(lx, 0, w64())
+}
+
+// slice/array element address: base + idx * elemsz
+fn lelem_addr(lx: mut L, obj: ref parser.Node, idx: ref parser.Node) -> int {
+    ot := ldt(lx.ck, lty(lx, obj))
+    et := check.t_unk(lx.ck)
+    if ot >= 0 && ot < len(lx.ck.tyv) && lx.ck.tyv[ot].k == check.k_slice() {
+        et = lx.ck.tyv[ot].i
+    }
+    esz := lsize(lx.ck, et)
+    if esz < 1 {
+        esz = 8
+    }
+    ob := lexpr(lx, obj)
+    // obj is a slice header in memory -> load ptr
+    base := lload(lx, ob, 0, w64())
+    alen := lload(lx, ob, 8, w64())
+    iv := lexpr(lx, idx)
+    // index parity with the C lane: signed 0 <= index < len. Signed
+    // compares also reject malformed negative-length slice headers
+    // instead of treating the length as a huge unsigned bound.
+    zi := limm(lx, 0, w64())
+    cin := land(lx, lcmpop(lx, "ge", iv, zi), lcmpop(lx, "lt", iv, alen))
+    ltrap(lx, cin, 10)
+    sz := limm(lx, esz, w64())
+    sc := lnewv(lx, w64())
+    o := lop(k_bin())
+    o.s = "mul"
+    o.w = w64()
+    o.dst = sc
+    o.a = iv
+    o.b = sz
+    lemit(lx, o)
+    d := lnewv(lx, w64())
+    o = lop(k_bin())
+    o.s = "add"
+    o.w = w64()
+    o.dst = d
+    o.a = base
+    o.b = sc
+    lemit(lx, o)
+    return d
+}
+
+// ---------- bin/un ----------
+fn bincond(op: str, w: int) -> str {
+    if w == w8() || w == w16() {
+        // unsigned compares for byte-ish widths
+        if op == "<" {
+            return "ult"
+        }
+        if op == "<=" {
+            return "ule"
+        }
+        if op == ">" {
+            return "ugt"
+        }
+        if op == ">=" {
+            return "uge"
+        }
+    }
+    if op == "==" {
+        return "eq"
+    }
+    if op == "!=" {
+        return "ne"
+    }
+    if op == "<" {
+        return "lt"
+    }
+    if op == "<=" {
+        return "le"
+    }
+    if op == ">" {
+        return "gt"
+    }
+    if op == ">=" {
+        return "ge"
+    }
+    return "eq"
+}
+
+fn fcond(op: str) -> str {
+    if op == "==" {
+        return "feq"
+    }
+    if op == "!=" {
+        return "fne"
+    }
+    if op == "<" {
+        return "flt"
+    }
+    if op == "<=" {
+        return "fle"
+    }
+    if op == ">" {
+        return "fgt"
+    }
+    if op == ">=" {
+        return "fge"
+    }
+    return "feq"
+}
+
+fn liscmp(op: str) -> bool {
+    return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="
+}
+
+fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int {
+    // short-circuit logic -> blocky 0/1 materialization
+    if op == "&&" || op == "||" {
+        return llogic(lx, op, lhs, r)
+    }
+    lt := lty(lx, lhs)
+    w := lw(lx.ck, lt)
+    dt := ldt(lx.ck, lt)
+    // string ops go through rt_* calls
+    if dt >= 0 && dt < len(lx.ck.tyv) && lx.ck.tyv[dt].k == check.k_str() {
+        return lstr_bin(lx, op, lhs, r)
+    }
+    a := lexpr(lx, lhs)
+    b := lexpr(lx, r)
+    if liscmp(op) {
+        // mixed-width int compares (byte == int) need a common width —
+        // a w8 cmp against a w64 literal only compares the low byte,
+        // so `b == 321` would read `b == 65`. Widen the narrower
+        // operand; same rule as lmatch_lit_cmp. `cv` zero-extends:
+        // byte/bool are the only sub-64 int kinds and both are
+        // unsigned — ordered compares after widening stay correct.
+        rw := lw(lx.ck, lty(lx, r))
+        cw := w
+        if rw > cw {
+            cw = rw
+        }
+        if cw <= w64() {
+            if w < cw {
+                av := lnewv(lx, cw)
+                oc := lop(k_un())
+                oc.s = "cv"
+                oc.w = cw
+                oc.dst = av
+                oc.a = a
+                lemit(lx, oc)
+                a = av
+            }
+            if rw < cw {
+                bv := lnewv(lx, cw)
+                oc2 := lop(k_un())
+                oc2.s = "cv"
+                oc2.w = cw
+                oc2.dst = bv
+                oc2.a = b
+                lemit(lx, oc2)
+                b = bv
+            }
+        }
+        d := lnewv(lx, w8())
+        o := lop(k_cmp())
+        o.dst = d
+        o.a = a
+        o.b = b
+        o.w = cw
+        if cw == wf64() {
+            o.s = fcond(op)
+        } else {
+            o.s = bincond(op, cw)
+        }
+        lemit(lx, o)
+        return d
+    }
+    bn := ""
+    if op == "+" {
+        bn = "add"
+    }
+    if op == "-" {
+        bn = "sub"
+    }
+    if op == "*" {
+        bn = "mul"
+    }
+    if op == "/" {
+        bn = "div"
+        if w == w8() || w == w16() {
+            bn = "udiv"
+        }
+    }
+    if op == "%" {
+        bn = "mod"
+        if w == w8() || w == w16() {
+            bn = "umod"
+        }
+    }
+    if op == "&" {
+        bn = "and"
+    }
+    if op == "|" {
+        bn = "or"
+    }
+    if op == "^" {
+        bn = "xor"
+    }
+    if op == "<<" {
+        bn = "shl"
+    }
+    if op == ">>" {
+        bn = "shr"
+        if w == w8() || w == w16() {
+            bn = "ushr"
+        }
+    }
+    if len(bn) == 0 {
+        ldiag(lx, "unsupported binop `" + op + "`")
+        return limm(lx, 0, w64())
+    }
+    d2 := lnewv(lx, w)
+    if w == wf64() {
+        o2 := lop(k_fbin())
+        o2.s = "f" + bn
+        o2.dst = d2
+        o2.a = a
+        o2.b = b
+        lemit(lx, o2)
+        return d2
+    }
+    o3 := lop(k_bin())
+    o3.s = bn
+    o3.w = w
+    o3.dst = d2
+    o3.a = a
+    o3.b = b
+    lemit(lx, o3)
+    return d2
+}
+
+// && / || — materialize 0/1 through a proper diamond: the true
+// edge writes 1, the false edge 0, both branch to a bare join.
+// (Writing the 1 inside join itself overwrote the false edge —
+// every && / || returned 1.)
+fn llogic(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int {
+    d2 := lnewv(lx, w8())
+    a := lexpr(lx, lhs)
+    tset := lnewb(lx)
+    fset := lnewb(lx)
+    trueset := lnewb(lx)
+    join := lnewb(lx)
+    o3 := lop(k_brc())
+    o3.a = a
+    if op == "&&" {
+        o3.aux = tset
+        o3.b = fset
+        lemit(lx, o3)
+        ledge(lx, lx.cur, tset)
+        ledge(lx, lx.cur, fset)
+    } else {
+        o3.aux = trueset
+        o3.b = tset
+        lemit(lx, o3)
+        ledge(lx, lx.cur, trueset)
+        ledge(lx, lx.cur, tset)
+    }
+    lx.cur = tset
+    b := lexpr(lx, r)
+    o3 = lop(k_brc())
+    o3.a = b
+    o3.aux = trueset
+    o3.b = fset
+    lemit(lx, o3)
+    ledge(lx, lx.cur, trueset)
+    ledge(lx, lx.cur, fset)
+    lx.cur = trueset
+    lmov(lx, d2, limm(lx, 1, w8()), w8())
+    o3 = lop(k_bra())
+    o3.aux = join
+    lemit(lx, o3)
+    ledge(lx, trueset, join)
+    lx.cur = fset
+    lmov(lx, d2, limm(lx, 0, w8()), w8())
+    o3 = lop(k_bra())
+    o3.aux = join
+    lemit(lx, o3)
+    ledge(lx, fset, join)
+    lx.cur = join
+    return d2
+}
+
+fn lstr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int {
+    a := lexpr(lx, lhs)
+    b := lexpr(lx, r)
+    if op == "+" {
+        // OxlStr result — sret slot leads v[0]; dst stays unset so a
+        // spill can't alias the slot address with the return value
+        o3 := lop(k_call())
+        o3.s = "rt_strcat"
+        sl := lnewslot(lx, 16)
+        d2 := lslotaddr(lx, sl)
+        o3.v = push(mkslice(int, 0), d2)
+        o3.v = push(o3.v, a)
+        o3.v = push(o3.v, b)
+        o3.aux = 1
+        lemit(lx, o3)
+        return d2
+    }
+    if op == "==" || op == "!=" {
+        o23 := lop(k_call())
+        o23.s = "rt_streq"
+        o23.v = push(mkslice(int, 0), a)
+        o23.v = push(o23.v, b)
+        o23.aux = 1
+        d22 := lnewv(lx, w8())
+        o23.dst = d22
+        lemit(lx, o23)
+        if op == "!=" {
+            d2 := lnewv(lx, w8())
+            u := lop(k_un())
+            u.s = "not"
+            u.w = w8()
+            u.dst = d2
+            u.a = d22
+            lemit(lx, u)
+            return d2
+        }
+        return d22
+    }
+    o33 := lop(k_call())
+    o33.s = "rt_str_cmp"
+    o33.v = push(mkslice(int, 0), a)
+    o33.v = push(o33.v, b)
+    o33.aux = 1
+    c := lnewv(lx, w64())
+    o33.dst = c
+    lemit(lx, o33)
+    z := limm(lx, 0, w64())
+    d23 := lnewv(lx, w8())
+    co := lop(k_cmp())
+    co.dst = d23
+    co.a = c
+    co.b = z
+    co.w = w64()
+    co.s = bincond(op, w64())
+    lemit(lx, co)
+    return d23
+}
+
+fn lexpr_un(lx: mut L, op: str, e: ref parser.Node) -> int {
+    if op == "&" || op == "&mut" {
+        return laddr(lx, e)
+    }
+    if op == "*" {
+        a := lexpr(lx, e)
+        w := lw(lx.ck, lty_un(lx, op, e))
+        if w == 0 {
+            return a // aggregate deref -> the address is the value
+        }
+        return lload(lx, a, 0, w)
+    }
+    a2 := lexpr(lx, e)
+    if op == "-" {
+        w2 := lw(lx.ck, lty(lx, e))
+        d23 := lnewv(lx, w2)
+        o33 := lop(k_un())
+        if w2 == wf64() {
+            o33.s = "fneg"
+        } else {
+            o33.s = "neg"
+        }
+        o33.w = w2
+        o33.dst = d23
+        o33.a = a2
+        lemit(lx, o33)
+        return d23
+    }
+    if op == "!" {
+        d223 := lnewv(lx, w8())
+        o233 := lop(k_un())
+        o233.s = "not"
+        o233.w = w8()
+        o233.dst = d223
+        o233.a = a2
+        lemit(lx, o233)
+        return d223
+    }
+    if op == "~" {
+        d233 := lnewv(lx, w64())
+        o333 := lop(k_un())
+        o333.s = "bnot"
+        o333.w = w64()
+        o333.dst = d233
+        o333.a = a2
+        lemit(lx, o333)
+        return d233
+    }
+    ldiag(lx, "unsupported unary `" + op + "`")
+    return a2
+}
+
+fn lexpr_as(lx: mut L, e: ref parser.Node, ty: ref parser.Node) -> int {
+    a2 := lexpr(lx, e)
+    want := lty_as(lx, ty)
+    w := lw(lx.ck, want)
+    // `as f64` keeps its float width — downgrading the dst to w64
+    // breaks the f64-producing cv chain
+    d23 := lnewv(lx, w)
+    o33 := lop(k_un())
+    o33.s = "cv"
+    o33.w = w
+    o33.dst = d23
+    o33.a = a2
+    lemit(lx, o33)
+    return d23
+}
+
+// ---------- calls ----------
+// callee resolution -> [kind, payload]:
+//   kind 0 = direct qname, 1 = indirect vreg, 2 = vtab method name,
+//   3 = builtin, -1 = unresolved
+fn lcallee(lx: mut L, f: ref parser.Node) -> int {
+    lx.cc_rag = 0
+    match f {
+        parser.Node.Name{n} => {
+            if collections.map_has(lx.ck.fns, n) {
+                lx.cc_pay = n
+                lx.cc_iv = -1
+                return 0
+            }
+            q := check.resolve_named(lx.ck, n)
+            if collections.map_has(lx.ck.fns, q) {
+                lx.cc_pay = q
+                lx.cc_iv = -1
+                return 0
+            }
+            loc := lfind(lx, n)
+            t := ltyof(lx, n)
+            if loc >= 0 {
+                lx.cc_iv = loc
+                lx.cc_pay = ""
+                return 1
+            }
+            if loc <= -2 {
+                a2 := lslotaddr(lx, 0 - loc - 2)
+                v := lload(lx, a2, 0, w64())
+                lx.cc_iv = v
+                lx.cc_pay = ""
+                return 1
+            }
+            if lbuiltin_known(n) == 1 {
+                lx.cc_pay = n
+                lx.cc_iv = -1
+                return 3
+            }
+            ldiag(lx, "unresolved callee `" + n + "`")
+            lx.cc_iv = -1
+            lx.cc_pay = ""
+            return -1
+        }
+        parser.Node.Field{obj, name} => {
+            // pkg.fn or obj.method
+            cn := check.callee_name(f)
+            if len(cn) > 0 {
+                q2 := check.resolve_named(lx.ck, cn)
+                if collections.map_has(lx.ck.fns, q2) {
+                    lx.cc_pay = q2
+                    lx.cc_iv = -1
+                    return 0
+                }
+                if collections.map_has(lx.ck.fns, cn) {
+                    lx.cc_pay = cn
+                    lx.cc_iv = -1
+                    return 0
+                }
+            }
+            ot := ldt(lx.ck, lty(lx, obj))
+            if ot >= 0 && ot < len(lx.ck.tyv) {
+                mn := lx.ck.tyv[ot].name + "." + name
+                if collections.map_has(lx.ck.fns, mn) {
+                    lx.cc_pay = mn
+                    // direct `T.m` method call — the receiver expr leads
+                    // argv; stash its vreg for lexpr_call (kind 0 has no
+                    // indirect vreg, so cc_iv is free to carry it)
+                    lx.cc_iv = lexpr(lx, obj)
+                    // an aggregate receiver's operand is its storage
+                    // address — defer registration would capture that
+                    // address and replay post-registration writes, so
+                    // lstmt_defer needs to know
+                    if lw(lx.ck, lty(lx, obj)) == 0 {
+                        lx.cc_rag = 1
+                    }
+                    return 0
+                }
+                if lx.ck.tyv[ot].k == check.k_iface() {
+                    lx.cc_pay = name
+                    lx.cc_iv = -1
+                    return 2
+                }
+            }
+            // fn-typed field -> indirect through the address
+            a22 := laddr(lx, f)
+            v2 := lload(lx, a22, 0, w64())
+            lx.cc_iv = v2
+            lx.cc_pay = ""
+            return 1
+        }
+        _ => {
+            v3 := lexpr(lx, f)
+            lx.cc_iv = v3
+            lx.cc_pay = ""
+            return 1
+        }
+    }
+    lx.cc_iv = -1
+    lx.cc_pay = ""
+    return -1
+}
+
+fn lbuiltin_known(n: str) -> int {
+    if lbuiltin_passthrough(n) == 1 {
+        return 1
+    }
+    if n == "print" || n == "println" || n == "assert" || n == "itoa" || n == "atof" || n == "itoh" || n == "mkslice" || n == "new" || n == "push" || n == "append" || n == "substr" || n == "len" || n == "spawn" || n == "exit" {
+        return 1
+    }
+    return 0
+}
+
+// build the inst binding for a generic callee
+fn lcall_bind(lx: mut L, fi: int, args: ref parser.NList) -> own collections.Map {
+    sig := lx.ck.fnsv[fi]
+    if sig.typarams == nil {
+        return nil
+    }
+    bind := collections.map_new()
+    wl := sig.params
+    al := args
+    for al != nil && wl != nil {
+        gt := lsub(lx, lty(lx, al.v))
+        check.bind_vars(lx.ck, wl.v, gt, bind)
+        wl = wl.next
+        al = al.next
+    }
+    tp := sig.typarams
+    for tp != nil {
+        if !collections.map_has(bind, tp.v.n) {
+            collections.map_set(bind, tp.v.n, check.t_int(lx.ck))
+        }
+        tp = tp.next
+    }
+    return bind
+}
+
+// mangled inst name: qn$T1$T2 in typaram order
+fn linst_name(lx: mut L, qn: str, fi: int, bind: ref collections.Map) -> str {
+    sig := lx.ck.fnsv[fi]
+    s := qn
+    tp := sig.typarams
+    for tp != nil {
+        t := check.t_int(lx.ck)
+        if collections.map_has(bind, tp.v.n) {
+            [v, e] = collections.map_get(bind, tp.v.n)
+            t = v
+        }
+        s = s + "$" + check.ty_name(lx.ck, t)
+        tp = tp.next
+    }
+    return s
+}
+
+// builtins whose first arg is a type node — their lbuiltin path
+// re-lowers the args it needs; pre-walking would lexpr the type as
+// a value (spurious unresolved-name diag + dead imm)
+fn lbuiltin_typearg(n: str) -> int {
+    if n == "mkslice" || n == "new" || n == "tdesc" || n == "tqual" || n == "type_of" {
+        return 1
+    }
+    return 0
+}
+
+fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
+    kind := lcallee(lx, f)
+    pay := lx.cc_pay
+    iv := lx.cc_iv
+    if kind == 0 && check.sl_has(lx.ck.susp, pay) {
+        // susp callees lower to frames — a direct call here has no
+        // frame ABI; drop loudly before lowering args/call (P2)
+        ldiag(lx, "call to susp fn `" + pay + "` unsupported — frame lowering is P2")
+        return limm(lx, 0, w64())
+    }
+    argv := mkslice(int, 0)
+    if kind == 0 && iv >= 0 {
+        // dotted `x.m(..)` — the receiver is the implicit first arg;
+        // lcallee stashed its vreg in cc_iv (kind 0 has no indirect)
+        argv = push(argv, iv)
+    }
+    al := args
+    if !(kind == 3 && lbuiltin_typearg(pay) == 1) {
+        for al != nil {
+            argv = push(argv, lexpr(lx, al.v))
+            al = al.next
+        }
+    }
+    if kind == 3 {
+        d23 := lbuiltin(lx, pay, args, argv)
+        if d23 == -2 {
+            ldiag(lx, "unsupported builtin `" + pay + "`")
+            return limm(lx, 0, w64())
+        }
+        return d23
+    }
+    if kind == -1 {
+        return limm(lx, 0, w64())
+    }
+    if kind == 2 {
+        // vtab/interface dispatch — representation op; ABI edge is P2.
+        // Loud per the drop contract until callv is real.
+        ldiag(lx, "interface call `" + pay + "` unsupported — vtab dispatch is P2")
+        o33 := lop(k_callv())
+        o33.s = pay
+        o33.v = argv
+        rt := lty_call(lx, f, args)
+        o33.aux = 1
+        w := lw(lx.ck, rt)
+        d223 := lnewv(lx, w)
+        o33.dst = d223
+        lemit(lx, o33)
+        return d223
+    }
+    retk := 0
+    rt2 := check.t_void(lx.ck)
+    qn := pay
+    if kind == 0 {
+        [fi, e] = collections.map_get(lx.ck.fns, qn)
+        if e == nil {
+            sig := lx.ck.fnsv[fi]
+            retk = sig.retk
+            rt2 = lsub(lx, sig.ret1)
+            if sig.typarams != nil {
+                bind := lcall_bind(lx, fi, args)
+                iname := linst_name(lx, qn, fi, bind)
+                lqueue_inst(lx, iname, fi, bind)
+                qn = iname
+            }
+        }
+    } else {
+        rt2 = lty_call(lx, f, args)
+        // indirect sig retk: fn-typed value — ret1 only; a void result
+        // must not mint a dst (lty_call reports a void tyid for it)
+        if rt2 >= 0 && rt2 < len(lx.ck.tyv) && lx.ck.tyv[rt2].k != check.k_void() {
+            retk = 1
+        }
+    }
+    o233 := lop(0)
+    if kind == 1 {
+        o233 = lop(k_calli())
+        o233.a = iv
+    } else {
+        o233 = lop(k_call())
+        o233.s = qn
+    }
+    o233.v = argv
+    o233.aux = retk
+    w2 := lw(lx.ck, rt2)
+    // void/unknown results get no dst — for indirect calls rt2 is a
+    // void/unk tyid (>=0), which must not mint a hidden sret arg
+    if w2 == 0 && rt2 >= 0 && lx.ck.tyv[rt2].k != check.k_void() && lx.ck.tyv[rt2].k != check.k_unk() {
+        // aggregate return — caller provides the destination slot
+        sl := lnewslot(lx, lsize(lx.ck, rt2))
+        d233 := lslotaddr(lx, sl)
+        o233.v = push(mkslice(int, 0), d233)
+        i := 0
+        for i < len(argv) {
+            o233.v = push(o233.v, argv[i])
+            i = i + 1
+        }
+        if retk == 1 {
+            lemit(lx, o233)
+            return d233
+        }
+        if retk == 2 {
+            // aggregate first result + scalar err: the first result is
+            // already the caller's sret slot. Only err occupies the
+            // second-result vreg; a width-0 dst would be a phantom
+            // scalar binding, not the aggregate value.
+            e2 := lnewv(lx, w64())
+            o233.b = e2
+            lemit(lx, o233)
+            return d233
+        }
+    }
+    if retk >= 1 {
+        d234 := lnewv(lx, w2)
+        o233.dst = d234
+        if retk == 2 {
+            e2 := lnewv(lx, w64())
+            o233.b = e2
+            lemit(lx, o233)
+            return d234
+        }
+        lemit(lx, o233)
+        return d234
+    }
+    lemit(lx, o233)
+    return limm(lx, 0, w64())
+}
+
+// ---------- aggregate access ----------
+fn lexpr_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
+    ot := ldt(lx.ck, lty(lx, obj))
+    // package-qualified name used as a value (pkg.Fn / pkg.g)
+    if ot < 0 || ot >= 0 && ot < len(lx.ck.tyv) && lx.ck.tyv[ot].k == check.k_unk() {
+        cn := check.callee_name(obj)
+        if len(cn) > 0 {
+            q := check.resolve_named(lx.ck, cn + "." + name)
+            if collections.map_has(lx.ck.fns, q) {
+                g := lnewv(lx, w64())
+                o233 := lop(k_leag())
+                o233.dst = g
+                o233.s = "fn:" + q
+                lemit(lx, o233)
+                return g
+            }
+        }
+    }
+    a2 := lexpr(lx, obj)
+    off := 0
+    ft := check.t_unk(lx.ck)
+    fl := lsfields(lx.ck, ot)
+    if fl == nil {
+        // enum/iface/primitive receiver — `.N` payload or method
+        // access has no field layout; without the diag it would
+        // silently alias the base address
+        ldiag(lx, "field `" + name + "` has no layout on its receiver type")
+    }
+    if fl != nil {
+        off = lfoff(lx.ck, fl, name)
+        for fl != nil {
+            if fl.v.n == name {
+                ft = fl.v.t
+            }
+            fl = fl.next
+        }
+    }
+    if off < 0 {
+        // enum variant payload field `.N` or method/iface — represent
+        ldiag(lx, "field `" + name + "` has no layout on its receiver type")
+        off = 0
+    }
+    w2 := lw(lx.ck, ft)
+    if w2 == 0 {
+        // aggregate field -> address
+        if off == 0 {
+            return a2
+        }
+        d23 := lnewv(lx, w64())
+        o2233 := lop(k_bin())
+        o2233.s = "add"
+        o2233.w = w64()
+        o2233.dst = d23
+        o2233.a = a2
+        o2233.b = limm(lx, off, w64())
+        lemit(lx, o2233)
+        return d23
+    }
+    return lload(lx, a2, off, w2)
+}
+
+fn lexpr_index(lx: mut L, obj: ref parser.Node, idx: ref parser.Node) -> int {
+    a2 := lelem_addr(lx, obj, idx)
+    ot := ldt(lx.ck, lty(lx, obj))
+    et := check.t_unk(lx.ck)
+    if ot >= 0 && ot < len(lx.ck.tyv) && lx.ck.tyv[ot].k == check.k_slice() {
+        et = lx.ck.tyv[ot].i
+    }
+    w2 := lw(lx.ck, et)
+    if w2 == 0 {
+        return a2
+    }
+    return lload(lx, a2, 0, w2)
+}
+
+fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref parser.Node) -> int {
+    // slice reslice -> new header slot: {ptr+lo*esz, hi-lo, cap-lo, heap}
+    ot := ldt(lx.ck, lty(lx, obj))
+    et := check.t_unk(lx.ck)
+    if ot >= 0 && ot < len(lx.ck.tyv) && lx.ck.tyv[ot].k == check.k_slice() {
+        et = lx.ck.tyv[ot].i
+    }
+    esz := lsize(lx.ck, et)
+    if esz < 1 {
+        esz = 8
+    }
+    ob := lexpr(lx, obj)
+    base := lload(lx, ob, 0, w64())
+    olen := lload(lx, ob, 8, w64())
+    ocap := lload(lx, ob, 16, w64())
+    lov := limm(lx, 0, w64())
+    hiv := olen
+    if lo != nil {
+        lov = lexpr(lx, lo)
+    }
+    if hi != nil {
+        hiv = lexpr(lx, hi)
+    }
+    // bounds parity with the C lane (F20): signed
+    // 0 <= lo <= hi <= len. Signed compares reject malformed
+    // negative-length headers while keeping s[0:0] on a zero-length
+    // slice valid.
+    zr := limm(lx, 0, w64())
+    cb := land(lx, lcmpop(lx, "ge", lov, zr), lcmpop(lx, "le", lov, hiv))
+    cb = land(lx, cb, lcmpop(lx, "le", hiv, olen))
+    ltrap(lx, cb, 10)
+    szv := limm(lx, esz, w64())
+    sc := lnewv(lx, w64())
+    o := lop(k_bin())
+    o.s = "mul"
+    o.w = w64()
+    o.dst = sc
+    o.a = lov
+    o.b = szv
+    lemit(lx, o)
+    np := lnewv(lx, w64())
+    o = lop(k_bin())
+    o.s = "add"
+    o.w = w64()
+    o.dst = np
+    o.a = base
+    o.b = sc
+    lemit(lx, o)
+    nl := lnewv(lx, w64())
+    o = lop(k_bin())
+    o.s = "sub"
+    o.w = w64()
+    o.dst = nl
+    o.a = hiv
+    o.b = lov
+    lemit(lx, o)
+    nc := lnewv(lx, w64())
+    o = lop(k_bin())
+    o.s = "sub"
+    o.w = w64()
+    o.dst = nc
+    o.a = ocap
+    o.b = lov
+    lemit(lx, o)
+    hp := lload(lx, ob, 24, w64())
+    sl := lnewslot(lx, 32)
+    a := lslotaddr(lx, sl)
+    lstore(lx, a, 0, np, w64())
+    lstore(lx, a, 8, nl, w64())
+    lstore(lx, a, 16, nc, w64())
+    lstore(lx, a, 24, hp, w64())
+    return a
+}
+
+fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
+    t := lty_lit(lx, obj)
+    dt := ldt(lx.ck, t)
+    sl := lnewslot(lx, lsize(lx.ck, t))
+    a := lslotaddr(lx, sl)
+    if dt >= 0 && dt < len(lx.ck.tyv) && lx.ck.tyv[dt].k == check.k_enum() {
+        // enum literal: `E.V{...}` — callee_name gave "E.V"; tag at +0
+        cn := check.callee_name(obj)
+        vn := cn
+        p := llastdot(cn)
+        if p >= 0 {
+            vn = substr(cn, p + 1, len(cn))
+        }
+        vfields := levar(lx, dt, vn)
+        vi := lx.evi
+        if vi < 0 {
+            vi = 0
+        }
+        tv := limm(lx, vi, w32())
+        lstore(lx, a, 0, tv, w32())
+        // payload args sit after the tag word; each field occupies
+        // its declared extent (min 8), not a fixed machine-word
+        // stride. Positional payloads walk declaration order; named
+        // payloads resolve each initializer by field name, so source
+        // order cannot permute the layout.
+        al := fields
+        pi := 0
+        vf2 := vfields
+        for al != nil {
+            valn := al.v
+            fname := ""
+            isnamed := 0
+            match al.v {
+                parser.Node.NamedField{name, val} => {
+                    valn = val
+                    fname = name
+                    isnamed = 1
+                }
+                _ => {
+                }
+            }
+            v := lexpr(lx, valn)
+            ft2 := check.t_unk(lx.ck)
+            off := 8
+            if isnamed == 1 {
+                noff := lfoff(lx.ck, vfields, fname)
+                if noff < 0 {
+                    ldiag(lx, "enum literal: unknown field `" + fname + "`")
+                    noff = 0
+                }
+                ft2 = lftbyname(lx.ck, vfields, fname)
+                off = 8 + noff
+            } else {
+                if vf2 != nil {
+                    ft2 = vf2.v.t
+                }
+                off = 8 + lfioff(lx.ck, vfields, pi)
+            }
+            fw2 := lw(lx.ck, ft2)
+            if fw2 == 0 {
+                fa2 := a
+                if off > 0 {
+                    fa2 = lnewv(lx, w64())
+                    oa2 := lop(k_bin())
+                    oa2.s = "add"
+                    oa2.w = w64()
+                    oa2.dst = fa2
+                    oa2.a = a
+                    oa2.b = limm(lx, off, w64())
+                    lemit(lx, oa2)
+                }
+                lcopy(lx, fa2, v, lsize(lx.ck, ft2))
+            } else {
+                lstore(lx, a, off, v, fw2)
+            }
+            pi = pi + 1
+            if vf2 != nil {
+                vf2 = vf2.next
+            }
+            al = al.next
+        }
+        return a
+    }
+    // struct literal: NamedField list
+    fl := fields
+    for fl != nil {
+        match fl.v {
+            parser.Node.NamedField{name, val} => {
+                v2 := lexpr(lx, val)
+                off2 := lfoff(lx.ck, lsfields(lx.ck, dt), name)
+                if off2 < 0 {
+                    off2 = 0
+                }
+                ftv := lftbyname(lx.ck, lsfields(lx.ck, dt), name)
+                if ftv < 0 {
+                    ftv = lty(lx, val)
+                }
+                fw := lw(lx.ck, ftv)
+                if fw == 0 {
+                    // aggregate field — copy bytes at the field offset
+                    // (was dropped at the slot base, clobbering field 0)
+                    fa := a
+                    if off2 > 0 {
+                        fa = lnewv(lx, w64())
+                        o2a := lop(k_bin())
+                        o2a.s = "add"
+                        o2a.w = w64()
+                        o2a.dst = fa
+                        o2a.a = a
+                        o2a.b = limm(lx, off2, w64())
+                        lemit(lx, o2a)
+                    }
+                    lcopy(lx, fa, v2, lsize(lx.ck, ftv))
+                } else {
+                    lstore(lx, a, off2, v2, fw)
+                }
+            }
+            _ => {
+                v3 := lexpr(lx, fl.v)
+                lstore(lx, a, 0, v3, w64())
+            }
+        }
+        fl = fl.next
+    }
+    return a
+}
+
+// bare array-node slice construction via rt_mkslice + element stores.
+// The surface language has no slice-literal syntax yet; this path is
+// kept layout-correct for when one lands. rt_mkslice returns the
+// RtSlice aggregate in the caller's slot, the backing pointer is read
+// back out of that header, and the inferred element type drives both
+// allocation stride and store width — one layout end to end.
+fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
+    n := 0
+    il := items
+    et := check.t_unk(lx.ck)
+    for il != nil {
+        if n == 0 {
+            et = lty(lx, il.v)
+        } else {
+            xt := lty(lx, il.v)
+            if et >= 0 && xt >= 0 && !check.ty_eq(lx.ck, et, xt) {
+                ldiag(lx, "array-node element types differ")
+            }
+        }
+        n = n + 1
+        il = il.next
+    }
+    if et < 0 || et >= len(lx.ck.tyv) || lx.ck.tyv[et].k == check.k_unk() {
+        ldiag(lx, "array-node element type unresolved")
+        et = check.t_int(lx.ck)
+    }
+    esz := lsize(lx.ck, et)
+    if esz < 1 {
+        esz = 8
+    }
+    nv := limm(lx, n, w64())
+    sv := limm(lx, esz, w64())
+    sl := lnewslot(lx, 32)
+    a := lslotaddr(lx, sl)
+    o := lop(k_call())
+    o.s = "rt_mkslice"
+    // RtSlice sret — slot leads v[0]; dst unset (see itoa/rt_str)
+    o.v = push(mkslice(int, 0), a)
+    o.v = push(o.v, nv)
+    o.v = push(o.v, sv)
+    o.aux = 1
+    lemit(lx, o)
+    p := lload(lx, a, 0, w64())
+    fw := lw(lx.ck, et)
+    i := 0
+    il = items
+    for il != nil {
+        v := lexpr(lx, il.v)
+        iv := limm(lx, i, w64())
+        sv2 := limm(lx, esz, w64())
+        sc := lnewv(lx, w64())
+        o = lop(k_bin())
+        o.s = "mul"
+        o.w = w64()
+        o.dst = sc
+        o.a = iv
+        o.b = sv2
+        lemit(lx, o)
+        ad := lnewv(lx, w64())
+        o = lop(k_bin())
+        o.s = "add"
+        o.w = w64()
+        o.dst = ad
+        o.a = p
+        o.b = sc
+        lemit(lx, o)
+        if fw == 0 {
+            lcopy(lx, ad, v, esz)
+        } else {
+            lstore(lx, ad, 0, v, fw)
+        }
+        i = i + 1
+        il = il.next
+    }
+    return a
+}
+
+// ---------- match (expr + stmt share the dispatch tree) ----------
+// lowers scrutinee + arms; `vals` collects arm-value vregs when the
+// match is an expression (dst is set), else arm bodies are stmt lists.
+fn lmatch(lx: mut L, sc: ref parser.Node, arms: ref parser.NList, dst: int, dstw: int, rtsz: int) {
+    sraw := lty(lx, sc)
+    st := ldt(lx.ck, sraw)
+    sv := lexpr(lx, sc)
+    isenum := 0
+    if st >= 0 && st < len(lx.ck.tyv) && lx.ck.tyv[st].k == check.k_enum() {
+        isenum = 1
+    }
+    join := lnewb(lx)
+    arm := arms
+    deadarms := 0
+    for arm != nil {
+        match arm.v {
+            parser.Node.MArm{pat, body} => {
+                if deadarms == 0 {
+                    nb := lnewb(lx)
+                    lmatch_pat(lx, pat, sv, st, sraw, isenum, nb, join, dst, dstw, body, rtsz)
+                    match pat {
+                        parser.Node.PatWild => {
+                            deadarms = 1
+                        }
+                        parser.Node.PatBind{name} => {
+                            deadarms = 1
+                        }
+                        _ => {
+                        }
+                    }
+                    // wildcard/bind arms have no miss edge: any later arm
+                    // is unreachable. Do not lower it into a provably
+                    // dead block (the verifier rightly rejects non-empty
+                    // unreachable blocks).
+                }
+            }
+            _ => {
+            }
+        }
+        arm = arm.next
+    }
+    // the last arm's miss block is still open and reachable via the
+    // final brc false edge — a non-exhaustive match falls through to
+    // join (C-lane if-chain semantics), so terminate it with a bra
+    if lx.cur >= 0 && (lx.cur == 0 || len(lx.f.blocks[lx.cur].pred) > 0) {
+        lb := lx.f.blocks[lx.cur]
+        if len(lb.ops) == 0 || !lis_term(lb.ops[len(lb.ops) - 1].k) {
+            om := lop(k_bra())
+            om.aux = join
+            lemit(lx, om)
+            ledge(lx, lx.cur, join)
+        }
+    }
+    if len(lx.f.blocks[join].pred) > 0 {
+        lx.cur = join
+    } else {
+        lx.cur = -1
+    }
+}
+
+// literal-arm comparison. Strings are memory aggregates in LIR, so
+// compare contents through rt_streq rather than comparing the two
+// distinct header addresses. Float scrutinees keep their f64 width —
+// the cmp width is the encoder's float-comparison discriminator.
+fn lmatch_lit_cmp(lx: mut L, sv: int, lv: int, st: int) -> int {
+    if st >= 0 && st < len(lx.ck.tyv) && lx.ck.tyv[st].k == check.k_str() {
+        o := lop(k_call())
+        o.s = "rt_streq"
+        o.v = push(mkslice(int, 0), sv)
+        o.v = push(o.v, lv)
+        o.aux = 1
+        d := lnewv(lx, w8())
+        o.dst = d
+        lemit(lx, o)
+        return d
+    }
+    w := lw(lx.ck, st)
+    if w == 0 {
+        w = w64()
+    }
+    cv := sv
+    cw := w
+    if w < w64() {
+        cv = lnewv(lx, w64())
+        oc := lop(k_un())
+        oc.s = "cv"
+        oc.w = w64()
+        oc.dst = cv
+        oc.a = sv
+        lemit(lx, oc)
+        cw = w64()
+    }
+    c := lnewv(lx, w8())
+    o2 := lop(k_cmp())
+    o2.dst = c
+    o2.a = cv
+    o2.b = lv
+    o2.w = cw
+    o2.s = "eq"
+    lemit(lx, o2)
+    return c
+}
+
+// diag path exit — wire the else-chain block to the next arm's test
+// so a skipped arm leaves a sound CFG (no terminatorless reachable
+// block, no unreachable successor shard)
+fn lbra_next(lx: mut L, next: int) {
+    if lx.cur >= 0 {
+        ob := lop(k_bra())
+        ob.aux = next
+        lemit(lx, ob)
+        ledge(lx, lx.cur, next)
+    }
+    lx.cur = next
+}
+
+// pattern test -> block `hit`, else fall to next arm; body lowered
+// in `hit` then branched to `join`
+fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, sraw: int, isenum: int, hit: int, join: int, dst: int, dstw: int, body: ref parser.Node, rtsz: int) {
+    next := lnewb(lx)
+    match pat {
+        parser.Node.PatWild => {
+            // unconditional — else-chain block jumps straight to hit
+            if lx.cur >= 0 {
+                ow := lop(k_bra())
+                ow.aux = hit
+                lemit(lx, ow)
+                ledge(lx, lx.cur, hit)
+            }
+            lx.cur = hit
+            lpush(lx)
+            lmatch_body(lx, body, dst, dstw, rtsz)
+            lpop(lx)
+            if lx.cur >= 0 {
+                o := lop(k_bra())
+                o.aux = join
+                lemit(lx, o)
+                ledge(lx, lx.cur, join)
+            }
+        }
+        parser.Node.Pat{path, binds} => {
+            // enum variant: compare tag, bind payload fields
+            vn := path
+            p := llastdot(path)
+            if p >= 0 {
+                vn = substr(path, p + 1, len(path))
+            }
+            if isenum == 0 {
+                ldiag(lx, "match arm: variant pattern `" + vn + "` on non-enum scrutinee")
+                lbra_next(lx, next)
+                return
+            }
+            vfields := levar(lx, st, vn)
+            vi := lx.evi
+            if vi < 0 {
+                ldiag(lx, "match arm: unknown variant `" + vn + "`")
+                lbra_next(lx, next)
+                return
+            }
+            tag := lload(lx, sv, 0, w32())
+            tv := limm(lx, vi, w32())
+            c := lnewv(lx, w8())
+            o2 := lop(k_cmp())
+            o2.dst = c
+            o2.a = tag
+            o2.b = tv
+            o2.w = w32()
+            o2.s = "eq"
+            lemit(lx, o2)
+            br := lop(k_brc())
+            br.a = c
+            br.aux = hit
+            br.b = next
+            lemit(lx, br)
+            ledge(lx, lx.cur, hit)
+            ledge(lx, lx.cur, next)
+            lx.cur = hit
+            lpush(lx)
+            // bind payload fields positionally
+            bl := binds
+            i := 0
+            for bl != nil {
+                match bl.v {
+                    parser.Node.Name{n} => {
+                        ft := check.t_unk(lx.ck)
+                        fl := vfields
+                        j := 0
+                        for fl != nil {
+                            if j == i {
+                                ft = fl.v.t
+                            }
+                            j = j + 1
+                            fl = fl.next
+                        }
+                        fw := lw(lx.ck, ft)
+                        if fw == 0 {
+                            pw := lnewv(lx, w64())
+                            o2 = lop(k_bin())
+                            o2.s = "add"
+                            o2.w = w64()
+                            o2.dst = pw
+                            o2.a = sv
+                            o2.b = limm(lx, 8 + lfioff(lx.ck, vfields, i), w64())
+                            lemit(lx, o2)
+                            s2 := lnewslot(lx, lsize(lx.ck, ft))
+                            sa := lslotaddr(lx, s2)
+                            lcopy(lx, sa, pw, lsize(lx.ck, ft))
+                            lbind(lx, n, ft, s2, 1)
+                        } else {
+                            pv := lload(lx, sv, 8 + lfioff(lx.ck, vfields, i), fw)
+                            lbind(lx, n, ft, pv, 0)
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                i = i + 1
+                bl = bl.next
+            }
+            lmatch_body(lx, body, dst, dstw, rtsz)
+            lpop(lx)
+            if lx.cur >= 0 {
+                o3 := lop(k_bra())
+                o3.aux = join
+                lemit(lx, o3)
+                ledge(lx, lx.cur, join)
+            }
+        }
+        parser.Node.PatLit{v} => {
+            lv := lexpr(lx, v)
+            c2 := lmatch_lit_cmp(lx, sv, lv, st)
+            br2 := lop(k_brc())
+            br2.a = c2
+            br2.aux = hit
+            br2.b = next
+            lemit(lx, br2)
+            ledge(lx, lx.cur, hit)
+            ledge(lx, lx.cur, next)
+            lx.cur = hit
+            lpush(lx)
+            lmatch_body(lx, body, dst, dstw, rtsz)
+            lpop(lx)
+            if lx.cur >= 0 {
+                o5 := lop(k_bra())
+                o5.aux = join
+                lemit(lx, o5)
+                ledge(lx, lx.cur, join)
+            }
+        }
+        parser.Node.PatBind{name} => {
+            // unconditional bind — wire the pending else-block into
+            // hit like PatWild does (M12)
+            if lx.cur >= 0 {
+                ob := lop(k_bra())
+                ob.aux = hit
+                lemit(lx, ob)
+                ledge(lx, lx.cur, hit)
+            }
+            lx.cur = hit
+            lpush(lx)
+            // sraw is the unstripped scrutinee type — a ref/own/mut
+            // scrutinee's VALUE is the pointer itself (w64), so the
+            // width must come from it, not the stripped pointee. The
+            // binding keeps the raw type too: the checker binds the
+            // name to `ref T`, not `T`.
+            fw2 := lw(lx.ck, sraw)
+            if fw2 == 0 {
+                // aggregate scrutinee is address-valued (sv) — bind
+                // the name to a private slot holding a copy, never
+                // to slot 0 (which may not even be the scrutinee)
+                s2 := lnewslot(lx, lsize(lx.ck, sraw))
+                sa := lslotaddr(lx, s2)
+                lcopy(lx, sa, sv, lsize(lx.ck, sraw))
+                lbind(lx, name, sraw, s2, 1)
+            } else {
+                // scalar scrutinee — bind the name to a fresh copy
+                // like the C lane's frame-slot bind: writes through
+                // the binding must not mutate the scrutinee
+                db := lnewv(lx, fw2)
+                lmov(lx, db, sv, fw2)
+                lbind(lx, name, sraw, db, 0)
+            }
+            lmatch_body(lx, body, dst, dstw, rtsz)
+            lpop(lx)
+            if lx.cur >= 0 {
+                o6 := lop(k_bra())
+                o6.aux = join
+                lemit(lx, o6)
+                ledge(lx, lx.cur, join)
+            }
+        }
+        _ => {
+            ldiag(lx, "unsupported match pattern")
+            lbra_next(lx, next)
+            return
+        }
+    }
+    lx.cur = next
+}
+
+// arm body: expr position stores into dst; stmt position lowers a
+// Root/statement list
+fn lmatch_body(lx: mut L, body: ref parser.Node, dst: int, dstw: int, rtsz: int) {
+    if body == nil {
+        return
+    }
+    bn := check.nk(body)
+    if dst >= 0 {
+        // Expression-match arm: unwrap the parser's one-statement
+        // List[ExprStmt] envelope so the arm value reaches dst as a
+        // scalar mov or aggregate copy. A multi-statement List remains
+        // a statement body (statement matches carry dst=-1).
+        if bn == 23 {
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil && items.next == nil {
+                        match items.v {
+                            parser.Node.ExprStmt{e} => {
+                                v0 := lexpr(lx, e)
+                                if dstw == 0 {
+                                    lcopy(lx, dst, v0, rtsz)
+                                } else {
+                                    lmov(lx, dst, v0, dstw)
+                                }
+                                return
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            lstmt(lx, body)
+            return
+        }
+        v := lexpr(lx, body)
+        if dstw == 0 {
+            lcopy(lx, dst, v, rtsz)
+        } else {
+            lmov(lx, dst, v, dstw)
+        }
+        return
+    }
+    if bn == 14 || bn == 23 || bn == 28 {
+        // Scope / List / Root — braced stmt body
+        lstmt(lx, body)
+        return
+    }
+    lstmt(lx, body)
+}
+
+fn lexpr_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
+    rt := lty_match(lx, sc, arms)
+    w := lw(lx.ck, rt)
+    if w == 0 {
+        sl := lnewslot(lx, lsize(lx.ck, rt))
+        d := lslotaddr(lx, sl)
+        lmatch(lx, sc, arms, d, 0, lsize(lx.ck, rt))
+        return d
+    }
+    d2 := lnewv(lx, w)
+    lmatch(lx, sc, arms, d2, w, 0)
+    return d2
+}
+
+// ---------- closures ----------
+fn lexpr_closure(lx: mut L, params: ref parser.NList, body: ref parser.Node) -> int {
+    // lifted fn: qn$clN — params declared; captures = bound names
+    // referenced in the body (scanned, not type-checked here)
+    cn := lx.f.qn + "$cl" + itoa(lx.nclos)
+    lx.nclos = lx.nclos + 1
+    o := lop(k_clos())
+    o.s = cn
+    o.v = mkslice(int, 0)
+    caps := lclos_uses(lx, body, params)
+    i := 0
+    for i < len(caps) {
+        loc := lfind(lx, caps[i])
+        t := ltyof(lx, caps[i])
+        if loc >= 0 {
+            o.v = push(o.v, loc)
+        }
+        if loc <= -2 {
+            a := lslotaddr(lx, 0 - loc - 2)
+            o.v = push(o.v, a)
+        }
+        i = i + 1
+    }
+    d2 := lnewv(lx, w64())
+    o.dst = d2
+    lemit(lx, o)
+    lqueue_closure(lx, cn, params, body, caps)
+    return d2
+}
+
+// collect unique free-Name strings in a subtree — the clos op's
+// capture contract. Names bound inside the body (lets, destructures,
+// match-arm binds, nested params) are tracked per scope so they are
+// never reported as captures; the closure's own params are seeded
+// bound by the caller for the same reason.
+fn lclos_uses(lx: mut L, n: ref parser.Node, params: ref parser.NList) -> []str {
+    lx.cw_seen = collections.map_new()
+    lx.cw_out = mkslice(str, 0)
+    lx.cw_bcnt = collections.map_new()
+    lx.cw_blog = mkslice(str, 0)
+    lclos_scope(lx)
+    pl := params
+    for pl != nil {
+        match pl.v {
+            parser.Node.Param{name} => {
+                lclos_bind(lx, name)
+            }
+            _ => {
+            }
+        }
+        pl = pl.next
+    }
+    lclos_walk(lx, n)
+    return lx.cw_out
+}
+
+// bound-name scoping for the capture walk: cw_blog records binds in
+// order with "" sentinels between scopes; unwinding to a sentinel
+// decrements each name's count so a binding dies with its scope.
+fn lclos_scope(lx: mut L) {
+    lx.cw_blog = push(lx.cw_blog, "")
+}
+
+fn lclos_unscope(lx: mut L) {
+    for len(lx.cw_blog) > 0 {
+        n := lx.cw_blog[len(lx.cw_blog) - 1]
+        lx.cw_blog = lx.cw_blog[0:len(lx.cw_blog) - 1]
+        if len(n) == 0 {
+            return
+        }
+        [c, e] = collections.map_get(lx.cw_bcnt, n)
+        if e == nil && c > 1 {
+            collections.map_set(lx.cw_bcnt, n, c - 1)
+        } else {
+            collections.map_set(lx.cw_bcnt, n, 0)
+        }
+    }
+}
+
+fn lclos_bind(lx: mut L, n: str) {
+    if len(n) == 0 || n == "_" {
+        return
+    }
+    c := 0
+    if collections.map_has(lx.cw_bcnt, n) {
+        [v, e] = collections.map_get(lx.cw_bcnt, n)
+        if e == nil {
+            c = v
+        }
+    }
+    collections.map_set(lx.cw_bcnt, n, c + 1)
+    lx.cw_blog = push(lx.cw_blog, n)
+}
+
+fn lclos_bound(lx: mut L, n: str) -> int {
+    if !collections.map_has(lx.cw_bcnt, n) {
+        return 0
+    }
+    [v, e] = collections.map_get(lx.cw_bcnt, n)
+    if e == nil && v > 0 {
+        return 1
+    }
+    return 0
+}
+
+// comma-joined destructure names — bind each
+fn lclos_bind_names(lx: mut L, names: str) {
+    nn := names
+    for len(nn) > 0 {
+        ci := find(nn, ",")
+        if ci < 0 {
+            lclos_bind(lx, nn)
+            return
+        }
+        lclos_bind(lx, substr(nn, 0, ci))
+        nn = substr(nn, ci + 1, len(nn))
+    }
+}
+
+// seed an arm's pattern binds — Pat/PatBind names bind for the arm
+// body; anything else keeps walking so a const inside a literal
+// pattern still counts as a use
+fn lclos_pat_binds(lx: mut L, pat: ref parser.Node) {
+    if pat == nil {
+        return
+    }
+    match pat {
+        parser.Node.Pat{binds} => {
+            bl := binds
+            for bl != nil {
+                match bl.v {
+                    parser.Node.Name{n} => {
+                        lclos_bind(lx, n)
+                    }
+                    _ => {
+                        lclos_walk(lx, bl.v)
+                    }
+                }
+                bl = bl.next
+            }
+        }
+        parser.Node.PatBind{name} => {
+            lclos_bind(lx, name)
+        }
+        _ => {
+            lclos_walk(lx, pat)
+        }
+    }
+}
+
+fn lclos_walk(lx: mut L, n: ref parser.Node) {
+    if n == nil {
+        return
+    }
+    match n {
+        parser.Node.Name{n} => {
+            nm := n
+            if lclos_bound(lx, nm) == 0 && !collections.map_has(lx.cw_seen, nm) {
+                collections.map_set(lx.cw_seen, nm, 1)
+                lx.cw_out = push(lx.cw_out, nm)
+            }
+        }
+        parser.Node.Bin{l, r} => {
+            lclos_walk(lx, l)
+            lclos_walk(lx, r)
+        }
+        parser.Node.Un{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.Call{f, args} => {
+            lclos_walk(lx, f)
+            for args != nil {
+                lclos_walk(lx, args.v)
+                args = args.next
+            }
+        }
+        parser.Node.Field{obj, name} => {
+            lclos_walk(lx, obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            lclos_walk(lx, obj)
+            lclos_walk(lx, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            lclos_walk(lx, obj)
+            lclos_walk(lx, lo)
+            lclos_walk(lx, hi)
+        }
+        parser.Node.As{e, ty} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.Lit{obj, fields} => {
+            // obj is the literal's TYPE expression — the checker
+            // resolves it as a name in type position, never a value,
+            // so it must not register as a capture. Field
+            // initializers are values and still walk.
+            fl := fields
+            for fl != nil {
+                match fl.v {
+                    parser.Node.NamedField{val} => {
+                        lclos_walk(lx, val)
+                    }
+                    _ => {
+                        lclos_walk(lx, fl.v)
+                    }
+                }
+                fl = fl.next
+            }
+        }
+        parser.Node.Root{items} => {
+            for items != nil {
+                lclos_walk(lx, items.v)
+                items = items.next
+            }
+        }
+        parser.Node.List{items} => {
+            lclos_scope(lx)
+            for items != nil {
+                lclos_walk(lx, items.v)
+                items = items.next
+            }
+            lclos_unscope(lx)
+        }
+        parser.Node.Scope{body} => {
+            lclos_scope(lx)
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
+        parser.Node.Unsafe{body} => {
+            lclos_scope(lx)
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
+        parser.Node.ExprStmt{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.Let{name, init} => {
+            lclos_walk(lx, init)
+            lclos_bind(lx, name)
+        }
+        parser.Node.Bind{name, init} => {
+            lclos_walk(lx, init)
+            lclos_bind(lx, name)
+        }
+        parser.Node.Let2{names, call} => {
+            lclos_walk(lx, call)
+            lclos_bind_names(lx, names)
+        }
+        parser.Node.Assign{target, val} => {
+            lclos_walk(lx, target)
+            lclos_walk(lx, val)
+        }
+        parser.Node.If{cond, then, els} => {
+            lclos_walk(lx, cond)
+            lclos_scope(lx)
+            lclos_walk(lx, then)
+            lclos_unscope(lx)
+            lclos_scope(lx)
+            lclos_walk(lx, els)
+            lclos_unscope(lx)
+        }
+        parser.Node.For{cond, body} => {
+            lclos_scope(lx)
+            lclos_walk(lx, cond)
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
+        parser.Node.Match{e, arms} => {
+            lclos_walk(lx, e)
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.MArm{pat, body} => {
+                        lclos_scope(lx)
+                        lclos_pat_binds(lx, pat)
+                        lclos_walk(lx, body)
+                        lclos_unscope(lx)
+                    }
+                    _ => {
+                        lclos_walk(lx, al.v)
+                    }
+                }
+                al = al.next
+            }
+        }
+        parser.Node.Defer{call} => {
+            lclos_walk(lx, call)
+        }
+        parser.Node.Spawn{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.Go{e} => {
+            lclos_walk(lx, e)
+        }
+        parser.Node.GoIn{sc, e} => {
+            lclos_walk(lx, sc)
+            lclos_walk(lx, e)
+        }
+        parser.Node.Select{arms} => {
+            sl := arms
+            for sl != nil {
+                match sl.v {
+                    parser.Node.SArm{ch, bind, ms, body} => {
+                        lclos_scope(lx)
+                        lclos_walk(lx, ch)
+                        lclos_walk(lx, ms)
+                        lclos_bind(lx, bind)
+                        lclos_walk(lx, body)
+                        lclos_unscope(lx)
+                    }
+                    _ => {
+                        lclos_walk(lx, sl.v)
+                    }
+                }
+                sl = sl.next
+            }
+        }
+        parser.Node.Closure{params, body} => {
+            lclos_scope(lx)
+            pl := params
+            for pl != nil {
+                match pl.v {
+                    parser.Node.Param{name} => {
+                        lclos_bind(lx, name)
+                    }
+                    _ => {
+                    }
+                }
+                pl = pl.next
+            }
+            lclos_walk(lx, body)
+            lclos_unscope(lx)
+        }
+        parser.Node.Ret{vals} => {
+            for vals != nil {
+                lclos_walk(lx, vals.v)
+                vals = vals.next
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+// queue a lifted closure body for lowering as a synthetic fn
+fn lqueue_closure(lx: mut L, cn: str, params: ref parser.NList, body: ref parser.Node, caps: []str) {
+    // closures lower eagerly at the end of the enclosing fn's items
+    // walk — simplest correct scheduling: append to the inst queue
+    // as a pending fn with the captured env already materialized.
+    // Phase-1 keeps the representation: lifted body lowering needs
+    // the capture env; until P2 the clos op + name is the contract.
+    ldiag(lx, "closure `" + cn + "` lifted — env-struct body lowering is P2")
+}
+
+// ---------- statements ----------
+fn lstmt(lx: mut L, n: ref parser.Node) {
+    if n == nil {
+        return
+    }
+    match n {
+        parser.Node.Let{name, ty, init} => {
+            lstmt_let(lx, name, ty, init)
+        }
+        parser.Node.Bind{name, init} => {
+            lstmt_let(lx, name, nil, init)
+        }
+        parser.Node.Let2{names, call} => {
+            lstmt_let2(lx, names, call)
+        }
+        parser.Node.Assign{target, val} => {
+            match target {
+                parser.Node.Name{n} => {
+                    nm := n
+                    loc := lfind(lx, nm)
+                    t := ltyof(lx, nm)
+                    v := lexpr(lx, val)
+                    if loc >= 0 {
+                        w := lw(lx.ck, t)
+                        lmov(lx, loc, v, w)
+                    } else if loc <= -2 {
+                        a := lslotaddr(lx, 0 - loc - 2)
+                        w2 := lw(lx.ck, t)
+                        if w2 == 0 {
+                            lcopy(lx, a, v, lsize(lx.ck, t))
+                        } else {
+                            lstore(lx, a, 0, v, w2)
+                        }
+                    } else if collections.map_has(lx.ck.globals, nm) {
+                        g := lnewv(lx, w64())
+                        o := lop(k_leag())
+                        o.dst = g
+                        o.s = "g:" + nm
+                        lemit(lx, o)
+                        [gt, e2] = collections.map_get(lx.ck.globals, nm)
+                        lstore(lx, g, 0, v, lw(lx.ck, gt))
+                    } else {
+                        ldiag(lx, "assign to unresolved `" + nm + "`")
+                    }
+                }
+                _ => {
+                    a2 := laddr(lx, target)
+                    v2 := lexpr(lx, val)
+                    w3 := lw(lx.ck, lty(lx, target))
+                    if w3 == 0 {
+                        lcopy(lx, a2, v2, lsize(lx.ck, lty(lx, target)))
+                    } else {
+                        lstore(lx, a2, 0, v2, w3)
+                    }
+                }
+            }
+        }
+        parser.Node.ExprStmt{e} => {
+            match e {
+                parser.Node.Match{e, arms} => {
+                    lmatch(lx, e, arms, -1, 0, 0)
+                }
+                _ => {
+                    lexpr(lx, e)
+                }
+            }
+        }
+        parser.Node.If{cond, then, els} => {
+            lstmt_if(lx, cond, then, els)
+        }
+        parser.Node.For{cond, body} => {
+            lstmt_for(lx, cond, body)
+        }
+        parser.Node.Break => {
+            o2 := lop(k_bra())
+            o2.aux = lx.brk
+            lemit(lx, o2)
+            ledge(lx, lx.cur, lx.brk)
+            lx.cur = -1
+        }
+        parser.Node.Continue => {
+            o3 := lop(k_bra())
+            o3.aux = lx.cont
+            lemit(lx, o3)
+            ledge(lx, lx.cur, lx.cont)
+            lx.cur = -1
+        }
+        parser.Node.Scope{body} => {
+            lpush(lx)
+            lstmt(lx, body)
+            lpop(lx)
+        }
+        parser.Node.Unsafe{body} => {
+            lstmt(lx, body)
+        }
+        parser.Node.Ret{vals} => {
+            // defers drain BEFORE return operands evaluate (b5) —
+            // record where operand lowering begins (aux packs
+            // blk*1048576 + op index; both halves stay far under the
+            // int64 bound) so lfix_defer_returns inserts the deferr
+            // at that boundary, not after the operand ops
+            o4 := lop(k_ret())
+            o4.v = mkslice(int, 0)
+            if lx.cur >= 0 {
+                o4.aux = lx.cur * 1048576 + len(lx.f.blocks[lx.cur].ops)
+            }
+            vl := vals
+            for vl != nil {
+                o4.v = push(o4.v, lexpr(lx, vl.v))
+                vl = vl.next
+            }
+            lemit(lx, o4)
+            lx.cur = -1
+        }
+        parser.Node.Defer{call} => {
+            lstmt_defer(lx, call)
+        }
+        parser.Node.Match{e, arms} => {
+            lmatch(lx, e, arms, -1, 0, 0)
+        }
+        parser.Node.Root{items} => {
+            il := items
+            for il != nil {
+                lstmt(lx, il.v)
+                il = il.next
+            }
+        }
+        parser.Node.List{items} => {
+            il2 := items
+            for il2 != nil {
+                lstmt(lx, il2.v)
+                il2 = il2.next
+            }
+        }
+        _ => {
+            ldiag(lx, "unsupported stmt node nk" + itoa(check.nk(n)))
+        }
+    }
+}
+
+fn lstmt_let(lx: mut L, name: str, ty: ref parser.Node, init: ref parser.Node) {
+    t := check.t_unk(lx.ck)
+    if ty != nil {
+        t = lty_ty(lx, ty)
+    }
+    if t < 0 || t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_unk() {
+        t = lty(lx, init)
+    }
+    t = lsub(lx, t)
+    w := lw(lx.ck, t)
+    if init == nil {
+        // `let x: T` zero-value — scalar vreg 0 or zeroed slot
+        if w > 0 {
+            v := limm(lx, 0, w)
+            lbind(lx, name, t, v, 0)
+        } else {
+            // `let x: T` aggregate — zero the WHOLE slot; a single w64
+            // store only covered the first 8 bytes
+            zs := lsize(lx.ck, t)
+            s := lnewslot(lx, zs)
+            a := lslotaddr(lx, s)
+            z := limm(lx, 0, w64())
+            off := 0
+            for off + 8 <= zs {
+                lstore(lx, a, off, z, w64())
+                off = off + 8
+            }
+            if off < zs {
+                zb := limm(lx, 0, w8())
+                for off < zs {
+                    lstore(lx, a, off, zb, w8())
+                    off = off + 1
+                }
+            }
+            lbind(lx, name, t, s, 1)
+        }
+        return
+    }
+    if w > 0 {
+        v2 := lexpr(lx, init)
+        d2 := lnewv(lx, w)
+        lmov(lx, d2, v2, w)
+        lbind(lx, name, t, d2, 0)
+        return
+    }
+    s2 := lnewslot(lx, lsize(lx.ck, t))
+    a2 := lslotaddr(lx, s2)
+    v3 := lexpr(lx, init)
+    lcopy(lx, a2, v3, lsize(lx.ck, t))
+    lbind(lx, name, t, s2, 1)
+}
+
+// `a, b := f()` — multi-return destructure; call dst/b then bind
+fn lstmt_let2(lx: mut L, names: str, call: ref parser.Node) {
+    // names is a comma-joined string (parser folds them)
+    v3 := lexpr(lx, call)
+    // the call's second dst lives in the emitted op — re-fetch:
+    // convention: k_call() with retk2 put first ret in dst, second in b;
+    // lexpr returned dst. Bind a->dst, b->(op.b of last emitted) — but
+    // only when the trailing op really is the pair-returning call.
+    bi := len(lx.f.blocks[lx.cur].ops) - 1
+    b := -1
+    if bi >= 0 {
+        lo := lx.f.blocks[lx.cur].ops[bi]
+        if lo.k == k_call() {
+            b = lo.b
+        }
+    }
+    p := find(names, ",")
+    n0 := names
+    n1 := ""
+    if p >= 0 {
+        n0 = substr(names, 0, p)
+        n1 = substr(names, p + 1, len(names))
+    }
+    // first name binds the call's ret1 type (lty on a Call resolves
+    // the callee sig; falls back to t_unk on non-call nodes). Aggregate
+    // results arrive by address, so copy the pointee into the binding's
+    // own slot exactly like a single-value aggregate initializer.
+    t0 := lty(lx, call)
+    if lw(lx.ck, t0) == 0 {
+        s0 := lnewslot(lx, lsize(lx.ck, t0))
+        a0 := lslotaddr(lx, s0)
+        lcopy(lx, a0, v3, lsize(lx.ck, t0))
+        lbind(lx, n0, t0, s0, 1)
+    } else {
+        lbind(lx, n0, t0, v3, 0)
+    }
+    if len(n1) > 0 && b >= 0 {
+        lbind(lx, n1, check.t_err(lx.ck), b, 0)
+    }
+    if len(n1) > 0 && b < 0 {
+        ldiag(lx, "let2 destructure: callee produced no pair return — only direct `[T, err]` calls are supported")
+    }
+}
+
+fn lstmt_if(lx: mut L, cond: ref parser.Node, then: ref parser.Node, els: ref parser.Node) {
+    c := lexpr(lx, cond)
+    tb := lnewb(lx)
+    eb := lnewb(lx)
+    join := lnewb(lx)
+    o := lop(k_brc())
+    o.a = c
+    o.aux = tb
+    o.b = eb
+    lemit(lx, o)
+    ledge(lx, lx.cur, tb)
+    ledge(lx, lx.cur, eb)
+    lx.cur = tb
+    lpush(lx)
+    lstmt(lx, then)
+    lpop(lx)
+    if lx.cur >= 0 {
+        o = lop(k_bra())
+        o.aux = join
+        lemit(lx, o)
+        ledge(lx, lx.cur, join)
+    }
+    lx.cur = eb
+    if els != nil {
+        lpush(lx)
+        lstmt(lx, els)
+        lpop(lx)
+    }
+    if lx.cur >= 0 {
+        o = lop(k_bra())
+        o.aux = join
+        lemit(lx, o)
+        ledge(lx, lx.cur, join)
+    }
+    // both branches terminating leaves join pred-less — reopening it
+    // would emit subsequent statements into dead code
+    if len(lx.f.blocks[join].pred) > 0 {
+        lx.cur = join
+    } else {
+        lx.cur = -1
+    }
+}
+
+fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
+    cb := lnewb(lx)
+    bb := lnewb(lx)
+    eb := lnewb(lx)
+    o := lop(k_bra())
+    o.aux = cb
+    lemit(lx, o)
+    ledge(lx, lx.cur, cb)
+    lx.cur = cb
+    if cond == nil {
+        // `for {}` — unconditional loop
+        o = lop(k_bra())
+        o.aux = bb
+        lemit(lx, o)
+        ledge(lx, lx.cur, bb)
+    } else {
+        c := lexpr(lx, cond)
+        o = lop(k_brc())
+        o.a = c
+        o.aux = bb
+        o.b = eb
+        lemit(lx, o)
+        ledge(lx, lx.cur, bb)
+        ledge(lx, lx.cur, eb)
+    }
+    lx.cur = bb
+    savec := lx.cont
+    saveb := lx.brk
+    lx.cont = cb
+    lx.brk = eb
+    lpush(lx)
+    lstmt(lx, body)
+    lpop(lx)
+    lx.cont = savec
+    lx.brk = saveb
+    if lx.cur >= 0 {
+        o = lop(k_bra())
+        o.aux = cb
+        lemit(lx, o)
+        ledge(lx, lx.cur, cb)
+    }
+    if len(lx.f.blocks[eb].pred) > 0 {
+        lx.cur = eb
+    } else {
+        lx.cur = -1
+    }
+}
+
+fn lstmt_defer(lx: mut L, call: ref parser.Node) {
+    o := lop(k_deferp())
+    o.v = mkslice(int, 0)
+    skip := 0
+    match call {
+        parser.Node.Call{f, args} => {
+            kind := lcallee(lx, f)
+            pay := lx.cc_pay
+            iv := lx.cc_iv
+            if kind == -1 {
+                // callee already diag'd — don't record a callee-less plan
+                skip = 1
+            }
+            if kind == 0 {
+                o.s = pay
+            }
+            if kind == 3 {
+                // deferred builtin — record the resolved rt symbol
+                // (rt_println_str, not bare println) so the drain
+                // names the specialization it must call
+                o.s = lrt_bname(lx, pay, args)
+                if pay == "assert" {
+                    // assert's rt surface is a conditional trap, not a
+                    // callable symbol — a drain-time trap encoding is P2
+                    ldiag(lx, "defer `assert` unsupported — drain-time trap is P2")
+                    skip = 1
+                }
+                if pay == "len" && args != nil {
+                    // deferred len is pure with a discarded result, so
+                    // registration is only observable through arg
+                    // evaluation (still lowered below). For non-str
+                    // args there is no rt_len ABI anyway — the C lane
+                    // reads the slice header's .len.
+                    lt := ldt(lx.ck, lty(lx, args.v))
+                    if !(lt >= 0 && lt < len(lx.ck.tyv) && lx.ck.tyv[lt].k == check.k_str()) {
+                        ldiag(lx, "defer `len` on non-str arg unsupported — no slice rt_len ABI")
+                        skip = 1
+                    }
+                }
+                if pay == "itoa" || pay == "itoh" {
+                    // aggregate sret result: a per-site 16-byte slot
+                    // leads the operands like an immediate call's
+                    // v[0]; the drain discards the written header
+                    sr := lnewslot(lx, 16)
+                    o.v = push(o.v, lslotaddr(lx, sr))
+                    o.s = "rt_" + pay
+                }
+                if pay == "atof" {
+                    o.s = "rt_atof"
+                }
+                if skip == 0 && (len(o.s) < 3 || substr(o.s, 0, 3) != "rt_") {
+                    // bespoke builtins (mkslice/new/push/append/
+                    // substr/spawn/...) keep their bare name under
+                    // lrt_bname — there is no rt symbol to call
+                    ldiag(lx, "defer `" + pay + "` unsupported — no deferred ABI")
+                    skip = 1
+                }
+            }
+            if kind == 1 {
+                o.a = iv
+            }
+            if kind == 2 {
+                ldiag(lx, "interface defer `" + pay + "` unsupported — vtab dispatch is P2")
+                skip = 1
+            }
+            if kind == 0 && iv >= 0 {
+                if lx.cc_rag == 1 {
+                    // deferred `x.m(..)` on an aggregate value
+                    // receiver — the operand is x's storage ADDRESS,
+                    // so the registration aliases it and the drain
+                    // sees post-registration writes (same class as
+                    // the aggregate-arg guard below)
+                    ldiag(lx, "defer method call on aggregate value receiver unsupported — registration captures a reusable address (per-registration snapshots are P2)")
+                    skip = 1
+                } else {
+                    // pointer-typed receiver — the operand is a
+                    // pointer VALUE copied into the record
+                    o.v = push(o.v, iv)
+                }
+            }
+            al := args
+            for al != nil {
+                dv := lexpr(lx, al.v)
+                att := ldt(lx.ck, lty(lx, al.v))
+                litstr := 0
+                match al.v {
+                    parser.Node.JStr(_) => {
+                        litstr = 1
+                    }
+                    _ => {
+                    }
+                }
+                if kind == 3 && (pay == "print" || pay == "println") {
+                    if att >= 0 && att < len(lx.ck.tyv) && lx.ck.tyv[att].k == check.k_cstr() {
+                        // the OxlStr conversion header is a per-site
+                        // slot — the registration captures its
+                        // address, so a re-executed deferp would
+                        // replay the latest bytes, not the
+                        // registration-time value
+                        if skip == 0 {
+                            ldiag(lx, "defer `" + pay + "` cstr arg unsupported — per-registration snapshots are P2")
+                        }
+                        skip = 1
+                    } else {
+                        dv = lstr_arg(lx, al.v, dv)
+                    }
+                }
+                if skip == 0 && lw(lx.ck, lty(lx, al.v)) == 0 && litstr == 0 {
+                    // non-literal aggregate args register an address
+                    // into reusable storage — same aliasing hazard.
+                    // Str literals are exempt: the header is rodata
+                    ldiag(lx, "defer aggregate arg unsupported — registration captures a reusable address (per-registration snapshots are P2)")
+                    skip = 1
+                }
+                o.v = push(o.v, dv)
+                al = al.next
+            }
+        }
+        _ => {
+            v := lexpr(lx, call)
+            o.a = v
+        }
+    }
+    if skip == 0 {
+        lemit(lx, o)
+    }
+}
+
+// A defer registration is dynamic: inside a loop a `return` reached
+// on a later iteration can precede the lowering-time registration
+// point and still have defers pending from earlier iterations. After
+// the body is fully lowered, if the fn contains any deferp at all,
+// every ret must be preceded by deferr — the runtime drain is a no-op
+// when nothing is pending, and the aux count is informational.
+fn lfix_defer_returns(lx: mut L) {
+    nd := 0
+    i := 0
+    for i < len(lx.f.blocks) {
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            if lx.f.blocks[i].ops[j].k == k_deferp() {
+                nd = nd + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    if nd == 0 {
+        return
+    }
+    // every marked ret's drain boundary: aux packs blk*1048576+idx
+    // where operand lowering began — the deferr goes at that point,
+    // before any operand ops (b5: operands evaluate after the drain)
+    marks := mkslice(int, 0)
+    i = 0
+    for i < len(lx.f.blocks) {
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            o := lx.f.blocks[i].ops[j]
+            if o.k == k_ret() && o.aux >= 0 {
+                marks = push(marks, o.aux)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < len(lx.f.blocks) {
+        out := mkslice(LirOp, 0)
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            m := 0
+            for m < len(marks) {
+                if marks[m] / 1048576 == i && marks[m] - i * 1048576 == j {
+                    prev := len(out) - 1
+                    if prev < 0 || out[prev].k != k_deferr() {
+                        d := lop(k_deferr())
+                        d.aux = nd
+                        out = push(out, d)
+                    }
+                }
+                m = m + 1
+            }
+            o := lx.f.blocks[i].ops[j]
+            if o.k == k_ret() && o.aux < 0 {
+                // unmarked ret (dead-code or synthetic lowering) —
+                // drain immediately before it
+                prev := len(out) - 1
+                if prev < 0 || out[prev].k != k_deferr() {
+                    d := lop(k_deferr())
+                    d.aux = nd
+                    out = push(out, d)
+                }
+            }
+            out = push(out, o)
+            j = j + 1
+        }
+        // marks at end-of-block: operand eval that spilled into
+        // later blocks without writing back to this one. Never append
+        // after a terminator — a deferred drain is not an exit edge
+        n := len(lx.f.blocks[i].ops)
+        if n == 0 || !lis_term(lx.f.blocks[i].ops[n - 1].k) {
+            m := 0
+            for m < len(marks) {
+                if marks[m] / 1048576 == i && marks[m] - i * 1048576 >= n {
+                    prev := len(out) - 1
+                    if prev < 0 || out[prev].k != k_deferr() {
+                        d := lop(k_deferr())
+                        d.aux = nd
+                        out = push(out, d)
+                    }
+                }
+                m = m + 1
+            }
+        }
+        lx.f.blocks[i].ops = out
+        i = i + 1
+    }
+}
+
+// ---------- fn lowering ----------
+// pre-scan: names needing memory (aggregate or address-taken) get
+// slots; everything else gets vregs.
+fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
+    // resolve_named/import-alias lookups key off the item's package +
+    // file — the checker set these per item; lowering must too
+    lx.ck.cur_mod = it.mod
+    lx.ck.cur_file = it.file
+    lx.f = LirFn{qn: qn, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0)}
+    lx.env = check.env_new()
+    lx.lv = collections.map_new()
+    lx.ls = collections.map_new()
+    lx.lvty = collections.map_new()
+    lx.cur = lnewb(lx)
+    lx.cont = -1
+    lx.brk = -1
+    lx.subst = inst
+    // Type expressions in a generic declaration were checked inside
+    // its type-parameter scope. Re-enter that scope while lowering:
+    // instantiation happens later, when the checker's global scope no
+    // longer carries T, and lx.subst can only rewrite a type that
+    // first parsed as a type variable (F53).
+    lx.ck.ty_scope = nil
+    susp := 0
+    if check.sl_has(lx.ck.susp, qn) {
+        susp = 1
+    }
+    lx.f.susp = susp
+    match it.node {
+        parser.Node.Fn{name, recv, params, ret, body} => {
+            // sig lookup for retk/ret width
+            qn0 := check.fn_qname(lx.ck, it.mod, recv, name)
+            if len(qn) == 0 {
+                lx.f.qn = qn0
+            }
+            fi := -1
+            if collections.map_has(lx.ck.fns, qn0) {
+                [v, e] = collections.map_get(lx.ck.fns, qn0)
+                fi = v
+            }
+            retk := 0
+            rt := check.t_void(lx.ck)
+            if fi >= 0 {
+                sig := lx.ck.fnsv[fi]
+                if sig.typarams != nil {
+                    lx.ck.ty_scope = check.tp_names(sig.typarams)
+                }
+                retk = sig.retk
+                rt = lsub(lx, sig.ret1)
+            }
+            lx.f.retk = retk
+            lx.f.rw = lw(lx.ck, rt)
+            // receiver first (methods), then declared params
+            pl := params
+            if recv != nil {
+                pv := lnewv(lx, w64())
+                lx.f.params = push(lx.f.params, pv)
+                lx.f.pw = push(lx.f.pw, w64())
+                // bind the DECLARED receiver name (the checker env_sets
+                // Param.name; literal "self" never matched source)
+                rn := "self"
+                match recv {
+                    parser.Node.Param{name} => {
+                        if len(name) > 0 {
+                            rn = name
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                // receiver ty = the sig's first param slot (authoritative;
+                // lty_ty on the Param node itself yields t_unk)
+                rt2 := check.t_unk(lx.ck)
+                if fi >= 0 && lx.ck.fnsv[fi].params != nil {
+                    rt2 = lsub(lx, lx.ck.fnsv[fi].params.v)
+                }
+                if rt2 < 0 || rt2 < len(lx.ck.tyv) && lx.ck.tyv[rt2].k == check.k_unk() {
+                    match recv {
+                        parser.Node.Param{ty} => {
+                            rt2 = lsub(lx, lty_ty(lx, ty))
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                w := lw(lx.ck, rt2)
+                if w == 0 {
+                    // aggregate receiver — the incoming pv is the object's
+                    // address; materialize it into the bound slot
+                    s := lnewslot(lx, lsize(lx.ck, rt2))
+                    sa := lslotaddr(lx, s)
+                    lcopy(lx, sa, pv, lsize(lx.ck, rt2))
+                    lbind(lx, rn, rt2, s, 1)
+                } else {
+                    lbind(lx, rn, rt2, pv, 0)
+                }
+            }
+            i := 0
+            for pl != nil {
+                match pl.v {
+                    parser.Node.Param{name, ty} => {
+                        pt := lsub(lx, lty_ty(lx, ty))
+                        w2 := lw(lx.ck, pt)
+                        if w2 == 0 {
+                            // aggregate params cross the call boundary by
+                            // address (the caller passes the aggregate's
+                            // slot address). Keep a real incoming vreg in
+                            // params/pw, then copy the pointee into the
+                            // callee-owned slot — a -1 param is both an
+                            // ABI hole and unencodable in the backend.
+                            pv3 := lnewv(lx, w64())
+                            lx.f.params = push(lx.f.params, pv3)
+                            lx.f.pw = push(lx.f.pw, w64())
+                            s2 := lnewslot(lx, lsize(lx.ck, pt))
+                            sa2 := lslotaddr(lx, s2)
+                            lcopy(lx, sa2, pv3, lsize(lx.ck, pt))
+                            lbind(lx, name, pt, s2, 1)
+                        } else {
+                            pv2 := lnewv(lx, w2)
+                            lx.f.params = push(lx.f.params, pv2)
+                            lx.f.pw = push(lx.f.pw, w2)
+                            lbind(lx, name, pt, pv2, 0)
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                i = i + 1
+                pl = pl.next
+            }
+            if susp == 1 {
+                // susp bodies need frame lowering (P2) — the decl marker
+                // is emitted, but the plain body that follows is a drop:
+                // diag loudly even when the fn is never spawned
+                ldiag(lx, "susp fn body unsupported — frame lowering is P2")
+                o := lop(k_frame())
+                o.s = "decl"
+                o.aux = fi
+                lemit(lx, o)
+            }
+            lstmt(lx, body)
+            // implicit ret at fn end when the last block is open —
+            // fn-scoped defers drain first, same as an explicit ret
+            if len(lx.f.blocks) > 0 && lx.cur >= 0 {
+                lb := lx.f.blocks[lx.cur]
+                if len(lb.ops) == 0 || !lis_term(lb.ops[len(lb.ops) - 1].k) {
+                    o2 := lop(k_ret())
+                    o2.v = mkslice(int, 0)
+                    o2.aux = lx.cur * 1048576 + len(lb.ops)
+                    lemit(lx, o2)
+                }
+            }
+        }
+        _ => {
+        }
+    }
+    lfix_defer_returns(lx)
+    check.env_pop(lx.env)
+    return lx.f
+}
+
+fn lis_term(k: int) -> bool {
+    return k == k_ret() || k == k_bra() || k == k_brc()
+}
+
+// inst queue: lower a generic Fn item once per bind
+struct LInst { fi: int, qn: str, bind: own collections.Map }
+
+fn lqueue_inst(lx: mut L, iname: str, fi: int, bind: own collections.Map) {
+    if collections.map_has(lx.insts, iname) {
+        return
+    }
+    collections.map_set(lx.insts, iname, 1)
+    lx.iqueue = push(lx.iqueue, fi)
+    lx.iqnames = push(lx.iqnames, iname)
+    lx.ibinds = push(lx.ibinds, LInst{fi: fi, qn: iname, bind: bind})
+}
+
+fn ldrain_insts(lx: mut L) {
+    for len(lx.ibinds) > 0 {
+        ent := lx.ibinds[len(lx.ibinds) - 1]
+        lx.ibinds = lx.ibinds[0:len(lx.ibinds) - 1]
+        fi := ent.fi
+        iname := ent.qn
+        // find the generic decl item for this fn sig — scan items
+        ii := -1
+        i := 0
+        for i < len(lx.its) {
+            it := lx.its[i]
+            if check.nk(it.node) == 24 {
+                match it.node {
+                    parser.Node.Fn{name, recv, typarams} => {
+                        if typarams != nil {
+                            q := check.fn_qname(lx.ck, it.mod, recv, name)
+                            if collections.map_has(lx.ck.fns, q) {
+                                [v, e] = collections.map_get(lx.ck.fns, q)
+                                if v == fi {
+                                    ii = i
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            i = i + 1
+        }
+        if ii < 0 {
+            ldiag(lx, "generic inst `" + iname + "` has no decl item")
+            continue
+        }
+        f := lfn(lx, lx.its[ii], iname, ent.bind)
+        lx.prog.fns = push(lx.prog.fns, f)
+    }
+}
+
+// ---------- program lowering ----------
+fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
+    lx := new(L)
+    lx.ck = r.ck
+    lx.its = r.items
+    lx.prog = new(LirProg)
+    lx.prog.rodata = mkslice(str, 0)
+    lx.prog.romap = collections.map_new()
+    lx.prog.diags = mkslice(str, 0)
+    lx.insts = collections.map_new()
+    lx.iqueue = mkslice(int, 0)
+    lx.iqnames = mkslice(str, 0)
+    lx.ibinds = mkslice(LInst, 0)
+    lx.only = only
+    lx.testm = testm
+    // globals surface in the dump as data refs
+    i := 0
+    for i < len(lx.its) {
+        it := lx.its[i]
+        if check.nk(it.node) == 24 {
+            match it.node {
+                parser.Node.Fn{name, recv, typarams} => {
+                    if typarams == nil {
+                        qn := check.fn_qname(lx.ck, it.mod, recv, name)
+                        if len(only) > 0 && qn != only {
+                            i = i + 1
+                            continue
+                        }
+                        f := lfn(lx, it, qn, nil)
+                        lx.prog.fns = push(lx.prog.fns, f)
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        if check.nk(it.node) == 10 {
+            // top-level let — globals-with-initializers are P2;
+            // loud per the phase-1 drop contract (M16)
+            ldiag(lx, "lir: global value decl unsupported")
+        }
+        i = i + 1
+    }
+    ldrain_insts(lx)
+    return lx.prog
+}

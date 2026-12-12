@@ -1,0 +1,66 @@
+package main
+
+fn cls(n: int) -> str {
+    r := "?"
+    match n {
+        0 => {
+            r = "zero"
+        }
+        _ => {
+            r = "many"
+        }
+    }
+    return r
+}
+
+fn smatch(s: str) -> int {
+    return match s {
+        "yes" => 1
+        _ => 0
+    }
+}
+
+fn bmatch(b: byte) -> int {
+    return match b {
+        0 => 1
+        _ => 0
+    }
+}
+
+fn wildfirst(n: int) -> int {
+    return match n {
+        _ => 1
+        2 => 2
+    }
+}
+
+fn bindv(n: int) -> int {
+    r := 0
+    match n {
+        v => {
+            v = v + 1
+            r = v
+        }
+    }
+    return r
+}
+
+struct RB { x: int }
+
+// ref scrutinee + bare-bind arm: the temporary body scope must type
+// `v` at the raw scrutinee type — stripping the ref mints an
+// aggregate result slot + byte copy instead of a pointer-width mov
+fn refb(p: ref RB) -> int {
+    r := match p {
+        v => v
+    }
+    return r.x
+}
+
+fn main() {
+    println(cls(0))
+    println(itoa(smatch("yes")))
+    println(itoa(wildfirst(2)))
+    println(itoa(bmatch(0)))
+    println(itoa(bindv(3)))
+}

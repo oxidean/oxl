@@ -1,0 +1,9 @@
+package main
+
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+fn main() {
+    println("sum " + itoa(add(3, 4)))
+}

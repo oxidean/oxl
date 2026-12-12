@@ -1,0 +1,18 @@
+package main
+
+fn loopret() -> int {
+    done := false
+    for true {
+        if done {
+            return 1
+        }
+        defer println("cleanup")
+        done = true
+        continue
+    }
+    return 0
+}
+
+fn main() {
+    println(itoa(loopret()))
+}

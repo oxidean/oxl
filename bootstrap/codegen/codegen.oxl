@@ -12,6 +12,8 @@ package codegen
 // generic fns mono-instantiate per call binding (seed insts).
 import "oxl/bootstrap/check"
 
+import "oxl/bootstrap/codegen/native"
+
 import "std/collections"
 
 // ---------- output accumulation ----------
@@ -6885,6 +6887,7 @@ fn run() {
     testm := 0
     jsm := 0
     lvm := 0
+    lirm := 0
     file := ""
     ai := 1
     for ai < argc() {
@@ -6899,7 +6902,7 @@ fn run() {
             // required and validated: a missing or unknown target
             // must not silently fall through to the C emit
             if ai + 1 >= argc() {
-                println("usage: codegen [--test] [--emit c|js|llvm] <file.oxl>")
+                println("usage: codegen [--test] [--emit c|js|llvm|lir|lir-alloc] <file.oxl>")
                 exit(1)
             }
             t := argv(ai + 1)
@@ -6907,8 +6910,12 @@ fn run() {
                 lvm = 1
             } else if t == "js" {
                 jsm = 1
+            } else if t == "lir" {
+                lirm = 1
+            } else if t == "lir-alloc" {
+                lirm = 2
             } else if t != "c" {
-                println("usage: codegen [--test] [--emit c|js|llvm] <file.oxl>")
+                println("usage: codegen [--test] [--emit c|js|llvm|lir|lir-alloc] <file.oxl>")
                 exit(1)
             }
             ai = ai + 1
@@ -6918,7 +6925,7 @@ fn run() {
         ai = ai + 1
     }
     if len(file) == 0 {
-        println("usage: codegen [--test] [--emit c|js|llvm] <file.oxl>")
+        println("usage: codegen [--test] [--emit c|js|llvm|lir|lir-alloc] <file.oxl>")
         exit(1)
     }
     r := check.check_file(file, 1 - testm)
@@ -6933,6 +6940,10 @@ fn run() {
     }
     if lvm == 1 {
         print(emit_llvm(r, testm, 0, ""))
+    } else if lirm == 1 {
+        print(native.emit_lir(r, testm, ""))
+    } else if lirm == 2 {
+        print(native.emit_lir_alloc(r, testm, ""))
     } else if jsm == 1 {
         check.js_gate(r.ck, r.items)
         if len(r.ck.diags) > 0 {

@@ -541,6 +541,35 @@ if diag=$("$OXL" build "$scratch/badparam.oxl" -o "$scratch/badparam$EXE" 2>&1);
 fi
 grep -q "parameter list" <<<"$diag" || { echo "FAIL param-sep diag: $diag"; exit 1; }
 
+# the `for` join must converge — a call result rebound into an outer
+# binding minted a fresh backing group every pass, so three nested
+# loops multiplied non-convergent passes into minutes and GBs (#352)
+cat > "$scratch/fpconv.oxl" <<'EOF'
+package main
+
+fn accum(d: []str) -> []str { return d }
+
+fn scanit(ops: []int, d: []str) -> []str {
+    i := 0
+    for i < len(ops) {
+        j := 0
+        for j < len(ops) {
+            k := 0
+            for k < len(ops) {
+                d = accum(d)
+                k = k + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return d
+}
+
+fn main() {}
+EOF
+with_timeout 90 "$OXL" build "$scratch/fpconv.oxl" -o "$scratch/fpconv$EXE" || { echo "FAIL fpconv build (loop fixpoint convergence)"; exit 1; }
+
 sect "oxl test: util (s3)"
 out=$("$TB/tests__util_test$EXE")
 printf '%s

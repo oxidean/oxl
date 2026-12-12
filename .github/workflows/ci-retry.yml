@@ -1,13 +1,14 @@
 name: ci-retry
 
-# Self-heal runner-loss flakes (#345): when the hosted runner dies
-# mid-step, the VM takes the log upload with it and the failed leg's
-# steps are left unconcluded (in_progress/pending, null conclusion) —
-# a real suite failure completes every step, with exactly the failing
-# one concluding `failure`. This watcher reruns failed jobs only when
-# a failed leg shows that dead-step shape, and only for the first two
-# attempts — a persistently red run is a human's problem, not a retry
-# loop's.
+# Self-heal runner-loss flakes (#345, #354): when the hosted runner dies
+# mid-step it either takes the log upload with it, leaving the failed
+# leg's steps unconcluded (in_progress/pending, null conclusion), or
+# stays up long enough to mark the in-flight step `cancelled` and
+# upload logs carrying a runner-loss marker — a real suite failure
+# completes every step, with exactly the failing one concluding
+# `failure`. This watcher reruns failed jobs only when a failed leg
+# shows a dead-step shape, and only for the first two attempts — a
+# persistently red run is a human's problem, not a retry loop's.
 
 on:
   workflow_run:
@@ -46,13 +47,29 @@ jobs:
           fi
           # a leg that dies before its first step reports steps:null —
           # count it as dead alongside unconcluded steps
-          dead=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100" \
-            --jq '([.jobs[] | select(.conclusion == "failure" and .steps == null)] | length)
-                  + ([.jobs[] | select(.conclusion == "failure") | (.steps // [])[]
-                      | select(.conclusion == null)] | length)')
+          jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
+          dead=$(printf '%s' "$jobs_json" | jq '
+              ([.jobs[] | select(.conclusion == "failure" and .steps == null)] | length)
+              + ([.jobs[] | select(.conclusion == "failure") | (.steps // [])[]
+                  | select(.conclusion == null)] | length)')
+          # shutdown-signal deaths (#354) DO upload logs and mark the
+          # in-flight step `cancelled` rather than leaving it
+          # unconcluded — count the leg as dead only when the job log
+          # carries a runner-loss marker (or never uploaded at all), so
+          # cancelled steps on real failures like timeout hits still
+          # fail through
+          for job in $(printf '%s' "$jobs_json" | jq -r '
+              .jobs[] | select(.conclusion == "failure")
+              | select([(.steps // [])[] | select(.conclusion == "cancelled")] | length > 0)
+              | .id'); do
+            log=$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$job/logs" 2>/dev/null || true)
+            if [ -z "$log" ] || printf '%s' "$log" | grep -qiE 'shutdown signal|lost communication'; then
+              dead=$((dead + 1))
+            fi
+          done
           if [ "${dead:-0}" -eq 0 ]; then
             echo "every failed leg concluded its steps — real failure, not runner loss"
             exit 0
           fi
-          echo "$dead step(s) died unconcluded — rerunning failed jobs"
+          echo "$dead dead leg(s)/step(s) — rerunning failed jobs"
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"

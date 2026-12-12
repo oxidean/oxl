@@ -45,6 +45,18 @@ fn bindv(n: int) -> int {
     return r
 }
 
+struct RB { x: int }
+
+// ref scrutinee + bare-bind arm: the temporary body scope must type
+// `v` at the raw scrutinee type — stripping the ref mints an
+// aggregate result slot + byte copy instead of a pointer-width mov
+fn refb(p: ref RB) -> int {
+    r := match p {
+        v => v
+    }
+    return r.x
+}
+
 fn main() {
     println(cls(0))
     println(itoa(smatch("yes")))

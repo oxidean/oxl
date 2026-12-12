@@ -199,7 +199,6 @@ struct L {
     cur: int, // current block id
     cont: int, // loop continue target (-1)
     brk: int, // loop break target (-1)
-    dpn: []int, // defer counts per env scope depth
     insts: own collections.Map, // inst qname -> 1 (lowered)
     iqueue: []int, // pending inst fn-sig indices
     iqnames: []str,

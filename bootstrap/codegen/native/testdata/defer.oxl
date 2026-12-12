@@ -8,17 +8,28 @@ fn work() -> int {
     return 42
 }
 
-// cstr arg -> deferred println: the drain replays captured vregs, so
-// the rt_str conversion must be materialized at registration
+// cstr arg -> deferred println: registration-time conversion needs a
+// per-site OxlStr header slot and deferp captures its ADDRESS — every
+// registration aliases the same storage, so the drain would replay
+// the last-written bytes. Diagnosed until per-registration snapshots
+// exist (P2). The direct call still exercises the rt_str conversion.
 fn csarg(p: cstr) -> int {
+    println(p)
     defer println(p)
+    return 0
+}
+
+// deferred str variable — the registration would capture the
+// variable's slot address, not its value at registration time
+fn aggarg(s: str) -> int {
+    defer println(s)
     return 0
 }
 
 fn loopdef() -> int {
     i := 0
     for i < 3 {
-        defer println(itoa(i))
+        defer println(i)
         i = i + 1
     }
     return i

@@ -92,44 +92,13 @@ fn ltyof(lx: mut L, n: str) -> int {
 
 fn lpush(lx: mut L) {
     check.env_push(lx.env)
-    lx.dpn = push(lx.dpn, 0)
 }
 
 // pop a scope's env. Defers are fn-scoped (the C lane drains to the
 // fn-entry mark at every return / fn end) — a scope exit does NOT
-// drain, but the scope's pending count rolls up into the parent so
-// a later ret drains defers registered in now-closed scopes. The
-// drain is emitted at ret sites via ldefer_drain.
+// drain. Drain placement is a post-pass: see lfix_defer_returns.
 fn lpop(lx: mut L) {
-    n := lx.dpn[len(lx.dpn) - 1]
-    lx.dpn = lx.dpn[0:len(lx.dpn) - 1]
-    if n > 0 && len(lx.dpn) > 0 {
-        lx.dpn[len(lx.dpn) - 1] = lx.dpn[len(lx.dpn) - 1] + n
-    }
     check.env_pop(lx.env)
-}
-
-// total defers registered in the fn so far — the operand deferr
-// carries (informational; the runtime drains to the entry mark).
-fn lpending_defers(lx: ref L) -> int {
-    n := 0
-    i := 0
-    for i < len(lx.dpn) {
-        n = n + lx.dpn[i]
-        i = i + 1
-    }
-    return n
-}
-
-// emit the fn-exit defer drain when any defers are registered —
-// must precede every ret op (explicit returns + fn-end implicit).
-fn ldefer_drain(lx: mut L) {
-    n := lpending_defers(lx)
-    if n > 0 {
-        o := lop(k_deferr())
-        o.aux = n
-        lemit(lx, o)
-    }
 }
 
 // ---------- rodata ----------
@@ -500,7 +469,8 @@ fn lty_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
     // body inside a temporary scope carrying those binding types
     // (the locations are irrelevant for typing). The parser wraps a
     // one-line braced arm in List[ExprStmt]; unwrap that shape too.
-    st := ldt(lx.ck, lty(lx, sc))
+    sraw := lty(lx, sc)
+    st := ldt(lx.ck, sraw)
     a := arms
     for a != nil {
         match a.v {
@@ -544,7 +514,9 @@ fn lty_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
                         parser.Node.PatBind{name} => {
                             lpush(lx)
                             pushed = 1
-                            lbind(lx, name, st, 0, 0)
+                            // bind the raw scrutinee type — a `ref`
+                            // scrutinee keeps pointer width here too
+                            lbind(lx, name, sraw, 0, 0)
                         }
                         _ => {
                         }
@@ -698,11 +670,14 @@ fn lstr_arg(lx: mut L, n: ref parser.Node, v: int) -> int {
     }
     o := lop(k_call())
     o.s = "rt_str"
-    o.v = push(mkslice(int, 0), v)
-    o.aux = 1
     sl := lnewslot(lx, 16)
     d := lslotaddr(lx, sl)
-    o.dst = d
+    // the sret slot leads v[0], same as aggregate user calls — dst
+    // must NOT carry it: regalloc records dst as a def, and a spill
+    // would alias the slot address with the call's return value
+    o.v = push(mkslice(int, 0), d)
+    o.v = push(o.v, v)
+    o.aux = 1
     lemit(lx, o)
     return d
 }
@@ -775,16 +750,22 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         return -1
     }
     if name == "itoa" || name == "itoh" {
-        // OxlStr is a 16-byte {ptr,len} aggregate — dst is the caller's
-        // header slot (sret), and the result vreg is its address (the
-        // lexpr contract: aggregates return address vregs)
+        // OxlStr is a 16-byte {ptr,len} aggregate — the caller's
+        // header slot leads v[0] (sret), and the result vreg is its
+        // address (the lexpr contract: aggregates return address
+        // vregs). dst must not carry the slot: regalloc records dst
+        // as a def, and a spill would alias it with the return value
         o2 := lop(k_call())
         o2.s = "rt_" + name
-        o2.v = argv
-        o2.aux = 1
         sl := lnewslot(lx, 16)
         d := lslotaddr(lx, sl)
-        o2.dst = d
+        o2.v = push(mkslice(int, 0), d)
+        i2 := 0
+        for i2 < len(argv) {
+            o2.v = push(o2.v, argv[i2])
+            i2 = i2 + 1
+        }
+        o2.aux = 1
         lemit(lx, o2)
         lx.bt = check.t_str(lx.ck)
         return d
@@ -819,14 +800,15 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         sv := limm(lx, sz, w64())
         o3 := lop(k_call())
         o3.s = "rt_mkslice"
-        o3.v = push(mkslice(int, 0), n)
-        o3.v = push(o3.v, sv)
-        o3.aux = 1
-        // RtSlice is a 32-byte {ptr,len,cap,heap} struct — sret dst is
-        // the caller's header slot; the LIR view keeps {ptr,len,cap}
+        // RtSlice is a 32-byte {ptr,len,cap,heap} struct — the sret
+        // slot leads v[0] like user aggregate calls; the LIR view
+        // keeps {ptr,len,cap}. dst stays unset (see itoa above)
         sl3 := lnewslot(lx, 32)
         d2 := lslotaddr(lx, sl3)
-        o3.dst = d2
+        o3.v = push(mkslice(int, 0), d2)
+        o3.v = push(o3.v, n)
+        o3.v = push(o3.v, sv)
+        o3.aux = 1
         lemit(lx, o3)
         lx.bt = check.ti(lx.ck, check.k_slice(), et)
         return d2
@@ -3001,15 +2983,20 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             lstmt(lx, body)
         }
         parser.Node.Ret{vals} => {
-            // defers drain before the return transfers control
-            vl := vals
+            // defers drain BEFORE return operands evaluate (b5) —
+            // record where operand lowering begins (aux packs
+            // blk*1048576 + op index) so lfix_defer_returns inserts
+            // the deferr at that boundary, not after the operand ops
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)
+            if lx.cur >= 0 {
+                o4.aux = lx.cur * 1048576 + len(lx.f.blocks[lx.cur].ops)
+            }
+            vl := vals
             for vl != nil {
                 o4.v = push(o4.v, lexpr(lx, vl.v))
                 vl = vl.next
             }
-            ldefer_drain(lx)
             lemit(lx, o4)
             lx.cur = -1
         }
@@ -3278,11 +3265,36 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             al := args
             for al != nil {
                 dv := lexpr(lx, al.v)
+                att := ldt(lx.ck, lty(lx, al.v))
+                litstr := 0
+                match al.v {
+                    parser.Node.JStr(_) => {
+                        litstr = 1
+                    }
+                    _ => {
+                    }
+                }
                 if kind == 3 && (pay == "print" || pay == "println") {
-                    // cstr args convert at registration — the drain
-                    // replays captured vregs, so the OxlStr must be
-                    // materialized before deferp records it
-                    dv = lstr_arg(lx, al.v, dv)
+                    if att >= 0 && att < len(lx.ck.tyv) && lx.ck.tyv[att].k == check.k_cstr() {
+                        // the OxlStr conversion header is a per-site
+                        // slot — the registration captures its
+                        // address, so a re-executed deferp would
+                        // replay the latest bytes, not the
+                        // registration-time value
+                        if skip == 0 {
+                            ldiag(lx, "defer `" + pay + "` cstr arg unsupported — per-registration snapshots are P2")
+                        }
+                        skip = 1
+                    } else {
+                        dv = lstr_arg(lx, al.v, dv)
+                    }
+                }
+                if skip == 0 && lw(lx.ck, lty(lx, al.v)) == 0 && litstr == 0 {
+                    // non-literal aggregate args register an address
+                    // into reusable storage — same aliasing hazard.
+                    // Str literals are exempt: the header is rodata
+                    ldiag(lx, "defer aggregate arg unsupported — registration captures a reusable address (per-registration snapshots are P2)")
+                    skip = 1
                 }
                 o.v = push(o.v, dv)
                 al = al.next
@@ -3295,7 +3307,6 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
     }
     if skip == 0 {
         lemit(lx, o)
-        lx.dpn[len(lx.dpn) - 1] = lx.dpn[len(lx.dpn) - 1] + 1
     }
 }
 
@@ -3321,13 +3332,43 @@ fn lfix_defer_returns(lx: mut L) {
     if nd == 0 {
         return
     }
+    // every marked ret's drain boundary: aux packs blk*1048576+idx
+    // where operand lowering began — the deferr goes at that point,
+    // before any operand ops (b5: operands evaluate after the drain)
+    marks := mkslice(int, 0)
+    i = 0
+    for i < len(lx.f.blocks) {
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            o := lx.f.blocks[i].ops[j]
+            if o.k == k_ret() && o.aux >= 0 {
+                marks = push(marks, o.aux)
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
     i = 0
     for i < len(lx.f.blocks) {
         out := mkslice(LirOp, 0)
         j := 0
         for j < len(lx.f.blocks[i].ops) {
+            m := 0
+            for m < len(marks) {
+                if marks[m] / 1048576 == i && marks[m] - i * 1048576 == j {
+                    prev := len(out) - 1
+                    if prev < 0 || out[prev].k != k_deferr() {
+                        d := lop(k_deferr())
+                        d.aux = nd
+                        out = push(out, d)
+                    }
+                }
+                m = m + 1
+            }
             o := lx.f.blocks[i].ops[j]
-            if o.k == k_ret() {
+            if o.k == k_ret() && o.aux < 0 {
+                // unmarked ret (dead-code or synthetic lowering) —
+                // drain immediately before it
                 prev := len(out) - 1
                 if prev < 0 || out[prev].k != k_deferr() {
                     d := lop(k_deferr())
@@ -3337,6 +3378,20 @@ fn lfix_defer_returns(lx: mut L) {
             }
             out = push(out, o)
             j = j + 1
+        }
+        // marks at end-of-block: operand eval that spilled into
+        // later blocks without writing back to this one
+        m := 0
+        for m < len(marks) {
+            if marks[m] / 1048576 == i && marks[m] - i * 1048576 >= len(lx.f.blocks[i].ops) {
+                prev := len(out) - 1
+                if prev < 0 || out[prev].k != k_deferr() {
+                    d := lop(k_deferr())
+                    d.aux = nd
+                    out = push(out, d)
+                }
+            }
+            m = m + 1
         }
         lx.f.blocks[i].ops = out
         i = i + 1
@@ -3359,8 +3414,6 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
     lx.cur = lnewb(lx)
     lx.cont = -1
     lx.brk = -1
-    lx.dpn = mkslice(int, 0)
-    lx.dpn = push(lx.dpn, 0)
     lx.subst = inst
     // Type expressions in a generic declaration were checked inside
     // its type-parameter scope. Re-enter that scope while lowering:
@@ -3491,9 +3544,9 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
             if len(lx.f.blocks) > 0 && lx.cur >= 0 {
                 lb := lx.f.blocks[lx.cur]
                 if len(lb.ops) == 0 || !lis_term(lb.ops[len(lb.ops) - 1].k) {
-                    ldefer_drain(lx)
                     o2 := lop(k_ret())
                     o2.v = mkslice(int, 0)
+                    o2.aux = lx.cur * 1048576 + len(lb.ops)
                     lemit(lx, o2)
                 }
             }

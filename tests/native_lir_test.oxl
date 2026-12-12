@@ -97,6 +97,9 @@ fn test_lir_match() {
     // the arm assigns through the binding — under an aliased bind that
     // write lands on the scrutinee vreg %v0 itself
     testing.expect(!strings.contains(vout, "mov %v0,"), "pattern bind must not alias the scrutinee")
+    rout := fnsub(out, "fn refb(")
+    testing.expect(strings.contains(rout, "mov %v"), "ref scrutinee bind result is a scalar mov")
+    testing.expect(!strings.contains(rout, "copy "), "ref-scrutinee match result is not an aggregate copy")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "match")
@@ -256,19 +259,23 @@ fn test_lir_defer() {
     out := native.emit_lir_alloc(ckfx("defer.oxl"), 0, "")
     testing.expect(strings.contains(out, "fn work("), "work fn present")
     testing.expect(strings.contains(out, "deferp "), "defer push ops")
-    testing.expect(countoc(out, "deferp ") >= 3, "defer pushes >= 3")
-    testing.expect(countoc(out, "deferr ") == 3, "one drain per ret")
+    testing.expect(countoc(out, "deferp ") == 3, "defer pushes: work 2 + loopdef 1")
+    testing.expect(countoc(out, "deferr ") == 2, "one drain per deferring fn")
     testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
-    testing.expect(strings.contains(out, "deferr 2\n  ret"), "work drain precedes ret")
+    // b5: the drain precedes operand evaluation — `return 42` drains
+    // before the imm that materializes the operand, not after it
+    testing.expect(strings.contains(out, "deferr 2\n  imm"), "work drain precedes operand imm")
     testing.expect(strings.contains(out, "deferr 1\n  ret"), "loopdef drain precedes ret")
     testing.expect(strings.contains(out, "deferp rt_println_str"), "deferred builtin carries rt specialization")
     wout := fnsub(out, "fn work(")
     testing.expect(!strings.contains(wout, "deferp rt_len"), "deferred len on a slice has no rt_len ABI")
     csout := fnsub(out, "fn csarg(")
-    testing.expect(strings.contains(csout, "call rt_str"), "deferred cstr println converts at registration")
-    testing.expect(strings.contains(csout, "deferp rt_println_str(%v1)"), "drain replays the converted OxlStr")
+    testing.expect(strings.contains(csout, "call rt_str"), "direct cstr println converts via rt_str")
+    testing.expect(!strings.contains(csout, "deferp "), "deferred cstr println is diagnosed, not lowered")
+    testing.expect(strings.contains(out, "defer `println` cstr arg"), "cstr defer arg diagnosed")
+    testing.expect(strings.contains(out, "defer aggregate arg"), "aggregate defer arg diagnosed")
+    testing.expect(countoc(out, "lir: ") == 2, "exactly the two intentional defer diags")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
-    nodiag(out, "defer")
 }
 
 // Review-layout regressions: decoded string bytes, byte-slice stride
@@ -318,7 +325,7 @@ fn test_lir_defer_loop() {
     out := native.emit_lir_alloc(ckfx("deferloop.oxl"), 0, "")
     testing.expect(countoc(out, "deferp ") == 1, "one loop defer push")
     testing.expect(countoc(out, "deferr 1") == 2, "both returns drain loop defer")
-    testing.expect(countoc(out, "deferr 1\n  ret") == 2, "loop drains precede returns")
+    testing.expect(countoc(out, "deferr 1\n  imm") == 2, "loop drains precede return operands")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "deferloop")
 }

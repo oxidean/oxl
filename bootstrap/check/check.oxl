@@ -1502,6 +1502,29 @@ fn sal_expr_groups(ck: mut Ck, env: ref Env, e: ref parser.Node) -> own IList {
     return nil
 }
 
+// backing-site loc for `e` — Calls and other composite producers
+// carry no lo of their own, so descend to the first locatable node
+// (callee name, container object, operand). -1 means unlocatable —
+// sites like that share a per-file bucket, which is still correct
+// (may-alias) and convergent (one group per file).
+fn sal_lo(e: ref parser.Node) -> int {
+    l := parser.nlo(e)
+    if l >= 0 {
+        return l
+    }
+    r := match e {
+        parser.Node.Call{f} => sal_lo(f)
+        parser.Node.Index{obj} => sal_lo(obj)
+        parser.Node.Slice{obj} => sal_lo(obj)
+        parser.Node.As{e} => sal_lo(e)
+        parser.Node.Un{op, e} => sal_lo(e)
+        parser.Node.Bin{op, l, r} => sal_lo(l)
+        parser.Node.Match{e, arms} => sal_lo(e)
+        _ => -1
+    }
+    return r
+}
+
 // groups `init` gives the freshly bound `name` — Name/Slice/Field/
 // Lit propagate the backing their value shares; calls and other
 // producers mint a fresh backing when the result is itself a slice
@@ -1517,7 +1540,7 @@ fn sal_init_groups(ck: mut Ck, env: ref Env, init: ref parser.Node, t: int) -> o
         // backing identity keys on the program point, not the eval —
         // loop fixpoints re-run the same init; a fresh group per pass
         // grows the join state forever and never converges (#352)
-        k := ck.cur_file + "|" + itoa(parser.nlo(init))
+        k := ck.cur_file + "|" + itoa(sal_lo(init))
         if collections.map_has(ck.sites, k) {
             [g, gerr] = collections.map_get(ck.sites, k)
             if gerr == nil {

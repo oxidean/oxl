@@ -208,6 +208,7 @@ struct L {
     testm: int,
     cc_pay: str, // lcallee payload (qname / method name)
     cc_iv: int, // lcallee indirect vreg
+    cc_rag: int, // lcallee receiver operand is an aggregate address
     bt: int, // lbuiltin result tyid
     evi: int, // levar variant index
     cw_seen: own collections.Map, // closure-capture dedup

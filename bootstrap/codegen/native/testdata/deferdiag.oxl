@@ -26,4 +26,27 @@ fn lenarg() -> int {
     return 0
 }
 
+struct P { x: int }
+
+fn (p P) show() -> int {
+    return p.x
+}
+
+// deferred method call on an aggregate VALUE receiver — the
+// registration captures the receiver's storage address, so
+// post-registration writes (s.x = 2) leak into the drain-time call
+fn valrecv() -> int {
+    s := P{x: 1}
+    defer s.show()
+    s.x = 2
+    return 0
+}
+
+// bespoke-lowering builtins have no rt_ symbol a deferred call
+// could name — substr keeps its bare name under lrt_bname
+fn bespoke(s: str) -> int {
+    defer substr(s, 0, 1)
+    return 0
+}
+
 fn main() {}

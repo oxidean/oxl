@@ -23,7 +23,37 @@ fn loopdef() -> int {
     return i
 }
 
+struct C { n: int }
+
+fn (c mut C) bump() {
+    c.n = c.n + 1
+}
+
+// pointer receiver — the registration captures the pointer VALUE,
+// not a reusable storage address, so it stays supported
+fn mutrecv() -> int {
+    p := new(C)
+    defer p.bump()
+    return 0
+}
+
+// sret builtin — the deferred call keeps the result-slot convention:
+// a per-site 16-byte header slot leads the operands
+fn sretdef(n: int) -> int {
+    defer itoa(n)
+    return n
+}
+
+// scalar builtin with a literal arg — encodable passthrough
+fn floatdef() -> int {
+    defer atof("1.5")
+    return 0
+}
+
 fn main() {
     println(itoa(work()))
     println(itoa(loopdef()))
+    println(itoa(mutrecv()))
+    println(itoa(sretdef(7)))
+    println(itoa(floatdef()))
 }

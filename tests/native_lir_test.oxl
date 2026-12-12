@@ -247,6 +247,11 @@ fn test_lir_logic() {
     testing.expect(strings.contains(out, "imm %v"), "constant materialization")
     testing.expect(immedgecount(out, "0") >= 3, "imm-0 false edges >= 3")
     testing.expect(immedgecount(out, "1") >= 3, "imm-1 true edges >= 3")
+    // mixed byte/int compare widens the byte operand to w64 —
+    // unguarded, `b == 321` compares the literal's low byte (65)
+    cout := fnsub(out, "fn bcmp(")
+    testing.expect(strings.contains(cout, "cv %v"), "byte operand widened for int compare")
+    testing.expect(preendline(cout, "cmp.eq %v", " w64"), "mixed byte/int compare at common width")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "logic")
 }
@@ -259,14 +264,17 @@ fn test_lir_defer() {
     out := native.emit_lir_alloc(ckfx("defer.oxl"), 0, "")
     testing.expect(strings.contains(out, "fn work("), "work fn present")
     testing.expect(strings.contains(out, "deferp "), "defer push ops")
-    testing.expect(countoc(out, "deferp ") == 3, "defer pushes: work 2 + loopdef 1")
-    testing.expect(countoc(out, "deferr ") == 2, "one drain per deferring fn")
+    testing.expect(countoc(out, "deferp ") == 6, "defer pushes: work 2 + loopdef/mutrecv/sretdef/floatdef 1")
+    testing.expect(countoc(out, "deferr ") == 5, "one drain per deferring fn")
     testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
     // b5: the drain precedes operand evaluation — `return 42` drains
     // before the imm that materializes the operand, not after it
     testing.expect(strings.contains(out, "deferr 2\n  imm"), "work drain precedes operand imm")
     testing.expect(strings.contains(out, "deferr 1\n  ret"), "loopdef drain precedes ret")
     testing.expect(strings.contains(out, "deferp rt_println_str"), "deferred builtin carries rt specialization")
+    testing.expect(strings.contains(out, "deferp C.bump"), "pointer-receiver method defer registers")
+    testing.expect(strings.contains(out, "deferp rt_itoa"), "sret builtin defer maps to rt op")
+    testing.expect(strings.contains(out, "deferp rt_atof"), "scalar builtin defer maps to rt op")
     csout := fnsub(out, "fn csarg(")
     testing.expect(strings.contains(csout, "call rt_str"), "direct cstr println converts via rt_str")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
@@ -281,7 +289,9 @@ fn test_lir_defer() {
     testing.expect(strings.contains(dout, "defer `println` cstr arg"), "cstr defer arg diagnosed")
     testing.expect(strings.contains(dout, "defer aggregate arg"), "aggregate defer arg diagnosed")
     testing.expect(strings.contains(dout, "defer `len` on non-str arg"), "slice-len defer diagnosed")
-    testing.expect(countoc(dout, "lir: ") == 3, "exactly the three intentional defer diags")
+    testing.expect(strings.contains(dout, "defer method call on aggregate value receiver"), "value-receiver defer diagnosed")
+    testing.expect(strings.contains(dout, "defer `substr` unsupported"), "bespoke builtin defer diagnosed")
+    testing.expect(countoc(dout, "lir: ") == 5, "exactly the five intentional defer diags")
     testing.expect(!strings.contains(dout, "verify:"), "deferdiag verify clean")
 }
 

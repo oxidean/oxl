@@ -22,8 +22,19 @@ fn flag(a: int) -> int {
     return 3
 }
 
+// mixed-width int compare: the byte operand must widen to the int
+// literal's width — a w8 cmp against 321 would compare only the low
+// byte and read `b == 65`
+fn bcmp(b: byte) -> int {
+    if b == 321 {
+        return 1
+    }
+    return 0
+}
+
 fn main() {
     println(itoa(both(1, 2)))
     println(itoa(either(0, 5)))
     println(itoa(flag(5)))
+    println(itoa(bcmp(65)))
 }

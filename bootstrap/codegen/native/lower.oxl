@@ -360,6 +360,13 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
         return check.ti(lx.ck, check.k_slice(), lmkslice_elem(lx, args))
     }
     if n == "new" {
+        // own<T> — a bare k_own would strip to t_unk under ldt, so
+        // field/method resolution on `new(T)` receivers fell through
+        // to the fn-field arm (indirect call through offset +0)
+        et := lmkslice_elem(lx, args)
+        if et >= 0 {
+            return check.ti(lx.ck, check.k_own(), et)
+        }
         return check.tk(lx.ck, check.k_own())
     }
     if lbuiltin_passthrough(n) == 1 {
@@ -1109,8 +1116,17 @@ fn laddr(lx: mut L, e: ref parser.Node) -> int {
             return limm(lx, 0, w64())
         }
         parser.Node.Field{obj, name} => {
-            a := laddr(lx, obj)
-            ot := ldt(lx.ck, lty(lx, obj))
+            // pointer-typed receiver (own/ref/mut) — the operand is
+            // already the base address; laddr(obj) would try to take
+            // the vreg's own address. Aggregate values need laddr.
+            rt := lty(lx, obj)
+            ot := ldt(lx.ck, rt)
+            a := 0
+            if lw(lx.ck, rt) > 0 {
+                a = lexpr(lx, obj)
+            } else {
+                a = laddr(lx, obj)
+            }
             off := 0
             fl := lsfields(lx.ck, ot)
             if fl == nil {
@@ -1275,16 +1291,47 @@ fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> in
     a := lexpr(lx, lhs)
     b := lexpr(lx, r)
     if liscmp(op) {
+        // mixed-width int compares (byte == int) need a common width —
+        // a w8 cmp against a w64 literal only compares the low byte,
+        // so `b == 321` would read `b == 65`. Widen the narrower
+        // operand; same rule as lmatch_lit_cmp.
+        rw := lw(lx.ck, lty(lx, r))
+        cw := w
+        if rw > cw {
+            cw = rw
+        }
+        if cw <= w64() {
+            if w < cw {
+                av := lnewv(lx, cw)
+                oc := lop(k_un())
+                oc.s = "cv"
+                oc.w = cw
+                oc.dst = av
+                oc.a = a
+                lemit(lx, oc)
+                a = av
+            }
+            if rw < cw {
+                bv := lnewv(lx, cw)
+                oc2 := lop(k_un())
+                oc2.s = "cv"
+                oc2.w = cw
+                oc2.dst = bv
+                oc2.a = b
+                lemit(lx, oc2)
+                b = bv
+            }
+        }
         d := lnewv(lx, w8())
         o := lop(k_cmp())
         o.dst = d
         o.a = a
         o.b = b
-        o.w = w
-        if w == wf64() {
+        o.w = cw
+        if cw == wf64() {
             o.s = fcond(op)
         } else {
-            o.s = bincond(op, w)
+            o.s = bincond(op, cw)
         }
         lemit(lx, o)
         return d
@@ -1535,6 +1582,7 @@ fn lexpr_as(lx: mut L, e: ref parser.Node, ty: ref parser.Node) -> int {
 //   kind 0 = direct qname, 1 = indirect vreg, 2 = vtab method name,
 //   3 = builtin, -1 = unresolved
 fn lcallee(lx: mut L, f: ref parser.Node) -> int {
+    lx.cc_rag = 0
     match f {
         parser.Node.Name{n} => {
             if collections.map_has(lx.ck.fns, n) {
@@ -1597,6 +1645,13 @@ fn lcallee(lx: mut L, f: ref parser.Node) -> int {
                     // argv; stash its vreg for lexpr_call (kind 0 has no
                     // indirect vreg, so cc_iv is free to carry it)
                     lx.cc_iv = lexpr(lx, obj)
+                    // an aggregate receiver's operand is its storage
+                    // address — defer registration would capture that
+                    // address and replay post-registration writes, so
+                    // lstmt_defer needs to know
+                    if lw(lx.ck, lty(lx, obj)) == 0 {
+                        lx.cc_rag = 1
+                    }
                     return 0
                 }
                 if lx.ck.tyv[ot].k == check.k_iface() {
@@ -3256,6 +3311,24 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
                         skip = 1
                     }
                 }
+                if pay == "itoa" || pay == "itoh" {
+                    // aggregate sret result: a per-site 16-byte slot
+                    // leads the operands like an immediate call's
+                    // v[0]; the drain discards the written header
+                    sr := lnewslot(lx, 16)
+                    o.v = push(o.v, lslotaddr(lx, sr))
+                    o.s = "rt_" + pay
+                }
+                if pay == "atof" {
+                    o.s = "rt_atof"
+                }
+                if skip == 0 && (len(o.s) < 3 || substr(o.s, 0, 3) != "rt_") {
+                    // bespoke builtins (mkslice/new/push/append/
+                    // substr/spawn/...) keep their bare name under
+                    // lrt_bname — there is no rt symbol to call
+                    ldiag(lx, "defer `" + pay + "` unsupported — no deferred ABI")
+                    skip = 1
+                }
             }
             if kind == 1 {
                 o.a = iv
@@ -3265,8 +3338,19 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
                 skip = 1
             }
             if kind == 0 && iv >= 0 {
-                // deferred `x.m(..)` — receiver leads like lexpr_call
-                o.v = push(o.v, iv)
+                if lx.cc_rag == 1 {
+                    // deferred `x.m(..)` on an aggregate value
+                    // receiver — the operand is x's storage ADDRESS,
+                    // so the registration aliases it and the drain
+                    // sees post-registration writes (same class as
+                    // the aggregate-arg guard below)
+                    ldiag(lx, "defer method call on aggregate value receiver unsupported — registration captures a reusable address (per-registration snapshots are P2)")
+                    skip = 1
+                } else {
+                    // pointer-typed receiver — the operand is a
+                    // pointer VALUE copied into the record
+                    o.v = push(o.v, iv)
+                }
             }
             al := args
             for al != nil {

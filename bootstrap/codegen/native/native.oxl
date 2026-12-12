@@ -100,6 +100,20 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str
         }
         i = i + 1
     }
+    // 3b. a reachable block with no successor to fall through to must
+    // end in ret/bra/brc — anything else drops control off the op
+    // list (F52)
+    i = 0
+    for i < len(ops) {
+        if seen[i] == 1 && len(ops[i].succ) == 0 {
+            b4 := ops[i]
+            n4 := len(b4.ops)
+            if n4 == 0 || !lis_term(b4.ops[n4 - 1].k) {
+                d = push(d, "b" + itoa(i) + ": reachable block has no terminator")
+            }
+        }
+        i = i + 1
+    }
     // 4. allocation invariants (post-alloc only)
     if a != nil {
         d = verify_alloc(ops, nvreg, a, params, d)

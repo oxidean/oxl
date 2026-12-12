@@ -62,6 +62,7 @@ struct Alloc {
     ops: []LirBlock, // rewritten op stream (spill/reload inserted)
     nvreg: int, // post-split vreg count
     slota: []int, // slot id -> frame offset (lowering slots sized by slotw, spills 8B each after them)
+    csaved: []int, // preg id -> 1 when callee-saved (verify_alloc's call-clobber oracle, F45)
 }
 
 // vreg class from width
@@ -195,6 +196,86 @@ fn mark_use(ps: []VPos, v: int, pos: int) {
     ps[v].uses = push(ps[v].uses, pos)
 }
 
+// ---------- call clobbers ----------
+// Ops that invoke code outside the straight-line stream: a value in
+// a caller-saved preg (RegSpec.callee == 0) does not survive them.
+// call/calli/callv are the call forms; deferp/deferr/clos/copy lower
+// to runtime calls on the encoder side (deferr drains the registered
+// closures — those calls can touch anything). A vreg live ACROSS one
+// of these positions must sit in a callee-saved preg or be split
+// around the clobber (F45).
+fn is_clobber(k: int) -> int {
+    if k == k_call() || k == k_calli() || k == k_callv() {
+        return 1
+    }
+    if k == k_deferp() || k == k_deferr() || k == k_clos() || k == k_copy() {
+        return 1
+    }
+    return 0
+}
+
+// clobber positions, ascending — same numbering as positions()
+fn clobber_positions(f: ref LirFn) -> []int {
+    cps := mkslice(int, 0)
+    pos := 2
+    ord := block_order(f)
+    i := 0
+    for i < len(ord) {
+        b := f.blocks[ord[i]]
+        j := 0
+        for j < len(b.ops) {
+            if is_clobber(b.ops[j].k) == 1 {
+                cps = push(cps, pos)
+            }
+            pos = pos + 2
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return cps
+}
+
+// interval strictly contains a clobber point. Boundary cases stay
+// free: a def AT the call (start == cp) is the call's own result —
+// materialized after the clobber; a last use at the call (end == cp)
+// is consumed before the clobber happens.
+fn spans_clobber(cps: []int, st: int, en: int) -> int {
+    i := 0
+    for i < len(cps) {
+        if cps[i] >= en {
+            return 0
+        }
+        if cps[i] > st {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// callee flag of the RegSpec behind a preg id — 0 (caller-saved) for
+// unknown ids, the conservative answer for the clobber checks
+fn preg_callee(rf: ref RegFile, cls: int, preg: int) -> int {
+    if cls == c_gp() {
+        i := 0
+        for i < len(rf.gp) {
+            if rf.gp[i].id == preg {
+                return rf.gp[i].callee
+            }
+            i = i + 1
+        }
+        return 0
+    }
+    i := 0
+    for i < len(rf.fp) {
+        if rf.fp[i].id == preg {
+            return rf.fp[i].callee
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 fn build_intervals(f: ref LirFn) -> []Interval {
     ps := positions(f)
     is := mkslice(Interval, f.nvreg)
@@ -239,6 +320,10 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
     }
     // active interval indices, kept sorted by end
     sc.act = mkslice(int, 0)
+    // clobber points (F45): an interval strictly containing one may
+    // only hold a callee-saved preg — a caller-saved preg dies at the
+    // call. Handled by gating alloc_preg + the victim filter below.
+    cps := clobber_positions(f)
     order := mkslice(int, len(is))
     i = 0
     for i < len(is) {
@@ -280,7 +365,10 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
         }
         sc.act = compact(sc.act)
         cls := is[ci].cls
-        p := alloc_preg(sc, rf, cls)
+        // call-spanning intervals are restricted to callee-saved
+        // pregs (F45) — anything else would die at the call
+        cs := spans_clobber(cps, st, is[ci].end)
+        p := alloc_preg(sc, rf, cls, cs)
         if p >= 0 {
             is[ci].preg = p
             sc.act = push_sorted_end(sc.act, is, ci)
@@ -291,10 +379,15 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
             j2 = 0
             for j2 < len(sc.act) {
                 // skip victims already evicted this scan — they carry
-                // preg=-1 and would hand cur a non-location (B3)
+                // preg=-1 and would hand cur a non-location (B3);
+                // a call-spanning cur may only take a callee-saved
+                // preg, so victims holding caller-saved ones are no
+                // use to it either (F45).
                 if is[sc.act[j2]].cls == cls && is[sc.act[j2]].preg >= 0 {
-                    if bi < 0 || is[sc.act[j2]].end > is[bi].end {
-                        bi = sc.act[j2]
+                    if cs == 0 || preg_callee(rf, cls, is[sc.act[j2]].preg) == 1 {
+                        if bi < 0 || is[sc.act[j2]].end > is[bi].end {
+                            bi = sc.act[j2]
+                        }
                     }
                 }
                 j2 = j2 + 1
@@ -326,25 +419,49 @@ fn compact(a: []int) -> []int {
 
 struct Scan { freeg: []int, freef: []int, act: []int }
 
-fn alloc_preg(sc: mut Scan, rf: ref RegFile, cls: int) -> int {
+// cs == 1 restricts the pick to callee-saved specs — required for
+// call-spanning intervals (F45). cs == 0 prefers caller-saved first
+// so the scarce callee-saved file stays open for intervals that
+// strictly need it, then falls back to whatever is free.
+fn alloc_preg(sc: mut Scan, rf: ref RegFile, cls: int, cs: int) -> int {
     if cls == c_gp() {
         i := 0
         for i < len(rf.gp) {
-            if sc.freeg[i] == 1 {
+            if sc.freeg[i] == 1 && (cs == 0 && rf.gp[i].callee == 0 || cs == 1 && rf.gp[i].callee == 1) {
                 sc.freeg[i] = 0
                 return rf.gp[i].id
             }
             i = i + 1
         }
+        i = 0
+        if cs == 0 {
+            for i < len(rf.gp) {
+                if sc.freeg[i] == 1 {
+                    sc.freeg[i] = 0
+                    return rf.gp[i].id
+                }
+                i = i + 1
+            }
+        }
         return -1
     }
     i2 := 0
     for i2 < len(rf.fp) {
-        if sc.freef[i2] == 1 {
+        if sc.freef[i2] == 1 && (cs == 0 && rf.fp[i2].callee == 0 || cs == 1 && rf.fp[i2].callee == 1) {
             sc.freef[i2] = 0
             return rf.fp[i2].id
         }
         i2 = i2 + 1
+    }
+    i2 = 0
+    if cs == 0 {
+        for i2 < len(rf.fp) {
+            if sc.freef[i2] == 1 {
+                sc.freef[i2] = 0
+                return rf.fp[i2].id
+            }
+            i2 = i2 + 1
+        }
     }
     return -1
 }
@@ -658,6 +775,38 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     if a.frame == 0 {
         a.frame = 16
     }
+    // callee-saved bitmap by preg id — lets verify_alloc check that
+    // no call-spanning interval landed in a caller-saved preg (F45)
+    maxp := -1
+    i = 0
+    for i < len(rf.gp) {
+        if rf.gp[i].id > maxp {
+            maxp = rf.gp[i].id
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < len(rf.fp) {
+        if rf.fp[i].id > maxp {
+            maxp = rf.fp[i].id
+        }
+        i = i + 1
+    }
+    a.csaved = mkslice(int, maxp + 1)
+    i = 0
+    for i < len(rf.gp) {
+        if rf.gp[i].callee == 1 {
+            a.csaved[rf.gp[i].id] = 1
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < len(rf.fp) {
+        if rf.fp[i].callee == 1 {
+            a.csaved[rf.fp[i].id] = 1
+        }
+        i = i + 1
+    }
     return a
 }
 
@@ -753,6 +902,38 @@ fn frame_layout(f: ref LirFn, refs: []int) -> []int {
 // ---------- verify_alloc ----------
 // Rebuilds intervals on the final op stream and checks: every vreg
 // has a location; no two overlapping-live vregs share a preg.
+// va_scanop/va_scanblock — per-op and per-block location-use scans,
+// extracted from verify_alloc: a single function nesting three loop
+// levels while threading the diagnostic accumulator through calls
+// blows up the checker (oxl#352); no function here nests deeper
+// than two levels.
+fn va_scanop(ops: []LirBlock, a: ref Alloc, parm: []int, o: LirOp, es: int, i22: int, j22: int, d: []str) -> []str {
+    d = check_loc(ops, a, parm, o.a, es, i22, j22, d)
+    if b_operand_use(o.k) == 1 {
+        d = check_loc(ops, a, parm, o.b, 0, i22, j22, d)
+    }
+    k22 := 0
+    for k22 < len(o.v) {
+        d = check_loc(ops, a, parm, o.v[k22], 0, i22, j22, d)
+        k22 = k22 + 1
+    }
+    return d
+}
+
+fn va_scanblock(ops: []LirBlock, a: ref Alloc, parm: []int, b22: LirBlock, i22: int, d: []str) -> []str {
+    j22 := 0
+    for j22 < len(b22.ops) {
+        o := b22.ops[j22]
+        es := 0
+        if i22 == 0 && o.k == k_spill() {
+            es = 1
+        }
+        d = va_scanop(ops, a, parm, o, es, i22, j22, d)
+        j22 = j22 + 1
+    }
+    return d
+}
+
 fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []str) -> []str {
     if a == nil {
         return d
@@ -762,8 +943,42 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
     fb.nvreg = nvreg
     fb.vw = mkslice(int, nvreg)
     is := build_intervals(fb)
-    // locs coverage
+    // exhaustion is loud (F47): iters == -1 means the split/rescan
+    // fixpoint never emptied the spill set — the slot-encoded locs
+    // left behind are sentinels, not materialized slot traffic (the
+    // operand rewrite for them never ran). A converged scan produces
+    // no slot locs at all, so every <=-2 loc names an uncovered vreg.
+    if a.iters < 0 {
+        d = push(d, "alloc: scan did not converge — spill markers left unrewritten")
+    }
     i22 := 0
+    for i22 < len(a.locs) {
+        if a.locs[i22] <= -2 {
+            d = push(d, "vreg %v" + itoa(i22) + ": sentinel loc [s" + itoa(0 - a.locs[i22] - 2) + "] — operands never rewritten")
+        }
+        i22 = i22 + 1
+    }
+    // call-clobber oracle (F45): an interval strictly containing a
+    // clobber point must not sit in a caller-saved preg — the call
+    // would destroy the value. csaved is empty only if the Alloc was
+    // built outside alloc(); skip then rather than guess.
+    if len(a.csaved) > 0 {
+        cps2 := clobber_positions(fb)
+        i22 = 0
+        for i22 < len(is) {
+            if is[i22].v < len(a.locs) {
+                p3 := a.locs[is[i22].v]
+                if p3 >= 0 && p3 < len(a.csaved) && a.csaved[p3] == 0 {
+                    if spans_clobber(cps2, is[i22].start, is[i22].end) == 1 {
+                        d = push(d, "call clobber: %v" + itoa(is[i22].v) + " live across a call in caller-saved p" + itoa(p3))
+                    }
+                }
+            }
+            i22 = i22 + 1
+        }
+    }
+    // locs coverage
+    i22 = 0
     for i22 < nvreg {
         if i22 >= len(a.locs) {
             d = push(d, "vreg %v" + itoa(i22) + " has no allocation")
@@ -784,47 +999,216 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
     }
     i22 = 0
     for i22 < len(ops) {
-        b22 := ops[i22]
-        j22 := 0
-        for j22 < len(b22.ops) {
-            o := b22.ops[j22]
-            es := 0
-            if i22 == 0 && o.k == k_spill() {
-                es = 1
+        d = va_scanblock(ops, a, parm, ops[i22], i22, d)
+        i22 = i22 + 1
+    }
+    // spill-slot initialization (light must-analysis, F46): a slot
+    // read — a reload's aux or an encoded [sK] operand in v[] — must
+    // be covered by a k_spill store on EVERY path reaching the read.
+    // IN[b] = ∩ OUT[p] over reachable preds (∅ at entry),
+    // OUT[b] = IN[b] ∪ stores(b); sets iterate down from universal
+    // to the greatest fixpoint so a back-edge can't clear a slot a
+    // real predecessor already stored. Reads in unreachable blocks
+    // are skipped — the reachability check names those already.
+    nsl := 0
+    i22 = 0
+    for i22 < len(ops) {
+        b23 := ops[i22]
+        j23 := 0
+        for j23 < len(b23.ops) {
+            o2 := b23.ops[j23]
+            if (o2.k == k_spill() || o2.k == k_reload()) && o2.aux + 1 > nsl {
+                nsl = o2.aux + 1
             }
-            d = check_loc(ops, a, parm, o.a, es, i22, j22, d)
-            if b_operand_use(o.k) == 1 {
-                d = check_loc(ops, a, parm, o.b, 0, i22, j22, d)
+            k23 := 0
+            for k23 < len(o2.v) {
+                if o2.v[k23] <= -2 && 0 - o2.v[k23] - 1 > nsl {
+                    nsl = 0 - o2.v[k23] - 1
+                }
+                k23 = k23 + 1
             }
-            k22 := 0
-            for k22 < len(o.v) {
-                d = check_loc(ops, a, parm, o.v[k22], 0, i22, j22, d)
-                k22 = k22 + 1
-            }
-            j22 = j22 + 1
+            j23 = j23 + 1
         }
         i22 = i22 + 1
     }
-    // preg collision: pairwise interval overlap
-    pm := collections.map_new() // preg -> first vreg
-    i22 = 0
-    for i22 < len(is) {
-        v := is[i22].v
-        if v >= len(a.locs) {
-            i22 = i22 + 1
-            continue
+    if nsl > 0 && len(ops) > 0 {
+        nb := len(ops)
+        rch := mkslice(int, nb)
+        wl := mkslice(int, 0)
+        rch[0] = 1
+        wl = push(wl, 0)
+        for len(wl) > 0 {
+            c2 := wl[len(wl) - 1]
+            wl = wl[0:len(wl) - 1]
+            j24 := 0
+            for j24 < len(ops[c2].succ) {
+                s3 := ops[c2].succ[j24]
+                if s3 >= 0 && s3 < nb && rch[s3] == 0 {
+                    rch[s3] = 1
+                    wl = push(wl, s3)
+                }
+                j24 = j24 + 1
+            }
         }
-        p := a.locs[v]
-        if p >= 0 {
-            j := 0
-            for j < len(is) {
-                w := is[j].v
-                if w != v && w < len(a.locs) && a.locs[w] == p {
-                    if intervals_overlap(is[i22], is[j]) == 1 {
-                        d = push(d, "preg collision: %v" + itoa(v) + " and %v" + itoa(w) + " share p" + itoa(p))
+        // flat block-major bitsets: set[b * nsl + slot]
+        stored := mkslice(int, nb * nsl)
+        inb := mkslice(int, nb * nsl)
+        outb := mkslice(int, nb * nsl)
+        i22 = 0
+        for i22 < nb {
+            b24 := ops[i22]
+            j25 := 0
+            for j25 < len(b24.ops) {
+                o3 := b24.ops[j25]
+                if o3.k == k_spill() && o3.aux >= 0 && o3.aux < nsl {
+                    stored[i22 * nsl + o3.aux] = 1
+                }
+                j25 = j25 + 1
+            }
+            s24 := 0
+            for s24 < nsl {
+                inb[i22 * nsl + s24] = 1
+                outb[i22 * nsl + s24] = 1
+                s24 = s24 + 1
+            }
+            i22 = i22 + 1
+        }
+        changed := 1
+        rounds := 0
+        cap := nb * 2 + 2
+        for changed == 1 && rounds < cap {
+            changed = 0
+            i22 = 0
+            for i22 < nb {
+                if rch[i22] == 1 {
+                    first := 1
+                    p4 := 0
+                    for p4 < len(ops[i22].pred) {
+                        pr := ops[i22].pred[p4]
+                        if pr >= 0 && pr < nb && rch[pr] == 1 {
+                            s25 := 0
+                            if first == 1 {
+                                for s25 < nsl {
+                                    inb[i22 * nsl + s25] = outb[pr * nsl + s25]
+                                    s25 = s25 + 1
+                                }
+                                first = 0
+                            } else {
+                                for s25 < nsl {
+                                    if outb[pr * nsl + s25] == 0 {
+                                        inb[i22 * nsl + s25] = 0
+                                    }
+                                    s25 = s25 + 1
+                                }
+                            }
+                        }
+                        p4 = p4 + 1
+                    }
+                    if first == 1 {
+                        s26 := 0
+                        for s26 < nsl {
+                            inb[i22 * nsl + s26] = 0
+                            s26 = s26 + 1
+                        }
+                    }
+                    s27 := 0
+                    for s27 < nsl {
+                        nv := inb[i22 * nsl + s27]
+                        if stored[i22 * nsl + s27] == 1 {
+                            nv = 1
+                        }
+                        if outb[i22 * nsl + s27] != nv {
+                            outb[i22 * nsl + s27] = nv
+                            changed = 1
+                        }
+                        s27 = s27 + 1
                     }
                 }
-                j = j + 1
+                i22 = i22 + 1
+            }
+            rounds = rounds + 1
+        }
+        i22 = 0
+        for i22 < nb {
+            if rch[i22] == 1 {
+                cur := mkslice(int, nsl)
+                s28 := 0
+                for s28 < nsl {
+                    cur[s28] = inb[i22 * nsl + s28]
+                    s28 = s28 + 1
+                }
+                b25 := ops[i22]
+                j26 := 0
+                for j26 < len(b25.ops) {
+                    o4 := b25.ops[j26]
+                    if o4.k == k_spill() && o4.aux >= 0 && o4.aux < nsl {
+                        cur[o4.aux] = 1
+                    }
+                    if o4.k == k_reload() && o4.aux >= 0 && o4.aux < nsl && cur[o4.aux] == 0 {
+                        d = push(d, "b" + itoa(i22) + " op" + itoa(j26) + ": reload [s" + itoa(o4.aux) + "] not stored on every path")
+                    }
+                    k24 := 0
+                    for k24 < len(o4.v) {
+                        vk := o4.v[k24]
+                        if vk <= -2 {
+                            sid := 0 - vk - 2
+                            if sid < nsl && cur[sid] == 0 {
+                                d = push(d, "b" + itoa(i22) + " op" + itoa(j26) + ": slot operand [s" + itoa(sid) + "] not stored on every path")
+                            }
+                        }
+                        k24 = k24 + 1
+                    }
+                    j26 = j26 + 1
+                }
+            }
+            i22 = i22 + 1
+        }
+    }
+    // preg collision (F48): single pass over intervals in start
+    // order. Per preg remember the furthest end seen and its vreg —
+    // an interval that starts before that end on the same preg
+    // overlaps the holder; otherwise it becomes the holder.
+    pmend := collections.map_new() // preg -> furthest end seen
+    pmv := collections.map_new() // preg -> vreg holding that end
+    ord2 := mkslice(int, len(is))
+    i22 = 0
+    for i22 < len(ord2) {
+        ord2[i22] = i22
+        i22 = i22 + 1
+    }
+    i22 = 1
+    for i22 < len(ord2) {
+        j := i22
+        for j > 0 && is[ord2[j]].start < is[ord2[j - 1]].start {
+            t := ord2[j]
+            ord2[j] = ord2[j - 1]
+            ord2[j - 1] = t
+            j = j - 1
+        }
+        i22 = i22 + 1
+    }
+    i22 = 0
+    for i22 < len(ord2) {
+        iv := is[ord2[i22]]
+        v := iv.v
+        if v < len(a.locs) {
+            p := a.locs[v]
+            if p >= 0 {
+                pk := itoa(p)
+                if collections.map_has(pmend, pk) {
+                    [en2, e] = collections.map_get(pmend, pk)
+                    [wv, e2] = collections.map_get(pmv, pk)
+                    if iv.start <= en2 {
+                        d = push(d, "preg collision: %v" + itoa(v) + " and %v" + itoa(wv) + " share p" + itoa(p))
+                    }
+                    if iv.end > en2 {
+                        collections.map_set(pmend, pk, iv.end)
+                        collections.map_set(pmv, pk, v)
+                    }
+                } else {
+                    collections.map_set(pmend, pk, iv.end)
+                    collections.map_set(pmv, pk, v)
+                }
             }
         }
         i22 = i22 + 1

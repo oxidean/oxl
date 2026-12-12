@@ -281,6 +281,23 @@ fn lw(ck: ref check.Ck, t: int) -> int {
     return 0 // str/slice/struct/enum/iface/shared/void -> memory
 }
 
+// byte extent of a field list under lfoff's layout math — each
+// field occupies max(lsize(t), 8), so the sum is exactly the span
+// lfoff offsets cover. Slot size, field offsets, and copy extents
+// all derive from this one walk.
+fn lflsize(ck: ref check.Ck, fl: ref check.FList) -> int {
+    n := 0
+    for fl != nil {
+        sz := lsize(ck, fl.v.t)
+        if sz < 8 {
+            sz = 8
+        }
+        n = n + sz
+        fl = fl.next
+    }
+    return n
+}
+
 // byte size of a type for slot layout — aggregates only; scalars
 // answered by lw(). Word-aligned, min 8.
 fn lsize(ck: ref check.Ck, t: int) -> int {
@@ -305,9 +322,37 @@ fn lsize(ck: ref check.Ck, t: int) -> int {
         return 16 // {data, vtab}
     }
     if k == check.k_enum() {
-        return 16 // {tag:32, pad, payload:64}
+        // tag (w32) + pad occupy the first 8; variant payloads follow
+        // flat — the slot must cover the widest variant's extent.
+        [ei, ee] = collections.map_get(ck.enums, ck.tyv[t].name)
+        if ee == nil {
+            pay := 0
+            vl := ck.enumsv[ei].vars
+            for vl != nil {
+                pn := lflsize(ck, vl.v.fields)
+                if pn > pay {
+                    pay = pn
+                }
+                vl = vl.next
+            }
+            return 8 + pay
+        }
+        return 16 // unregistered enum — fall back to {tag, word}
     }
-    return 16 // struct/unknown: header estimate — field walk is P2
+    if k == check.k_struct() {
+        // walk the declared fields with lfoff's math so the slot's
+        // accounted size covers every field offset it hands out.
+        [si, se] = collections.map_get(ck.structs, ck.tyv[t].name)
+        if se == nil {
+            n := lflsize(ck, ck.structsv[si].fields)
+            if n < 8 {
+                return 8
+            }
+            return n
+        }
+        return 16 // unregistered struct — keep the old estimate
+    }
+    return 16 // shared/unknown aggregates — {ptr, ctl} estimate
 }
 
 // ---------- dump ----------

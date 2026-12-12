@@ -94,6 +94,9 @@ fn test_lir_match() {
     testing.expect(preendline(bout, "cmp.eq %v", " w64"), "byte literal comparison at common width")
     vout := fnsub(out, "fn bindv(")
     testing.expect(preendline(vout, "mov %v", ", %v0 w64"), "scalar pattern bind copies scrutinee")
+    // the arm assigns through the binding — under an aliased bind that
+    // write lands on the scrutinee vreg %v0 itself
+    testing.expect(!strings.contains(vout, "mov %v0,"), "pattern bind must not alias the scrutinee")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "match")
@@ -106,7 +109,7 @@ fn test_lir_spill() {
     testing.expect(strings.contains(mout, "spill %v"), "spill op")
     testing.expect(strings.contains(mout, "reload %v"), "reload op")
     testing.expect(strings.contains(mout, "[s"), "slot operand")
-    testing.expect(strings.contains(allocsub(out, "alloc many:"), "nspill="), "spill accounting")
+    testing.expect(nspillv(allocsub(out, "alloc many:")) > 0, "many() actually spills")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "spill")
@@ -122,6 +125,26 @@ fn countoc(s: str, sub: str) -> int {
         p = p.next
     }
     return n - 1
+}
+
+// `nspill=` prints unconditionally, so presence alone can't prove a
+// spill happened — parse the count and let the caller compare.
+fn nspillv(s: str) -> int {
+    at := find(s, "nspill=")
+    if at < 0 {
+        return -1
+    }
+    i := at + 7
+    n := 0
+    for i < len(s) {
+        c := substr(s, i, i + 1)
+        if find("0123456789", c) < 0 {
+            return n
+        }
+        n = n * 10 + atoi(c)
+        i = i + 1
+    }
+    return n
 }
 
 // does any trimmed dump line start with pre and end with suf?
@@ -234,11 +257,16 @@ fn test_lir_defer() {
     testing.expect(strings.contains(out, "fn work("), "work fn present")
     testing.expect(strings.contains(out, "deferp "), "defer push ops")
     testing.expect(countoc(out, "deferp ") >= 3, "defer pushes >= 3")
-    testing.expect(countoc(out, "deferr ") == 2, "one drain per ret")
+    testing.expect(countoc(out, "deferr ") == 3, "one drain per ret")
     testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
     testing.expect(strings.contains(out, "deferr 2\n  ret"), "work drain precedes ret")
     testing.expect(strings.contains(out, "deferr 1\n  ret"), "loopdef drain precedes ret")
     testing.expect(strings.contains(out, "deferp rt_println_str"), "deferred builtin carries rt specialization")
+    wout := fnsub(out, "fn work(")
+    testing.expect(!strings.contains(wout, "deferp rt_len"), "deferred len on a slice has no rt_len ABI")
+    csout := fnsub(out, "fn csarg(")
+    testing.expect(strings.contains(csout, "call rt_str"), "deferred cstr println converts at registration")
+    testing.expect(strings.contains(csout, "deferp rt_println_str(%v1)"), "drain replays the converted OxlStr")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "defer")
 }

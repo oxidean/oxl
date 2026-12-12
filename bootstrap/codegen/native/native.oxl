@@ -9,6 +9,29 @@ import "oxl/bootstrap/check"
 // Walks a LirFn (pre- or post-allocation) asserting the invariants
 // the encoders will rely on. Returns diagnostic strings; an empty
 // slice means the fn is well-formed.
+// is fixed field f (0=dst, 1=a, 2=b) a required operand of op k?
+// -1 is legal on OPTIONAL fields (ret.a, call.dst for void, st.dst)
+// but a required field must always carry a vreg (or, post-alloc, a
+// slot-encoded operand) — never the unset marker.
+fn lreqf(k: int, f: int) -> int {
+    if f == 0 {
+        if k == k_imm() || k == k_fimm() || k == k_mov() || k == k_bin() || k == k_fbin() || k == k_cmp() || k == k_un() || k == k_ld() || k == k_lea() || k == k_leag() || k == k_clos() || k == k_reload() {
+            return 1
+        }
+        return 0
+    }
+    if f == 1 {
+        if k == k_mov() || k == k_bin() || k == k_fbin() || k == k_cmp() || k == k_un() || k == k_ld() || k == k_st() || k == k_calli() || k == k_brc() || k == k_spill() || k == k_copy() || k == k_trap() {
+            return 1
+        }
+        return 0
+    }
+    if k == k_bin() || k == k_fbin() || k == k_cmp() || k == k_st() || k == k_copy() {
+        return 1
+    }
+    return 0
+}
+
 fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str {
     d := mkslice(str, 0)
     // 1. block id sanity + edge consistency
@@ -124,6 +147,21 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str
             }
             if a != nil && (o.dst <= -2 && 0 - o.dst - 2 >= len(a.slota) || o.a <= -2 && 0 - o.a - 2 >= len(a.slota) || o.k != k_brc() && o.b <= -2 && 0 - o.b - 2 >= len(a.slota)) {
                 d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": slot operand out of range")
+            }
+            // lea/reload/spill carry the slot id in aux, which the
+            // operand checks above never inspect
+            if a != nil && (o.k == k_lea() || o.k == k_reload() || o.k == k_spill()) && (o.aux < 0 || o.aux >= len(a.slota)) {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": aux slot out of range")
+            }
+            // required fixed fields must be set — -1 is only legal on
+            // genuinely optional fields (ret.a, call dst/b, ...)
+            if lreqf(o.k, 0) == 1 && o.dst == -1 || lreqf(o.k, 1) == 1 && o.a == -1 || lreqf(o.k, 2) == 1 && o.b == -1 {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": required operand unset")
+            }
+            // deferp's callee is either the named symbol in s or the
+            // indirect target in a — one of them must be present
+            if o.k == k_deferp() && len(o.s) == 0 && o.a < 0 {
+                d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": deferp callee unset")
             }
             if j3 < len(b3.ops) - 1 && (o.k == k_ret() || o.k == k_bra() || o.k == k_brc()) {
                 d = push(d, "b" + itoa(i) + " op" + itoa(j3) + ": terminator not last")

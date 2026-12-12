@@ -688,9 +688,35 @@ fn lrt_bname(lx: mut L, n: str, args: ref parser.NList) -> str {
     return n
 }
 
+// cstr arg -> OxlStr header via rt_str, matching the C lane's
+// `rt_str(a0)` wrap in rt_print*/rt_println* (OxlStr is the 16-byte
+// sret slot; the print symbol's ABI is OxlStr, not char*).
+fn lstr_arg(lx: mut L, n: ref parser.Node, v: int) -> int {
+    t := ldt(lx.ck, lty(lx, n))
+    if t < 0 || t >= len(lx.ck.tyv) || lx.ck.tyv[t].k != check.k_cstr() {
+        return v
+    }
+    o := lop(k_call())
+    o.s = "rt_str"
+    o.v = push(mkslice(int, 0), v)
+    o.aux = 1
+    sl := lnewslot(lx, 16)
+    d := lslotaddr(lx, sl)
+    o.dst = d
+    lemit(lx, o)
+    return d
+}
+
 fn lbuiltin_print(lx: mut L, n: str, args: ref parser.NList, argv: []int) -> int {
     o := lop(k_call())
     o.s = lrt_bname(lx, n, args)
+    i := 0
+    al := args
+    for al != nil && i < len(argv) {
+        argv[i] = lstr_arg(lx, al.v, argv[i])
+        i = i + 1
+        al = al.next
+    }
     o.v = argv
     o.aux = 0
     lemit(lx, o)
@@ -837,6 +863,16 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         lemit(lx, o4)
         lx.bt = check.tk(lx.ck, check.k_own())
         return d3
+    }
+    if name == "len" && args != nil {
+        lt := ldt(lx.ck, lty(lx, args.v))
+        if lt >= 0 && lt < len(lx.ck.tyv) && lx.ck.tyv[lt].k == check.k_slice() {
+            // slice arg — the header lives in memory; read `.len` at
+            // +8 like the C lane. rt_len's ABI is OxlStr, never a
+            // slice header, so the passthrough below must not take it.
+            lx.bt = check.t_int(lx.ck)
+            return lload(lx, argv[0], 8, w64())
+        }
     }
     if lbuiltin_passthrough(name) == 1 {
         o5 := lop(k_call())
@@ -2149,7 +2185,8 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
 // lowers scrutinee + arms; `vals` collects arm-value vregs when the
 // match is an expression (dst is set), else arm bodies are stmt lists.
 fn lmatch(lx: mut L, sc: ref parser.Node, arms: ref parser.NList, dst: int, dstw: int, rtsz: int) {
-    st := ldt(lx.ck, lty(lx, sc))
+    sraw := lty(lx, sc)
+    st := ldt(lx.ck, sraw)
     sv := lexpr(lx, sc)
     isenum := 0
     if st >= 0 && st < len(lx.ck.tyv) && lx.ck.tyv[st].k == check.k_enum() {
@@ -2163,7 +2200,7 @@ fn lmatch(lx: mut L, sc: ref parser.Node, arms: ref parser.NList, dst: int, dstw
             parser.Node.MArm{pat, body} => {
                 if deadarms == 0 {
                     nb := lnewb(lx)
-                    lmatch_pat(lx, pat, sv, st, isenum, nb, join, dst, dstw, body, rtsz)
+                    lmatch_pat(lx, pat, sv, st, sraw, isenum, nb, join, dst, dstw, body, rtsz)
                     match pat {
                         parser.Node.PatWild => {
                             deadarms = 1
@@ -2262,7 +2299,7 @@ fn lbra_next(lx: mut L, next: int) {
 
 // pattern test -> block `hit`, else fall to next arm; body lowered
 // in `hit` then branched to `join`
-fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hit: int, join: int, dst: int, dstw: int, body: ref parser.Node, rtsz: int) {
+fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, sraw: int, isenum: int, hit: int, join: int, dst: int, dstw: int, body: ref parser.Node, rtsz: int) {
     next := lnewb(lx)
     match pat {
         parser.Node.PatWild => {
@@ -2404,22 +2441,27 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
             }
             lx.cur = hit
             lpush(lx)
-            fw2 := lw(lx.ck, st)
+            // sraw is the unstripped scrutinee type — a ref/own/mut
+            // scrutinee's VALUE is the pointer itself (w64), so the
+            // width must come from it, not the stripped pointee. The
+            // binding keeps the raw type too: the checker binds the
+            // name to `ref T`, not `T`.
+            fw2 := lw(lx.ck, sraw)
             if fw2 == 0 {
                 // aggregate scrutinee is address-valued (sv) — bind
                 // the name to a private slot holding a copy, never
                 // to slot 0 (which may not even be the scrutinee)
-                s2 := lnewslot(lx, lsize(lx.ck, st))
+                s2 := lnewslot(lx, lsize(lx.ck, sraw))
                 sa := lslotaddr(lx, s2)
-                lcopy(lx, sa, sv, lsize(lx.ck, st))
-                lbind(lx, name, st, s2, 1)
+                lcopy(lx, sa, sv, lsize(lx.ck, sraw))
+                lbind(lx, name, sraw, s2, 1)
             } else {
                 // scalar scrutinee — bind the name to a fresh copy
                 // like the C lane's frame-slot bind: writes through
                 // the binding must not mutate the scrutinee
                 db := lnewv(lx, fw2)
                 lmov(lx, db, sv, fw2)
-                lbind(lx, name, st, db, 0)
+                lbind(lx, name, sraw, db, 0)
             }
             lmatch_body(lx, body, dst, dstw, rtsz)
             lpop(lx)
@@ -2698,7 +2740,10 @@ fn lclos_walk(lx: mut L, n: ref parser.Node) {
             lclos_walk(lx, e)
         }
         parser.Node.Lit{obj, fields} => {
-            lclos_walk(lx, obj)
+            // obj is the literal's TYPE expression — the checker
+            // resolves it as a name in type position, never a value,
+            // so it must not register as a capture. Field
+            // initializers are values and still walk.
             fl := fields
             for fl != nil {
                 match fl.v {
@@ -3184,11 +3229,16 @@ fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
 fn lstmt_defer(lx: mut L, call: ref parser.Node) {
     o := lop(k_deferp())
     o.v = mkslice(int, 0)
+    skip := 0
     match call {
         parser.Node.Call{f, args} => {
             kind := lcallee(lx, f)
             pay := lx.cc_pay
             iv := lx.cc_iv
+            if kind == -1 {
+                // callee already diag'd — don't record a callee-less plan
+                skip = 1
+            }
             if kind == 0 {
                 o.s = pay
             }
@@ -3197,6 +3247,23 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
                 // (rt_println_str, not bare println) so the drain
                 // names the specialization it must call
                 o.s = lrt_bname(lx, pay, args)
+                if pay == "assert" {
+                    // assert's rt surface is a conditional trap, not a
+                    // callable symbol — a drain-time trap encoding is P2
+                    ldiag(lx, "defer `assert` unsupported — drain-time trap is P2")
+                    skip = 1
+                }
+                if pay == "len" && args != nil {
+                    // deferred len is pure with a discarded result, so
+                    // registration is only observable through arg
+                    // evaluation (still lowered below). For non-str
+                    // args there is no rt_len ABI anyway — the C lane
+                    // reads the slice header's .len.
+                    lt := ldt(lx.ck, lty(lx, args.v))
+                    if !(lt >= 0 && lt < len(lx.ck.tyv) && lx.ck.tyv[lt].k == check.k_str()) {
+                        skip = 1
+                    }
+                }
             }
             if kind == 1 {
                 o.a = iv
@@ -3210,7 +3277,14 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             }
             al := args
             for al != nil {
-                o.v = push(o.v, lexpr(lx, al.v))
+                dv := lexpr(lx, al.v)
+                if kind == 3 && (pay == "print" || pay == "println") {
+                    // cstr args convert at registration — the drain
+                    // replays captured vregs, so the OxlStr must be
+                    // materialized before deferp records it
+                    dv = lstr_arg(lx, al.v, dv)
+                }
+                o.v = push(o.v, dv)
                 al = al.next
             }
         }
@@ -3219,8 +3293,10 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             o.a = v
         }
     }
-    lemit(lx, o)
-    lx.dpn[len(lx.dpn) - 1] = lx.dpn[len(lx.dpn) - 1] + 1
+    if skip == 0 {
+        lemit(lx, o)
+        lx.dpn[len(lx.dpn) - 1] = lx.dpn[len(lx.dpn) - 1] + 1
+    }
 }
 
 // A defer registration is dynamic: inside a loop a `return` reached

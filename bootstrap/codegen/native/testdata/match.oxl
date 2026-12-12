@@ -35,9 +35,14 @@ fn wildfirst(n: int) -> int {
 }
 
 fn bindv(n: int) -> int {
-    return match n {
-        v => v + 1
+    r := 0
+    match n {
+        v => {
+            v = v + 1
+            r = v
+        }
     }
+    return r
 }
 
 fn main() {

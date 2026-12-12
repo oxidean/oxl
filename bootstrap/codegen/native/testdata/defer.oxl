@@ -1,9 +1,18 @@
 package main
 
 fn work() -> int {
+    xs := mkslice(int, 4)
+    defer len(xs)
     defer println("d1")
     defer println("d2")
     return 42
+}
+
+// cstr arg -> deferred println: the drain replays captured vregs, so
+// the rt_str conversion must be materialized at registration
+fn csarg(p: cstr) -> int {
+    defer println(p)
+    return 0
 }
 
 fn loopdef() -> int {

@@ -1408,14 +1408,16 @@ fn lstr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int
     a := lexpr(lx, lhs)
     b := lexpr(lx, r)
     if op == "+" {
+        // OxlStr result — sret slot leads v[0]; dst stays unset so a
+        // spill can't alias the slot address with the return value
         o3 := lop(k_call())
         o3.s = "rt_strcat"
-        o3.v = push(mkslice(int, 0), a)
-        o3.v = push(o3.v, b)
-        o3.aux = 1
         sl := lnewslot(lx, 16)
         d2 := lslotaddr(lx, sl)
-        o3.dst = d2
+        o3.v = push(mkslice(int, 0), d2)
+        o3.v = push(o3.v, a)
+        o3.v = push(o3.v, b)
+        o3.aux = 1
         lemit(lx, o3)
         return d2
     }
@@ -2123,10 +2125,11 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
     a := lslotaddr(lx, sl)
     o := lop(k_call())
     o.s = "rt_mkslice"
-    o.v = push(mkslice(int, 0), nv)
+    // RtSlice sret — slot leads v[0]; dst unset (see itoa/rt_str)
+    o.v = push(mkslice(int, 0), a)
+    o.v = push(o.v, nv)
     o.v = push(o.v, sv)
     o.aux = 1
-    o.dst = a
     lemit(lx, o)
     p := lload(lx, a, 0, w64())
     fw := lw(lx.ck, et)

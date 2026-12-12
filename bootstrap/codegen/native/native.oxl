@@ -148,6 +148,9 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str
         n5 := len(b5.ops)
         if n5 > 0 {
             t := b5.ops[n5 - 1]
+            if t.k == k_ret() && len(b5.succ) > 0 {
+                d = push(d, "b" + itoa(i) + ": ret block has successors")
+            }
             if t.k == k_bra() || t.k == k_brc() {
                 j5 := 0
                 for j5 < len(b5.succ) {

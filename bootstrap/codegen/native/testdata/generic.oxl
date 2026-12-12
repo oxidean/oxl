@@ -1,0 +1,12 @@
+package main
+
+fn mk[T any](v: T) -> int {
+    xs := mkslice(T, 1)
+    xs[0] = v
+    return len(xs)
+}
+
+fn main() {
+    let b: byte = 65
+    println(itoa(mk(b)))
+}

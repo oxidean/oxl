@@ -26,7 +26,24 @@ fn payload(e: Ev) -> int {
 }
 
 fn esc2() -> str {
-    return "a\tbq"
+    return "a\tb\0q"
+}
+
+struct SOrd { x: byte, y: int }
+
+enum NE { Rec { x: byte, y: int }, }
+
+fn mkord() -> int {
+    s := SOrd{y: 9, x: 7}
+    e := NE.Rec{y: 9, x: 7}
+    return s.y + match e {
+        NE.Rec{x, y} => y
+    }
+}
+
+fn positive(x: int) -> int {
+    assert(x > 0)
+    return x
 }
 
 fn main() {

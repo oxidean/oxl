@@ -58,6 +58,7 @@ struct Interval {
 
 struct Alloc {
     locs: []int, // vreg -> preg id, or -(slot+2) when spilled
+    vw: []int, // post-split vreg widths — verifier needs the real FP/GP classes
     frame: int, // byte size, 16-aligned
     nspill: int, // distinct spill slots
     iters: int, // split+rescan iterations
@@ -301,15 +302,74 @@ fn block_posmap(f: ref LirFn, ord: []int) -> []int {
 
 struct LiveSets { lin: []int, lout: []int }
 
+// CFG sets are packed bitsets, 32 vregs per int word. The dense
+// block-major form cost blocks × vregs × 8 bytes per set and four
+// sets were materialized even when only a handful of values crossed
+// edges; packing keeps the same deterministic iteration order at a
+// thirty-second of that memory. Shifts are spelled as multiplication
+// because the language's integer operator surface has no shift ops.
+fn bs_words(nv: int) -> int {
+    return (nv + 31) / 32
+}
+
+fn bs_mask(bit: int) -> int {
+    m := 1
+    i := 0
+    for i < bit {
+        m = m * 2
+        i = i + 1
+    }
+    return m
+}
+
+fn bs_index(base: int, v: int) -> int {
+    return base + v / 32
+}
+
+fn bs_get(bs: []int, base: int, v: int) -> int {
+    if v < 0 {
+        return 0
+    }
+    ix := bs_index(base, v)
+    if ix < 0 || ix >= len(bs) {
+        return 0
+    }
+    if (bs[ix] & bs_mask(v - v / 32 * 32)) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn bs_put(bs: []int, base: int, v: int, val: int) {
+    if v < 0 {
+        return
+    }
+    ix := bs_index(base, v)
+    if ix < 0 || ix >= len(bs) {
+        return
+    }
+    m := bs_mask(v - v / 32 * 32)
+    cur := 0
+    if (bs[ix] & m) != 0 {
+        cur = 1
+    }
+    if val == 1 && cur == 0 {
+        bs[ix] = bs[ix] + m
+    }
+    if val == 0 && cur == 1 {
+        bs[ix] = bs[ix] - m
+    }
+}
+
 fn lv_use(use: []int, def: []int, base: int, nv: int, v: int) {
-    if v >= 0 && v < nv && def[base + v] == 0 {
-        use[base + v] = 1
+    if v >= 0 && v < nv && bs_get(def, base, v) == 0 {
+        bs_put(use, base, v, 1)
     }
 }
 
 fn lv_def(def: []int, base: int, nv: int, v: int) {
     if v >= 0 && v < nv {
-        def[base + v] = 1
+        bs_put(def, base, v, 1)
     }
 }
 
@@ -329,17 +389,18 @@ fn lv_scanop(use: []int, def: []int, base: int, nv: int, o: LirOp) {
     lv_def(def, base, nv, o.dst)
 }
 
-// CFG liveness over the pre-split vreg namespace. lin/lout are dense
-// block-major byte maps; the fixpoint is monotonic and bounded by
+// CFG liveness over the pre-split vreg namespace. lin/lout are packed
+// block-major bitsets; the fixpoint is monotonic and bounded by
 // blocks × vregs.
 fn build_liveness(f: ref LirFn) -> own LiveSets {
     n := len(f.blocks)
     nv := f.nvreg
-    use := mkslice(int, n * nv)
-    def := mkslice(int, n * nv)
+    nw := bs_words(nv)
+    use := mkslice(int, n * nw)
+    def := mkslice(int, n * nw)
     bi := 0
     for bi < n {
-        base := bi * nv
+        base := bi * nw
         j := 0
         for j < len(f.blocks[bi].ops) {
             lv_scanop(use, def, base, nv, f.blocks[bi].ops[j])
@@ -348,8 +409,8 @@ fn build_liveness(f: ref LirFn) -> own LiveSets {
         bi = bi + 1
     }
     lv := new(LiveSets)
-    lv.lin = mkslice(int, n * nv)
-    lv.lout = mkslice(int, n * nv)
+    lv.lin = mkslice(int, n * nw)
+    lv.lout = mkslice(int, n * nw)
     ord := block_order(f)
     changed := 1
     for changed == 1 {
@@ -357,28 +418,28 @@ fn build_liveness(f: ref LirFn) -> own LiveSets {
         oi := len(ord) - 1
         for oi >= 0 {
             b := ord[oi]
-            base := b * nv
+            base := b * nw
             v := 0
             for v < nv {
                 ou := 0
                 si := 0
                 for si < len(f.blocks[b].succ) {
                     s := f.blocks[b].succ[si]
-                    if s >= 0 && s < n && lv.lin[s * nv + v] == 1 {
+                    if s >= 0 && s < n && bs_get(lv.lin, s * nw, v) == 1 {
                         ou = 1
                     }
                     si = si + 1
                 }
-                if lv.lout[base + v] != ou {
-                    lv.lout[base + v] = ou
+                if bs_get(lv.lout, base, v) != ou {
+                    bs_put(lv.lout, base, v, ou)
                     changed = 1
                 }
-                inn := use[base + v]
-                if ou == 1 && def[base + v] == 0 {
+                inn := bs_get(use, base, v)
+                if ou == 1 && bs_get(def, base, v) == 0 {
                     inn = 1
                 }
-                if lv.lin[base + v] != inn {
-                    lv.lin[base + v] = inn
+                if bs_get(lv.lin, base, v) != inn {
+                    bs_put(lv.lin, base, v, inn)
                     changed = 1
                 }
                 v = v + 1
@@ -397,18 +458,19 @@ fn build_liveness(f: ref LirFn) -> own LiveSets {
 // temporaries must not be stretched across the whole loop.
 fn extend_live_intervals(f: ref LirFn, is: []Interval, ord: []int) {
     lv := build_liveness(f)
+    nw := bs_words(f.nvreg)
     pm := block_posmap(f, ord)
     bi := 0
     for bi < len(f.blocks) {
-        base := bi * f.nvreg
+        base := bi * nw
         fp := pm[bi * 2]
         lp := pm[bi * 2 + 1]
         v := 0
         for v < f.nvreg {
-            if lv.lout[base + v] == 1 && is[v].end < lp {
+            if bs_get(lv.lout, base, v) == 1 && is[v].end < lp {
                 is[v].end = lp
             }
-            if lv.lin[base + v] == 1 && is[v].start > fp {
+            if bs_get(lv.lin, base, v) == 1 && is[v].start > fp {
                 is[v].start = fp
             }
             v = v + 1
@@ -933,6 +995,7 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
         i = i + 1
     }
     a.nvreg = fb.nvreg
+    a.vw = fb.vw
     spill_params(fb, ever)
     a.ops = fb.blocks
     a.nspill = ops_nspill(fb)
@@ -1148,6 +1211,9 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
     fb.blocks = ops
     fb.nvreg = nvreg
     fb.vw = mkslice(int, nvreg)
+    if len(a.vw) >= nvreg {
+        fb.vw = a.vw
+    }
     is := build_intervals(fb)
     // exhaustion is loud (F47): iters == -1 means the split/rescan
     // fixpoint never emptied the spill set — the slot-encoded locs
@@ -1322,9 +1388,23 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
                 if rch[i22] == 1 {
                     first := 1
                     p4 := 0
+                    if i22 == 0 {
+                        // Function entry is always an incoming path to
+                        // block zero and no spill slot is initialized
+                        // on it. This must hold even when the block
+                        // has a self-edge or is part of a loop — the
+                        // back edge may carry stores, but the entry
+                        // path still does not (F54).
+                        s25e := 0
+                        for s25e < nsl {
+                            inb[i22 * nsl + s25e] = 0
+                            s25e = s25e + 1
+                        }
+                        first = 0
+                    }
                     for p4 < len(ops[i22].pred) {
                         pr := ops[i22].pred[p4]
-                        if pr >= 0 && pr < nb && rch[pr] == 1 {
+                        if pr >= 0 && pr < nb && rch[pr] == 1 && i22 != 0 {
                             s25 := 0
                             if first == 1 {
                                 for s25 < nsl {

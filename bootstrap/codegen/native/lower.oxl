@@ -226,6 +226,45 @@ fn levar(lx: mut L, t: int, vn: str) -> own check.FList {
     return nil
 }
 
+fn llastdot(s: str) -> int {
+    r := -1
+    i := 0
+    for i < len(s) {
+        if byteat(s, i) == 46 {
+            r = i
+        }
+        i = i + 1
+    }
+    return r
+}
+
+fn ltype_exists(ck: ref check.Ck, q: str) -> int {
+    if collections.map_has(ck.structs, q) {
+        return 1
+    }
+    if collections.map_has(ck.enums, q) {
+        return 1
+    }
+    if collections.map_has(ck.ifaces, q) {
+        return 1
+    }
+    return 0
+}
+
+// declared type of a named struct/enum-variant field; unknown when the
+// name is absent so bad input keeps the existing failure edge rather
+// than inventing a width.
+fn lftbyname(ck: ref check.Ck, fl: ref check.FList, name: str) -> int {
+    lx := fl
+    for lx != nil {
+        if lx.v.n == name {
+            return lx.v.t
+        }
+        lx = lx.next
+    }
+    return -1
+}
+
 // ---------- expression typing (pruned xty port) ----------
 fn lty(lx: mut L, e: ref parser.Node) -> int {
     if e == nil {
@@ -380,9 +419,22 @@ fn lty_lit(lx: mut L, obj: ref parser.Node) -> int {
     name := check.callee_name(obj)
     if len(name) > 0 {
         q := check.resolve_named(lx.ck, name)
-        t := check.ty_parse(lx.ck, q)
-        if t >= 0 {
-            return t
+        // `E.V` in a literal is the variant constructor, not a type
+        // named E.V. Named-payload variants also carry a structural
+        // descriptor under the constructor name, so the enum check
+        // must win before the exact-name struct lookup. Strip the
+        // terminal variant segment after import resolution and use
+        // the enclosing enum as the literal type; the enum arm below
+        // re-reads the full constructor for the tag.
+        p := llastdot(q)
+        if p > 0 {
+            base := substr(q, 0, p)
+            if collections.map_has(lx.ck.enums, base) {
+                return check.ty_parse(lx.ck, base)
+            }
+        }
+        if ltype_exists(lx.ck, q) == 1 {
+            return check.ty_parse(lx.ck, q)
         }
     }
     return check.t_unk(lx.ck)
@@ -458,7 +510,7 @@ fn lty_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
                     match pat {
                         parser.Node.Pat{path, binds} => {
                             vn := path
-                            pp := find(path, ".")
+                            pp := llastdot(path)
                             if pp >= 0 {
                                 vn = substr(path, pp + 1, len(path))
                             }
@@ -632,6 +684,41 @@ fn lbuiltin_print(lx: mut L, n: str, args: ref parser.NList, argv: []int) -> int
     return -1
 }
 
+// conditional trap: k_trap carries the boolean guard in a and the
+// runtime trap code in aux. Execution continues only when the guard
+// is true; the encoder's false edge calls rt_trap(aux). This keeps
+// bounds/assert failure explicit without inventing an rt_assert symbol.
+fn ltrap(lx: mut L, cond: int, code: int) {
+    o := lop(k_trap())
+    o.a = cond
+    o.aux = code
+    lemit(lx, o)
+}
+
+fn lcmpop(lx: mut L, op: str, a: int, b: int) -> int {
+    c := lnewv(lx, w8())
+    o := lop(k_cmp())
+    o.dst = c
+    o.a = a
+    o.b = b
+    o.w = w64()
+    o.s = op
+    lemit(lx, o)
+    return c
+}
+
+fn land(lx: mut L, a: int, b: int) -> int {
+    d := lnewv(lx, w8())
+    o := lop(k_bin())
+    o.s = "and"
+    o.w = w8()
+    o.dst = d
+    o.a = a
+    o.b = b
+    lemit(lx, o)
+    return d
+}
+
 // `assert` — rt surface is a conditional trap; LIR keeps the op
 fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
     if name == "print" || name == "println" {
@@ -640,11 +727,11 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         return -1
     }
     if name == "assert" {
-        o := lop(k_call())
-        o.s = "rt_assert"
-        o.v = argv
-        o.aux = 0
-        lemit(lx, o)
+        if len(argv) == 0 {
+            ldiag(lx, "assert without a condition")
+        } else {
+            ltrap(lx, argv[0], 3)
+        }
         lx.bt = check.t_void(lx.ck)
         return -1
     }
@@ -858,33 +945,44 @@ fn lexpr_float(lx: mut L, s: str) -> int {
 // decode, any other \<c> drops the backslash and the char survives
 // verbatim (byte-wise copy keeps UTF-8 whole).
 fn nunesc(s: str) -> str {
-    out := ""
+    if find(s, "\\") < 0 {
+        return s
+    }
+    // Decoding never grows the literal, so the source length is a
+    // sufficient buffer. Writing through mkbuf/poke8 keeps embedded
+    // NUL bytes length-aware — a host "\0" literal would be truncated
+    // by the C lane's strlen-based string constructor.
+    buf := mkbuf(len(s) + 1)
+    outn := 0
     i := 0
     for i < len(s) {
         c := byteat(s, i)
         if c == 92 && i + 1 < len(s) {
             x := byteat(s, i + 1)
+            v := x
             if x == 110 {
-                out = out + "\n"
+                v = 10
             }
             if x == 116 {
-                out = out + "\t"
+                v = 9
             }
             if x == 114 {
-                out = out + "\r"
+                v = 13
             }
             if x == 48 {
-                out = out + "\0"
+                v = 0
             }
-            if x != 110 && x != 116 && x != 114 && x != 48 {
-                out = out + substr(s, i + 1, i + 2)
-            }
+            poke8(buf, outn, v)
+            outn = outn + 1
             i = i + 2
         } else {
-            out = out + substr(s, i, i + 1)
+            poke8(buf, outn, c)
+            outn = outn + 1
             i = i + 1
         }
     }
+    out := bufstr(buf, outn)
+    rt_free(buf)
     return out
 }
 
@@ -1038,22 +1136,12 @@ fn lelem_addr(lx: mut L, obj: ref parser.Node, idx: ref parser.Node) -> int {
     base := lload(lx, ob, 0, w64())
     alen := lload(lx, ob, 8, w64())
     iv := lexpr(lx, idx)
-    // index parity with the runtime: negative reads as huge unsigned,
-    // so one unsigned `< len` covers both ends before the address is
-    // formed (F19).
-    cin := lnewv(lx, w8())
-    oci := lop(k_cmp())
-    oci.dst = cin
-    oci.a = iv
-    oci.b = alen
-    oci.w = w64()
-    oci.s = "ult"
-    lemit(lx, oci)
-    ai := lop(k_call())
-    ai.s = "rt_assert"
-    ai.v = push(mkslice(int, 0), cin)
-    ai.aux = 0
-    lemit(lx, ai)
+    // index parity with the C lane: signed 0 <= index < len. Signed
+    // compares also reject malformed negative-length slice headers
+    // instead of treating the length as a huge unsigned bound.
+    zi := limm(lx, 0, w64())
+    cin := land(lx, lcmpop(lx, "ge", iv, zi), lcmpop(lx, "lt", iv, alen))
+    ltrap(lx, cin, 10)
     sz := limm(lx, esz, w64())
     sc := lnewv(lx, w64())
     o := lop(k_bin())
@@ -1781,40 +1869,14 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
     if hi != nil {
         hiv = lexpr(lx, hi)
     }
-    // bounds parity with the LLVM lane (F20): trap unless
-    // lo <= hi <= len in unsigned order — a negative index reads as
-    // huge unsigned and fails the same compare. cmp + logic-and +
-    // rt_assert, the lane's only trap surface.
-    c1 := lnewv(lx, w8())
-    oc := lop(k_cmp())
-    oc.dst = c1
-    oc.a = lov
-    oc.b = hiv
-    oc.w = w64()
-    oc.s = "ule"
-    lemit(lx, oc)
-    c2 := lnewv(lx, w8())
-    oc = lop(k_cmp())
-    oc.dst = c2
-    oc.a = hiv
-    oc.b = olen
-    oc.w = w64()
-    oc.s = "ule"
-    lemit(lx, oc)
-    cb := lnewv(lx, w8())
-    ob2 := lop(k_bin())
-    ob2.s = "and"
-    ob2.w = w8()
-    ob2.dst = cb
-    ob2.a = c1
-    ob2.b = c2
-    lemit(lx, ob2)
-    at := lop(k_call())
-    at.s = "rt_assert"
-    at.v = mkslice(int, 0)
-    at.v = push(at.v, cb)
-    at.aux = 0
-    lemit(lx, at)
+    // bounds parity with the C lane (F20): signed
+    // 0 <= lo <= hi <= len. Signed compares reject malformed
+    // negative-length headers while keeping s[0:0] on a zero-length
+    // slice valid.
+    zr := limm(lx, 0, w64())
+    cb := land(lx, lcmpop(lx, "ge", lov, zr), lcmpop(lx, "le", lov, hiv))
+    cb = land(lx, cb, lcmpop(lx, "le", hiv, olen))
+    ltrap(lx, cb, 10)
     szv := limm(lx, esz, w64())
     sc := lnewv(lx, w64())
     o := lop(k_bin())
@@ -1867,7 +1929,7 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
         // enum literal: `E.V{...}` — callee_name gave "E.V"; tag at +0
         cn := check.callee_name(obj)
         vn := cn
-        p := find(cn, ".")
+        p := llastdot(cn)
         if p >= 0 {
             vn = substr(cn, p + 1, len(cn))
         }
@@ -1878,19 +1940,44 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
         }
         tv := limm(lx, vi, w32())
         lstore(lx, a, 0, tv, w32())
-        // payload args in declared order after the tag word; each
-        // field occupies its declared extent (min 8), not a fixed
-        // machine-word stride.
+        // payload args sit after the tag word; each field occupies
+        // its declared extent (min 8), not a fixed machine-word
+        // stride. Positional payloads walk declaration order; named
+        // payloads resolve each initializer by field name, so source
+        // order cannot permute the layout.
         al := fields
         pi := 0
         vf2 := vfields
         for al != nil {
-            v := lexpr(lx, al.v)
-            ft2 := check.t_unk(lx.ck)
-            if vf2 != nil {
-                ft2 = vf2.v.t
+            valn := al.v
+            fname := ""
+            isnamed := 0
+            match al.v {
+                parser.Node.NamedField{name, val} => {
+                    valn = val
+                    fname = name
+                    isnamed = 1
+                }
+                _ => {
+                }
             }
-            off := 8 + lfioff(lx.ck, vfields, pi)
+            v := lexpr(lx, valn)
+            ft2 := check.t_unk(lx.ck)
+            off := 8
+            if isnamed == 1 {
+                noff := lfoff(lx.ck, vfields, fname)
+                if noff < 0 {
+                    ldiag(lx, "enum literal: unknown field `" + fname + "`")
+                    noff = 0
+                }
+                ft2 = lftbyname(lx.ck, vfields, fname)
+                off = 8 + noff
+            } else {
+                if vf2 != nil {
+                    ft2 = vf2.v.t
+                }
+                off = 8 + lfioff(lx.ck, vfields, pi)
+            }
             fw2 := lw(lx.ck, ft2)
             if fw2 == 0 {
                 fa2 := a
@@ -1926,7 +2013,11 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                 if off2 < 0 {
                     off2 = 0
                 }
-                fw := lw(lx.ck, lty(lx, val))
+                ftv := lftbyname(lx.ck, lsfields(lx.ck, dt), name)
+                if ftv < 0 {
+                    ftv = lty(lx, val)
+                }
+                fw := lw(lx.ck, ftv)
                 if fw == 0 {
                     // aggregate field — copy bytes at the field offset
                     // (was dropped at the slot base, clobbering field 0)
@@ -1941,7 +2032,7 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                         o2a.b = limm(lx, off2, w64())
                         lemit(lx, o2a)
                     }
-                    lcopy(lx, fa, v2, lsize(lx.ck, lty(lx, val)))
+                    lcopy(lx, fa, v2, lsize(lx.ck, ftv))
                 } else {
                     lstore(lx, a, off2, v2, fw)
                 }
@@ -2149,7 +2240,7 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
         parser.Node.Pat{path, binds} => {
             // enum variant: compare tag, bind payload fields
             vn := path
-            p := find(path, ".")
+            p := llastdot(path)
             if p >= 0 {
                 vn = substr(path, p + 1, len(path))
             }
@@ -2887,6 +2978,12 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
     lx.dpn = mkslice(int, 0)
     lx.dpn = push(lx.dpn, 0)
     lx.subst = inst
+    // Type expressions in a generic declaration were checked inside
+    // its type-parameter scope. Re-enter that scope while lowering:
+    // instantiation happens later, when the checker's global scope no
+    // longer carries T, and lx.subst can only rewrite a type that
+    // first parsed as a type variable (F53).
+    lx.ck.ty_scope = nil
     susp := 0
     if check.sl_has(lx.ck.susp, qn) {
         susp = 1
@@ -2908,6 +3005,9 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
             rt := check.t_void(lx.ck)
             if fi >= 0 {
                 sig := lx.ck.fnsv[fi]
+                if sig.typarams != nil {
+                    lx.ck.ty_scope = check.tp_names(sig.typarams)
+                }
                 retk = sig.retk
                 rt = lsub(lx, sig.ret1)
             }

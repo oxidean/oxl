@@ -91,7 +91,7 @@ fn test_lir_match() {
     bout := fnsub(out, "fn bmatch(")
     testing.expect(strings.contains(bout, "cv %v"), "byte match scrutinee widened")
     testing.expect(strings.contains(bout, "cmp.eq %v"), "byte match comparison present")
-    testing.expect(strings.contains(bout, " w64"), "byte literal comparison at common width")
+    testing.expect(preendline(bout, "cmp.eq %v", " w64"), "byte literal comparison at common width")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "match")

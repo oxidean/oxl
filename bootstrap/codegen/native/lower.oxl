@@ -1817,7 +1817,8 @@ fn lexpr_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
     fl := lsfields(lx.ck, ot)
     if fl == nil {
         // enum/iface/primitive receiver — `.N` payload or method
-        // access aliases the base address without this diag
+        // access has no field layout; without the diag it would
+        // silently alias the base address
         ldiag(lx, "field `" + name + "` has no layout on its receiver type")
     }
     if fl != nil {
@@ -2246,6 +2247,19 @@ fn lmatch_lit_cmp(lx: mut L, sv: int, lv: int, st: int) -> int {
     return c
 }
 
+// diag path exit — wire the else-chain block to the next arm's test
+// so a skipped arm leaves a sound CFG (no terminatorless reachable
+// block, no unreachable successor shard)
+fn lbra_next(lx: mut L, next: int) {
+    if lx.cur >= 0 {
+        ob := lop(k_bra())
+        ob.aux = next
+        lemit(lx, ob)
+        ledge(lx, lx.cur, next)
+    }
+    lx.cur = next
+}
+
 // pattern test -> block `hit`, else fall to next arm; body lowered
 // in `hit` then branched to `join`
 fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hit: int, join: int, dst: int, dstw: int, body: ref parser.Node, rtsz: int) {
@@ -2279,14 +2293,14 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
             }
             if isenum == 0 {
                 ldiag(lx, "match arm: variant pattern `" + vn + "` on non-enum scrutinee")
-                lx.cur = next
+                lbra_next(lx, next)
                 return
             }
             vfields := levar(lx, st, vn)
             vi := lx.evi
             if vi < 0 {
                 ldiag(lx, "match arm: unknown variant `" + vn + "`")
-                lx.cur = next
+                lbra_next(lx, next)
                 return
             }
             tag := lload(lx, sv, 0, w32())
@@ -2418,7 +2432,8 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
         }
         _ => {
             ldiag(lx, "unsupported match pattern")
-            lx.cur = next
+            lbra_next(lx, next)
+            return
         }
     }
     lx.cur = next

@@ -2202,12 +2202,24 @@ fn lmatch_lit_cmp(lx: mut L, sv: int, lv: int, st: int) -> int {
     if w == 0 {
         w = w64()
     }
+    cv := sv
+    cw := w
+    if w < w64() {
+        cv = lnewv(lx, w64())
+        oc := lop(k_un())
+        oc.s = "cv"
+        oc.w = w64()
+        oc.dst = cv
+        oc.a = sv
+        lemit(lx, oc)
+        cw = w64()
+    }
     c := lnewv(lx, w8())
     o2 := lop(k_cmp())
     o2.dst = c
-    o2.a = sv
+    o2.a = cv
     o2.b = lv
-    o2.w = w
+    o2.w = cw
     o2.s = "eq"
     lemit(lx, o2)
     return c

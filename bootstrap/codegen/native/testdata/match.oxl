@@ -20,6 +20,13 @@ fn smatch(s: str) -> int {
     }
 }
 
+fn bmatch(b: byte) -> int {
+    return match b {
+        0 => 1
+        _ => 0
+    }
+}
+
 fn wildfirst(n: int) -> int {
     return match n {
         _ => 1
@@ -31,4 +38,5 @@ fn main() {
     println(cls(0))
     println(itoa(smatch("yes")))
     println(itoa(wildfirst(2)))
+    println(itoa(bmatch(0)))
 }

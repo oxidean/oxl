@@ -1210,6 +1210,7 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
     fb := new(LirFn)
     fb.blocks = ops
     fb.nvreg = nvreg
+    fb.params = params
     fb.vw = mkslice(int, nvreg)
     if len(a.vw) >= nvreg {
         fb.vw = a.vw

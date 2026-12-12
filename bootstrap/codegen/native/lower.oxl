@@ -1294,7 +1294,9 @@ fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> in
         // mixed-width int compares (byte == int) need a common width —
         // a w8 cmp against a w64 literal only compares the low byte,
         // so `b == 321` would read `b == 65`. Widen the narrower
-        // operand; same rule as lmatch_lit_cmp.
+        // operand; same rule as lmatch_lit_cmp. `cv` zero-extends:
+        // byte/bool are the only sub-64 int kinds and both are
+        // unsigned — ordered compares after widening stay correct.
         rw := lw(lx.ck, lty(lx, r))
         cw := w
         if rw > cw {

@@ -252,6 +252,9 @@ fn test_lir_logic() {
     cout := fnsub(out, "fn bcmp(")
     testing.expect(strings.contains(cout, "cv %v"), "byte operand widened for int compare")
     testing.expect(preendline(cout, "cmp.eq %v", " w64"), "mixed byte/int compare at common width")
+    oout := fnsub(out, "fn bord(")
+    testing.expect(strings.contains(oout, "cv %v"), "byte operand widened for ordered compare")
+    testing.expect(preendline(oout, "cmp.gt %v", " w64"), "ordered mixed compare at common width")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "logic")
 }

@@ -36,6 +36,7 @@ fn test_lir_add() {
     testing.expect(strings.contains(out, "fn add("), "add fn present")
     testing.expect(strings.contains(out, "add %v"), "add op")
     testing.expect(strings.contains(out, "ret %v"), "ret op")
+    testing.expect(!strings.contains(out, "verify:"), "pre-alloc verify clean")
     nodiag(out, "add")
 }
 
@@ -61,6 +62,7 @@ fn test_lir_match() {
     out := native.emit_lir_alloc(ckfx("match.oxl"), 0, "")
     testing.expect(strings.contains(out, "fn cls("), "cls fn present")
     testing.expect(strings.contains(out, "bra b"), "arm branches")
+    testing.expect(strings.contains(out, "call rt_streq"), "string literal arm compares contents")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "match")
@@ -87,6 +89,32 @@ fn countoc(s: str, sub: str) -> int {
         p = p.next
     }
     return n - 1
+}
+
+// does any trimmed dump line start with pre and end with suf?
+// Keeps shape assertions independent of incidental vreg numbering.
+fn preendline(s: str, pre: str, suf: str) -> bool {
+    p := strings.split(s, "\n")
+    for p != nil {
+        ln := strings.trim(p.v)
+        if strings.startswith(ln, pre) && strings.endswith(ln, suf) {
+            return true
+        }
+        p = p.next
+    }
+    return false
+}
+
+fn prehasline(s: str, pre: str, mid: str) -> bool {
+    p := strings.split(s, "\n")
+    for p != nil {
+        ln := strings.trim(p.v)
+        if strings.startswith(ln, pre) && strings.contains(ln, mid) {
+            return true
+        }
+        p = p.next
+    }
+    return false
 }
 
 // && / || lower to a value-producing diamond: an imm-0 edge and an
@@ -118,6 +146,8 @@ fn test_lir_defer() {
     testing.expect(countoc(out, "deferp ") >= 3, "defer pushes >= 3")
     testing.expect(countoc(out, "deferr ") == 2, "one drain per ret")
     testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
+    testing.expect(strings.contains(out, "deferr 2\n  ret"), "work drain precedes ret")
+    testing.expect(strings.contains(out, "deferr 1\n  ret"), "loopdef drain precedes ret")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "defer")
 }
@@ -130,10 +160,11 @@ fn test_lir_layout() {
     testing.expect(strings.contains(out, ".Lstr0 \"a\nb\""), "decoded string rodata")
     testing.expect(strings.contains(out, "imm %v2, 3 w64"), "decoded string length")
     testing.expect(strings.contains(out, "imm %v3, 1 w64"), "byte mkslice stride")
-    testing.expect(strings.contains(out, "st [%v12+0], %v13 w8"), "byte element store width")
-    testing.expect(strings.contains(out, "ld %v31, [%v30+0] w8"), "byte element load width")
+    testing.expect(preendline(out, "st [%v", " w8"), "byte element store width")
+    testing.expect(preendline(out, "ld %v", " w8"), "byte element load width")
     testing.expect(strings.contains(out, "cmp.ult"), "index bounds cmp")
     testing.expect(strings.contains(out, "cmp.ule"), "reslice bounds cmp")
+    testing.expect(prehasline(out, "st [%v", "+24]"), "reslice preserves heap word")
     testing.expect(strings.contains(out, "call rt_assert"), "bounds trap surface")
     testing.expect(strings.contains(out, "+24] w64"), "enum int payload after str extent")
     testing.expect(strings.contains(out, "mov %v2, %v13 w64"), "scalar match result uses mov")
@@ -151,6 +182,7 @@ fn test_lir_defer_loop() {
     out := native.emit_lir_alloc(ckfx("deferloop.oxl"), 0, "")
     testing.expect(countoc(out, "deferp ") == 1, "one loop defer push")
     testing.expect(countoc(out, "deferr 1") == 2, "both returns drain loop defer")
+    testing.expect(countoc(out, "deferr 1\n  ret") == 2, "loop drains precede returns")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "deferloop")
 }
@@ -160,17 +192,34 @@ fn test_lir_defer_loop() {
 // the param flag and accumulator must not land in caller-saved pregs.
 fn test_lir_loop_live() {
     out := native.emit_lir_alloc(ckfx("looplive.oxl"), 0, "")
-    testing.expect(strings.contains(out, "\n  %v0 -> p3\n"), "loop condition param callee-saved")
-    testing.expect(strings.contains(out, "\n  %v2 -> p4\n"), "loop accumulator callee-saved")
+    ai := find(out, "alloc spin:")
+    testing.expect(ai >= 0, "spin alloc section")
+    scoped := substr(out, ai, len(out))
+    ok0 := strings.contains(scoped, "\n  %v0 -> p3\n") || strings.contains(scoped, "\n  %v0 -> p4\n") || strings.contains(scoped, "\n  %v0 -> p5\n")
+    ok2 := strings.contains(scoped, "\n  %v2 -> p3\n") || strings.contains(scoped, "\n  %v2 -> p4\n") || strings.contains(scoped, "\n  %v2 -> p5\n")
+    testing.expect(ok0, "loop condition param callee-saved")
+    testing.expect(ok2, "loop accumulator callee-saved")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
     nodiag(out, "looplive")
 }
 
+// aggregate first result in a [T, err] call: the call uses the sret
+// slot plus a second-result err vreg, never a phantom width-0 dst.
+fn test_lir_pairret() {
+    out := native.emit_lir_alloc(ckfx("pairret.oxl"), 0, "")
+    testing.expect(prehasline(out, "call pair(", ", %v"), "pair call carries err result")
+    testing.expect(!prehasline(out, "call pair(", " -> %v"), "aggregate first result is not a scalar dst")
+    testing.expect(strings.contains(out, "copy [%v"), "aggregate result copied into binding")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "pairret")
+}
+
 // CFG verifier edges are symmetric and terminators must name their
-// successor edges. Numeric op kinds mirror k_bra/k_ret; the opcode
-// constants are package-internal while the verifier is the public
-// oracle under test.
+// successor edges. Numeric op kinds mirror k_bra/k_ret in lir.oxl;
+// the opcode constants are package-internal while the verifier is the
+// public oracle under test.
 fn test_lir_verify_edges() {
     ops := mkslice(native.LirBlock, 2)
     ops[0].id = 0
@@ -196,6 +245,16 @@ fn test_lir_verify_edges() {
     ops[1].pred[0] = 1
     ds = native.verify_lir(ops, 0, nil, mkslice(int, 0))
     testing.expect(len(ds) > 0, "pred without matching succ rejected")
+    ops[1].pred[0] = 0
+    ops[0].ops[0].aux = 9
+    ds = native.verify_lir(ops, 0, nil, mkslice(int, 0))
+    testing.expect(len(ds) > 0, "out-of-range branch target rejected")
+    ops[0].ops[0].aux = 1
+    // k:17 is k_brc (lir.oxl opcode order); b is its second target.
+    ops[0].ops[0].k = 17
+    ops[0].ops[0].b = 0
+    ds = native.verify_lir(ops, 0, nil, mkslice(int, 0))
+    testing.expect(len(ds) > 0, "brc second target missing from succ rejected")
 }
 
 fn main() {}

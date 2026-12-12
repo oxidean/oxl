@@ -319,7 +319,7 @@ fn lsize(ck: ref check.Ck, t: int) -> int {
         return 16 // {ptr, len}
     }
     if k == check.k_slice() {
-        return 24 // {ptr, len, cap}
+        return 32 // {ptr, len, cap, heap}
     }
     if k == check.k_iface() {
         return 16 // {data, vtab}

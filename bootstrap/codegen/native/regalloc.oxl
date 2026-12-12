@@ -2,10 +2,12 @@ package native
 
 // regalloc — linear-scan allocation (ADR-0029).
 // Positions are per-op, globally sequenced in block order (even
-// numbers leave room for spill-reload insertion). Intervals carry
-// def position + ordered use positions. Furthest-next-use eviction
-// (Poletto). Spilled vregs are split into per-use mini-intervals and
-// re-scanned — iterated to fixpoint, bounded.
+// numbers leave room for spill-reload insertion). CFG liveness
+// extends the linear hulls across back edges; holes inside a hull are
+// treated conservatively as live. Eviction chooses the spillable
+// active interval with the furthest end. Spilled vregs are split into
+// per-use mini-intervals and re-scanned — iterated to fixpoint,
+// bounded.
 import "std/collections"
 
 // ---------- register files ----------
@@ -62,7 +64,7 @@ struct Alloc {
     ops: []LirBlock, // rewritten op stream (spill/reload inserted)
     nvreg: int, // post-split vreg count
     slota: []int, // slot id -> frame offset (lowering slots sized by slotw, spills 8B each after them)
-    csaved: []int, // preg id -> 1 when callee-saved (verify_alloc's call-clobber oracle, F45)
+    csaved: []int, // class-major preg bitmap: idx = cls * (maxpreg+1) + preg (F45)
 }
 
 // vreg class from width
@@ -208,7 +210,7 @@ fn is_clobber(k: int) -> int {
     if k == k_call() || k == k_calli() || k == k_callv() {
         return 1
     }
-    if k == k_deferp() || k == k_deferr() || k == k_clos() || k == k_copy() {
+    if k == k_deferp() || k == k_deferr() || k == k_clos() || k == k_copy() || k == k_frame() {
         return 1
     }
     return 0
@@ -516,8 +518,10 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
     for oi < len(order) {
         ci := order[oi]
         st := is[ci].start
-        if is[ci].end <= st {
-            // zero-length interval — value never read; no location
+        if is[ci].end <= st && len(is[ci].uses) == 0 {
+            // definition never read — no location is needed. A vreg
+            // read and rewritten by the same op has end == start but
+            // is live for that instruction, so it still scans below.
             is[ci].preg = -1
             is[ci].slot = -1
             oi = oi + 1
@@ -967,18 +971,19 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
         }
         i = i + 1
     }
-    a.csaved = mkslice(int, maxp + 1)
+    stride := maxp + 1
+    a.csaved = mkslice(int, stride * 2)
     i = 0
     for i < len(rf.gp) {
         if rf.gp[i].callee == 1 {
-            a.csaved[rf.gp[i].id] = 1
+            a.csaved[c_gp() * stride + rf.gp[i].id] = 1
         }
         i = i + 1
     }
     i = 0
     for i < len(rf.fp) {
         if rf.fp[i].callee == 1 {
-            a.csaved[rf.fp[i].id] = 1
+            a.csaved[c_fp() * stride + rf.fp[i].id] = 1
         }
         i = i + 1
     }
@@ -1169,7 +1174,12 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
         for i22 < len(is) {
             if is[i22].v < len(a.locs) {
                 p3 := a.locs[is[i22].v]
-                if p3 >= 0 && p3 < len(a.csaved) && a.csaved[p3] == 0 {
+                stride2 := len(a.csaved) / 2
+                ci2 := is[i22].cls
+                if ci2 < 0 || ci2 > 1 {
+                    ci2 = 0
+                }
+                if p3 >= 0 && p3 < stride2 && a.csaved[ci2 * stride2 + p3] == 0 {
                     if spans_clobber(cps2, is[i22].start, is[i22].end) == 1 {
                         d = push(d, "call clobber: %v" + itoa(is[i22].v) + " live across a call in caller-saved p" + itoa(p3))
                     }
@@ -1357,6 +1367,9 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
             }
             rounds = rounds + 1
         }
+        if changed == 1 && rounds >= cap {
+            d = push(d, "spill-init analysis truncated before fixpoint")
+        }
         i22 = 0
         for i22 < nb {
             if rch[i22] == 1 {
@@ -1423,7 +1436,7 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
         if v < len(a.locs) {
             p := a.locs[v]
             if p >= 0 {
-                pk := itoa(p)
+                pk := itoa(iv.cls) + ":" + itoa(p)
                 if collections.map_has(pmend, pk) {
                     [en2, e] = collections.map_get(pmend, pk)
                     [wv, e2] = collections.map_get(pmv, pk)

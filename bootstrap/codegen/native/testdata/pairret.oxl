@@ -1,0 +1,17 @@
+package main
+
+fn pair() -> [str, err] {
+    return "ok", nil
+}
+
+fn use() -> int {
+    [s, e] = pair()
+    if e != nil {
+        return 1
+    }
+    return len(s)
+}
+
+fn main() {
+    println(itoa(use()))
+}

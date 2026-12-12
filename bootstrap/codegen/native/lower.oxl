@@ -325,7 +325,7 @@ fn lmkslice_elem(lx: mut L, args: ref parser.NList) -> int {
         if check.nk(args.v) == 2 || check.nk(args.v) == 9 {
             an := check.callee_name(args.v)
             if len(an) > 0 {
-                et = check.ty_parse(lx.ck, an)
+                et = lsub(lx, check.ty_parse(lx.ck, an))
             }
         }
         if check.nk(args.v) == 3 {
@@ -714,7 +714,7 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
                 q := check.resolve_named(lx.ck, sn)
                 t := check.ty_parse(lx.ck, q)
                 if t >= 0 {
-                    sz2 = lsize(lx.ck, t)
+                    sz2 = lsize(lx.ck, lsub(lx, t))
                 }
             }
             if sz2 == 8 {
@@ -988,6 +988,7 @@ fn laddr(lx: mut L, e: ref parser.Node) -> int {
                 off = lfoff(lx.ck, fl, name)
             }
             if off < 0 {
+                ldiag(lx, "field `" + name + "` has no layout")
                 off = 0
             }
             if off == 0 {
@@ -1661,6 +1662,16 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
             lemit(lx, o233)
             return d233
         }
+        if retk == 2 {
+            // aggregate first result + scalar err: the first result is
+            // already the caller's sret slot. Only err occupies the
+            // second-result vreg; a width-0 dst would be a phantom
+            // scalar binding, not the aggregate value.
+            e2 := lnewv(lx, w64())
+            o233.b = e2
+            lemit(lx, o233)
+            return d233
+        }
     }
     if retk >= 1 {
         d234 := lnewv(lx, w2)
@@ -1748,7 +1759,7 @@ fn lexpr_index(lx: mut L, obj: ref parser.Node, idx: ref parser.Node) -> int {
 }
 
 fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref parser.Node) -> int {
-    // slice reslice -> new header slot: {ptr+lo*esz, hi-lo, cap-lo}
+    // slice reslice -> new header slot: {ptr+lo*esz, hi-lo, cap-lo, heap}
     ot := ldt(lx.ck, lty(lx, obj))
     et := check.t_unk(lx.ck)
     if ot >= 0 && ot < len(lx.ck.tyv) && lx.ck.tyv[ot].k == check.k_slice() {
@@ -1837,11 +1848,13 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
     o.a = ocap
     o.b = lov
     lemit(lx, o)
-    sl := lnewslot(lx, 24)
+    hp := lload(lx, ob, 24, w64())
+    sl := lnewslot(lx, 32)
     a := lslotaddr(lx, sl)
     lstore(lx, a, 0, np, w64())
     lstore(lx, a, 8, nl, w64())
     lstore(lx, a, 16, nc, w64())
+    lstore(lx, a, 24, hp, w64())
     return a
 }
 
@@ -2031,11 +2044,28 @@ fn lmatch(lx: mut L, sc: ref parser.Node, arms: ref parser.NList, dst: int, dstw
     }
     join := lnewb(lx)
     arm := arms
+    deadarms := 0
     for arm != nil {
         match arm.v {
             parser.Node.MArm{pat, body} => {
-                nb := lnewb(lx)
-                lmatch_pat(lx, pat, sv, st, isenum, nb, join, dst, dstw, body, rtsz)
+                if deadarms == 0 {
+                    nb := lnewb(lx)
+                    lmatch_pat(lx, pat, sv, st, isenum, nb, join, dst, dstw, body, rtsz)
+                    match pat {
+                        parser.Node.PatWild => {
+                            deadarms = 1
+                        }
+                        parser.Node.PatBind{name} => {
+                            deadarms = 1
+                        }
+                        _ => {
+                        }
+                    }
+                    // wildcard/bind arms have no miss edge: any later arm
+                    // is unreachable. Do not lower it into a provably
+                    // dead block (the verifier rightly rejects non-empty
+                    // unreachable blocks).
+                }
             }
             _ => {
             }
@@ -2045,7 +2075,7 @@ fn lmatch(lx: mut L, sc: ref parser.Node, arms: ref parser.NList, dst: int, dstw
     // the last arm's miss block is still open and reachable via the
     // final brc false edge — a non-exhaustive match falls through to
     // join (C-lane if-chain semantics), so terminate it with a bra
-    if lx.cur >= 0 {
+    if lx.cur >= 0 && (lx.cur == 0 || len(lx.f.blocks[lx.cur].pred) > 0) {
         lb := lx.f.blocks[lx.cur]
         if len(lb.ops) == 0 || !lis_term(lb.ops[len(lb.ops) - 1].k) {
             om := lop(k_bra())
@@ -2059,6 +2089,37 @@ fn lmatch(lx: mut L, sc: ref parser.Node, arms: ref parser.NList, dst: int, dstw
     } else {
         lx.cur = -1
     }
+}
+
+// literal-arm comparison. Strings are memory aggregates in LIR, so
+// compare contents through rt_streq rather than comparing the two
+// distinct header addresses. Float scrutinees keep their f64 width —
+// the cmp width is the encoder's float-comparison discriminator.
+fn lmatch_lit_cmp(lx: mut L, sv: int, lv: int, st: int) -> int {
+    if st >= 0 && st < len(lx.ck.tyv) && lx.ck.tyv[st].k == check.k_str() {
+        o := lop(k_call())
+        o.s = "rt_streq"
+        o.v = push(mkslice(int, 0), sv)
+        o.v = push(o.v, lv)
+        o.aux = 1
+        d := lnewv(lx, w8())
+        o.dst = d
+        lemit(lx, o)
+        return d
+    }
+    w := lw(lx.ck, st)
+    if w == 0 {
+        w = w64()
+    }
+    c := lnewv(lx, w8())
+    o2 := lop(k_cmp())
+    o2.dst = c
+    o2.a = sv
+    o2.b = lv
+    o2.w = w
+    o2.s = "eq"
+    lemit(lx, o2)
+    return c
 }
 
 // pattern test -> block `hit`, else fall to next arm; body lowered
@@ -2084,7 +2145,6 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
                 lemit(lx, o)
                 ledge(lx, lx.cur, join)
             }
-            return
         }
         parser.Node.Pat{path, binds} => {
             // enum variant: compare tag, bind payload fields
@@ -2170,14 +2230,7 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
         }
         parser.Node.PatLit{v} => {
             lv := lexpr(lx, v)
-            c2 := lnewv(lx, w8())
-            o4 := lop(k_cmp())
-            o4.dst = c2
-            o4.a = sv
-            o4.b = lv
-            o4.w = w64()
-            o4.s = "eq"
-            lemit(lx, o4)
+            c2 := lmatch_lit_cmp(lx, sv, lv, st)
             br2 := lop(k_brc())
             br2.a = c2
             br2.aux = hit
@@ -2627,8 +2680,18 @@ fn lstmt_let2(lx: mut L, names: str, call: ref parser.Node) {
         n1 = substr(names, p + 1, len(names))
     }
     // first name binds the call's ret1 type (lty on a Call resolves
-    // the callee sig; falls back to t_unk on non-call nodes)
-    lbind(lx, n0, lty(lx, call), v3, 0)
+    // the callee sig; falls back to t_unk on non-call nodes). Aggregate
+    // results arrive by address, so copy the pointee into the binding's
+    // own slot exactly like a single-value aggregate initializer.
+    t0 := lty(lx, call)
+    if lw(lx.ck, t0) == 0 {
+        s0 := lnewslot(lx, lsize(lx.ck, t0))
+        a0 := lslotaddr(lx, s0)
+        lcopy(lx, a0, v3, lsize(lx.ck, t0))
+        lbind(lx, n0, t0, s0, 1)
+    } else {
+        lbind(lx, n0, t0, v3, 0)
+    }
     if len(n1) > 0 && b >= 0 {
         lbind(lx, n1, check.t_err(lx.ck), b, 0)
     }
@@ -2718,7 +2781,11 @@ fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
         lemit(lx, o)
         ledge(lx, lx.cur, cb)
     }
-    lx.cur = eb
+    if len(lx.f.blocks[eb].pred) > 0 {
+        lx.cur = eb
+    } else {
+        lx.cur = -1
+    }
 }
 
 fn lstmt_defer(lx: mut L, call: ref parser.Node) {
@@ -2734,6 +2801,9 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             }
             if kind == 1 {
                 o.a = iv
+            }
+            if kind == 2 {
+                ldiag(lx, "interface defer `" + pay + "` unsupported — vtab dispatch is P2")
             }
             if kind == 0 && iv >= 0 {
                 // deferred `x.m(..)` — receiver leads like lexpr_call

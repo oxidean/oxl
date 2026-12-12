@@ -25,6 +25,10 @@ fn payload(e: Ev) -> int {
     }
 }
 
+fn esc2() -> str {
+    return "a\tbq"
+}
+
 fn main() {
     println(esc())
     println(itoa(bytes()))

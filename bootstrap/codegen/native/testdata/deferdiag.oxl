@@ -26,5 +26,4 @@ fn lenarg() -> int {
     return 0
 }
 
-fn main() {
-}
+fn main() {}

@@ -209,6 +209,9 @@ struct L {
     evi: int, // levar variant index
     cw_seen: own collections.Map, // closure-capture dedup
     cw_out: []str, // closure-capture accumulator
+    nclos: int, // monotonic closure counter — prog.fns only grows
+    // after lfn returns, so len(prog.fns) collides across closures
+    // of one fn (F17)
 }
 
 // ---------- vreg/emit helpers ----------

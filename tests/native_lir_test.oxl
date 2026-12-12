@@ -122,4 +122,80 @@ fn test_lir_defer() {
     nodiag(out, "defer")
 }
 
+// Review-layout regressions: decoded string bytes, byte-slice stride
+// end to end, index/reslice guards, enum payload offsets, and real
+// incoming vregs for aggregate params.
+fn test_lir_layout() {
+    out := native.emit_lir_alloc(ckfx("layout.oxl"), 0, "")
+    testing.expect(strings.contains(out, ".Lstr0 \"a\nb\""), "decoded string rodata")
+    testing.expect(strings.contains(out, "imm %v2, 3 w64"), "decoded string length")
+    testing.expect(strings.contains(out, "imm %v3, 1 w64"), "byte mkslice stride")
+    testing.expect(strings.contains(out, "st [%v12+0], %v13 w8"), "byte element store width")
+    testing.expect(strings.contains(out, "ld %v31, [%v30+0] w8"), "byte element load width")
+    testing.expect(strings.contains(out, "cmp.ult"), "index bounds cmp")
+    testing.expect(strings.contains(out, "cmp.ule"), "reslice bounds cmp")
+    testing.expect(strings.contains(out, "call rt_assert"), "bounds trap surface")
+    testing.expect(strings.contains(out, "+24] w64"), "enum int payload after str extent")
+    testing.expect(strings.contains(out, "mov %v2, %v13 w64"), "scalar match result uses mov")
+    testing.expect(strings.contains(out, "fn tail(%v0)"), "aggregate param has incoming vreg")
+    testing.expect(!strings.contains(out, "%v-1"), "no negative param vreg")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "layout")
+}
+
+// Loop-back-edge defer regression: the return in b4 is lowered before
+// the defer statement lexically, but a prior iteration can already
+// have registered it. The post-pass must drain at both returns.
+fn test_lir_defer_loop() {
+    out := native.emit_lir_alloc(ckfx("deferloop.oxl"), 0, "")
+    testing.expect(countoc(out, "deferp ") == 1, "one loop defer push")
+    testing.expect(countoc(out, "deferr 1") == 2, "both returns drain loop defer")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    nodiag(out, "deferloop")
+}
+
+// Loop-carried values remain live across the body call. In the
+// synthetic regfile p0..p2 are caller-saved and p3..p5 callee-saved;
+// the param flag and accumulator must not land in caller-saved pregs.
+fn test_lir_loop_live() {
+    out := native.emit_lir_alloc(ckfx("looplive.oxl"), 0, "")
+    testing.expect(strings.contains(out, "\n  %v0 -> p3\n"), "loop condition param callee-saved")
+    testing.expect(strings.contains(out, "\n  %v2 -> p4\n"), "loop accumulator callee-saved")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "looplive")
+}
+
+// CFG verifier edges are symmetric and terminators must name their
+// successor edges. Numeric op kinds mirror k_bra/k_ret; the opcode
+// constants are package-internal while the verifier is the public
+// oracle under test.
+fn test_lir_verify_edges() {
+    ops := mkslice(native.LirBlock, 2)
+    ops[0].id = 0
+    ops[0].ops = mkslice(native.LirOp, 0)
+    ops[0].succ = mkslice(int, 0)
+    ops[0].pred = mkslice(int, 0)
+    ops[1].id = 1
+    ops[1].ops = mkslice(native.LirOp, 0)
+    ops[1].succ = mkslice(int, 0)
+    ops[1].pred = mkslice(int, 0)
+    br := native.LirOp{k: 16, w: 0, dst: -1, a: -1, b: -1, aux: 1, s: "", v: mkslice(int, 0)}
+    ops[0].ops = push(ops[0].ops, br)
+    ops[0].succ = push(ops[0].succ, 1)
+    ops[1].pred = push(ops[1].pred, 0)
+    r := native.LirOp{k: 15, w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: mkslice(int, 0)}
+    ops[1].ops = push(ops[1].ops, r)
+    ds := native.verify_lir(ops, 0, nil, mkslice(int, 0))
+    testing.expect(len(ds) == 0, "well-formed cfg")
+    ops[0].succ[0] = 0
+    ds = native.verify_lir(ops, 0, nil, mkslice(int, 0))
+    testing.expect(len(ds) > 0, "terminator/succ mismatch rejected")
+    ops[0].succ[0] = 1
+    ops[1].pred[0] = 1
+    ds = native.verify_lir(ops, 0, nil, mkslice(int, 0))
+    testing.expect(len(ds) > 0, "pred without matching succ rejected")
+}
+
 fn main() {}

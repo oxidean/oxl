@@ -39,6 +39,29 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str
             }
             j = j + 1
         }
+        // and every recorded predecessor must point back here — the
+        // edge relation is symmetric or the CFG is lying in one
+        // direction (F12)
+        jp := 0
+        for jp < len(b.pred) {
+            pr := b.pred[jp]
+            if pr < 0 || pr >= len(ops) {
+                d = push(d, "b" + itoa(i) + ": pred " + itoa(pr) + " out of range")
+            } else {
+                kp := 0
+                okp := 0
+                for kp < len(ops[pr].succ) {
+                    if ops[pr].succ[kp] == i {
+                        okp = 1
+                    }
+                    kp = kp + 1
+                }
+                if okp == 0 {
+                    d = push(d, "b" + itoa(pr) + "->b" + itoa(i) + ": missing succ")
+                }
+            }
+            jp = jp + 1
+        }
         i = i + 1
     }
     // 2. reachability from b0
@@ -110,6 +133,49 @@ fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str
             n4 := len(b4.ops)
             if n4 == 0 || !lis_term(b4.ops[n4 - 1].k) {
                 d = push(d, "b" + itoa(i) + ": reachable block has no terminator")
+            }
+        }
+        i = i + 1
+    }
+    // 3c. branch terminators agree with the succ list (F12): every
+    // bra/brc target must be a succ edge, and a terminated block may
+    // not carry succ edges its terminator does not name — either
+    // direction drifting means the CFG and the control flow op
+    // disagree about where execution goes.
+    i = 0
+    for i < len(ops) {
+        b5 := ops[i]
+        n5 := len(b5.ops)
+        if n5 > 0 {
+            t := b5.ops[n5 - 1]
+            if t.k == k_bra() || t.k == k_brc() {
+                j5 := 0
+                for j5 < len(b5.succ) {
+                    s5 := b5.succ[j5]
+                    if s5 != t.aux && (t.k == k_bra() || s5 != t.b) {
+                        d = push(d, "b" + itoa(i) + ": succ b" + itoa(s5) + " not named by terminator")
+                    }
+                    j5 = j5 + 1
+                }
+                // terminator target -> succ membership, per target
+                na := 0
+                nb := 0
+                j5 = 0
+                for j5 < len(b5.succ) {
+                    if b5.succ[j5] == t.aux {
+                        na = 1
+                    }
+                    if b5.succ[j5] == t.b {
+                        nb = 1
+                    }
+                    j5 = j5 + 1
+                }
+                if na == 0 {
+                    d = push(d, "b" + itoa(i) + ": terminator target b" + itoa(t.aux) + " missing from succ")
+                }
+                if t.k == k_brc() && nb == 0 {
+                    d = push(d, "b" + itoa(i) + ": terminator target b" + itoa(t.b) + " missing from succ")
+                }
             }
         }
         i = i + 1

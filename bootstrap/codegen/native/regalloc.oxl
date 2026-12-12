@@ -276,6 +276,145 @@ fn preg_callee(rf: ref RegFile, cls: int, preg: int) -> int {
     return 0
 }
 
+// block first/last positions in the same numbering positions()
+// assigns, flat pairs [first,last] indexed by block id.
+fn block_posmap(f: ref LirFn, ord: []int) -> []int {
+    n := len(f.blocks)
+    out := mkslice(int, n * 2)
+    pos := 2
+    i := 0
+    for i < len(ord) {
+        b := f.blocks[ord[i]]
+        out[ord[i] * 2] = pos
+        j := 0
+        for j < len(b.ops) {
+            pos = pos + 2
+            j = j + 1
+        }
+        out[ord[i] * 2 + 1] = pos - 2
+        i = i + 1
+    }
+    return out
+}
+
+struct LiveSets { lin: []int, lout: []int }
+
+fn lv_use(use: []int, def: []int, base: int, nv: int, v: int) {
+    if v >= 0 && v < nv && def[base + v] == 0 {
+        use[base + v] = 1
+    }
+}
+
+fn lv_def(def: []int, base: int, nv: int, v: int) {
+    if v >= 0 && v < nv {
+        def[base + v] = 1
+    }
+}
+
+fn lv_scanop(use: []int, def: []int, base: int, nv: int, o: LirOp) {
+    lv_use(use, def, base, nv, o.a)
+    if b_operand_use(o.k) == 1 {
+        lv_use(use, def, base, nv, o.b)
+    }
+    k := 0
+    for k < len(o.v) {
+        lv_use(use, def, base, nv, o.v[k])
+        k = k + 1
+    }
+    if o.k == k_call() {
+        lv_def(def, base, nv, o.b)
+    }
+    lv_def(def, base, nv, o.dst)
+}
+
+// CFG liveness over the pre-split vreg namespace. lin/lout are dense
+// block-major byte maps; the fixpoint is monotonic and bounded by
+// blocks × vregs.
+fn build_liveness(f: ref LirFn) -> own LiveSets {
+    n := len(f.blocks)
+    nv := f.nvreg
+    use := mkslice(int, n * nv)
+    def := mkslice(int, n * nv)
+    bi := 0
+    for bi < n {
+        base := bi * nv
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            lv_scanop(use, def, base, nv, f.blocks[bi].ops[j])
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    lv := new(LiveSets)
+    lv.lin = mkslice(int, n * nv)
+    lv.lout = mkslice(int, n * nv)
+    ord := block_order(f)
+    changed := 1
+    for changed == 1 {
+        changed = 0
+        oi := len(ord) - 1
+        for oi >= 0 {
+            b := ord[oi]
+            base := b * nv
+            v := 0
+            for v < nv {
+                ou := 0
+                si := 0
+                for si < len(f.blocks[b].succ) {
+                    s := f.blocks[b].succ[si]
+                    if s >= 0 && s < n && lv.lin[s * nv + v] == 1 {
+                        ou = 1
+                    }
+                    si = si + 1
+                }
+                if lv.lout[base + v] != ou {
+                    lv.lout[base + v] = ou
+                    changed = 1
+                }
+                inn := use[base + v]
+                if ou == 1 && def[base + v] == 0 {
+                    inn = 1
+                }
+                if lv.lin[base + v] != inn {
+                    lv.lin[base + v] = inn
+                    changed = 1
+                }
+                v = v + 1
+            }
+            oi = oi - 1
+        }
+    }
+    return lv
+}
+
+// Extend the linear hulls with the CFG liveness result. A value used
+// in a loop header is live out of the body's back-edge block even
+// though its last linear use there is the header read; without this
+// the scan may hand it a caller-saved preg that the body call then
+// clobbers (F5). Values not live out stay narrow — loop-local
+// temporaries must not be stretched across the whole loop.
+fn extend_live_intervals(f: ref LirFn, is: []Interval, ord: []int) {
+    lv := build_liveness(f)
+    pm := block_posmap(f, ord)
+    bi := 0
+    for bi < len(f.blocks) {
+        base := bi * f.nvreg
+        fp := pm[bi * 2]
+        lp := pm[bi * 2 + 1]
+        v := 0
+        for v < f.nvreg {
+            if lv.lout[base + v] == 1 && is[v].end < lp {
+                is[v].end = lp
+            }
+            if lv.lin[base + v] == 1 && is[v].start > fp {
+                is[v].start = fp
+            }
+            v = v + 1
+        }
+        bi = bi + 1
+    }
+}
+
 fn build_intervals(f: ref LirFn) -> []Interval {
     ps := positions(f)
     is := mkslice(Interval, f.nvreg)
@@ -297,12 +436,43 @@ fn build_intervals(f: ref LirFn) -> []Interval {
         is[i] = Interval{v: i, start: st, end: en, uses: ps[i].uses, preg: -1, slot: -1, cls: vcls(w)}
         i = i + 1
     }
+    ord := block_order(f)
+    extend_live_intervals(f, is, ord)
     return is
+}
+
+// spill/reload temporaries must remain register-resident: their
+// defining reload or consuming spill is materialized slot traffic and
+// is deliberately never rewritten again. Letting one spill would
+// disconnect the temporary from the slot it shuttles (F39). These
+// intervals are only a few positions wide, so the scan may evict a
+// longer-lived ordinary victim for them even when the victim ends
+// sooner — the usual furthest-end rule is only a heuristic among
+// spillable values.
+fn spill_pins(f: ref LirFn, nv: int) -> []int {
+    pin := mkslice(int, nv)
+    bi := 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_reload() && o.dst >= 0 && o.dst < nv {
+                pin[o.dst] = 1
+            }
+            if o.k == k_spill() && o.a >= 0 && o.a < nv {
+                pin[o.a] = 1
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    return pin
 }
 
 // ---------- the scan ----------
 // preg pool per class; intervals sorted by start.
 fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
+    pins := spill_pins(f, len(is))
     sc := new(Scan)
     ngp := len(rf.gp)
     nfp := len(rf.fp)
@@ -383,7 +553,7 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
                 // a call-spanning cur may only take a callee-saved
                 // preg, so victims holding caller-saved ones are no
                 // use to it either (F45).
-                if is[sc.act[j2]].cls == cls && is[sc.act[j2]].preg >= 0 {
+                if is[sc.act[j2]].cls == cls && is[sc.act[j2]].preg >= 0 && pins[sc.act[j2]] == 0 {
                     if cs == 0 || preg_callee(rf, cls, is[sc.act[j2]].preg) == 1 {
                         if bi < 0 || is[sc.act[j2]].end > is[bi].end {
                             bi = sc.act[j2]
@@ -392,11 +562,16 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
                 }
                 j2 = j2 + 1
             }
-            if bi >= 0 && is[bi].end > is[ci].end {
+            if bi >= 0 && (is[bi].end > is[ci].end || pins[ci] == 1) {
                 is[ci].preg = is[bi].preg
                 is[bi].preg = -1
                 is[bi].slot = 1
                 sc.act = push_sorted_end(sc.act, is, ci)
+            } else if pins[ci] == 1 {
+                // no spillable victim: this register file cannot
+                // encode the stream. slot=2 is a hard failure —
+                // never publish a disconnected rewrite.
+                is[ci].slot = 2
             } else {
                 is[ci].slot = 1
             }
@@ -723,7 +898,7 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     a.iters = a.iters + 1
     ever := collections.map_new()
     mark_ever(ever, fb, is)
-    for a.iters < 32 && nspilled(is) > 0 {
+    for a.iters < 32 && nspilled(is) > 0 && nhardspill(is) == 0 {
         split_spills(fb, is)
         is = build_intervals(fb)
         scan(fb, rf, is)
@@ -810,11 +985,23 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     return a
 }
 
+fn nhardspill(is: []Interval) -> int {
+    n := 0
+    i := 0
+    for i < len(is) {
+        if is[i].slot == 2 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
 fn nspilled(is: []Interval) -> int {
     n := 0
     i22 := 0
     for i22 < len(is) {
-        if is[i22].slot == 1 {
+        if is[i22].slot > 0 {
             n = n + 1
         }
         i22 = i22 + 1
@@ -934,6 +1121,20 @@ fn va_scanblock(ops: []LirBlock, a: ref Alloc, parm: []int, b22: LirBlock, i22: 
     return d
 }
 
+// dense spill-analysis index for a sparse slot id. Values stored in
+// the map are 1-based; 0 means the id is not part of the referenced
+// slot set (or is malformed).
+fn dense_slot(m: ref collections.Map, sid: int) -> int {
+    if sid < 0 {
+        return 0
+    }
+    [v, e] = collections.map_get(m, itoa(sid))
+    if e != nil {
+        return 0
+    }
+    return v
+}
+
 fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []str) -> []str {
     if a == nil {
         return d
@@ -1005,25 +1206,53 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
     // spill-slot initialization (light must-analysis, F46): a slot
     // read — a reload's aux or an encoded [sK] operand in v[] — must
     // be covered by a k_spill store on EVERY path reaching the read.
-    // IN[b] = ∩ OUT[p] over reachable preds (∅ at entry),
-    // OUT[b] = IN[b] ∪ stores(b); sets iterate down from universal
-    // to the greatest fixpoint so a back-edge can't clear a slot a
-    // real predecessor already stored. Reads in unreachable blocks
-    // are skipped — the reachability check names those already.
-    nsl := 0
+    // Slot ids are sparse (nslot + vreg); map referenced ids to dense
+    // indices before sizing the block-major sets so one high-id spill
+    // cannot multiply memory by the whole vreg namespace (M19).
+    maxs := -1
     i22 = 0
     for i22 < len(ops) {
         b23 := ops[i22]
         j23 := 0
         for j23 < len(b23.ops) {
             o2 := b23.ops[j23]
-            if (o2.k == k_spill() || o2.k == k_reload()) && o2.aux + 1 > nsl {
-                nsl = o2.aux + 1
+            if (o2.k == k_spill() || o2.k == k_reload()) && o2.aux > maxs {
+                maxs = o2.aux
             }
             k23 := 0
             for k23 < len(o2.v) {
-                if o2.v[k23] <= -2 && 0 - o2.v[k23] - 1 > nsl {
-                    nsl = 0 - o2.v[k23] - 1
+                if o2.v[k23] <= -2 {
+                    sid0 := 0 - o2.v[k23] - 2
+                    if sid0 > maxs {
+                        maxs = sid0
+                    }
+                }
+                k23 = k23 + 1
+            }
+            j23 = j23 + 1
+        }
+        i22 = i22 + 1
+    }
+    nsl := 0
+    denseof := collections.map_new()
+    i22 = 0
+    for i22 < len(ops) {
+        b23 := ops[i22]
+        j23 := 0
+        for j23 < len(b23.ops) {
+            o2 := b23.ops[j23]
+            if (o2.k == k_spill() || o2.k == k_reload()) && o2.aux >= 0 && dense_slot(denseof, o2.aux) == 0 {
+                collections.map_set(denseof, itoa(o2.aux), nsl + 1)
+                nsl = nsl + 1
+            }
+            k23 := 0
+            for k23 < len(o2.v) {
+                if o2.v[k23] <= -2 {
+                    sid1 := 0 - o2.v[k23] - 2
+                    if sid1 >= 0 && dense_slot(denseof, sid1) == 0 {
+                        collections.map_set(denseof, itoa(sid1), nsl + 1)
+                        nsl = nsl + 1
+                    }
                 }
                 k23 = k23 + 1
             }
@@ -1050,7 +1279,7 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
                 j24 = j24 + 1
             }
         }
-        // flat block-major bitsets: set[b * nsl + slot]
+        // flat block-major bitsets: set[b * nsl + dense(slot)]
         stored := mkslice(int, nb * nsl)
         inb := mkslice(int, nb * nsl)
         outb := mkslice(int, nb * nsl)
@@ -1060,8 +1289,8 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
             j25 := 0
             for j25 < len(b24.ops) {
                 o3 := b24.ops[j25]
-                if o3.k == k_spill() && o3.aux >= 0 && o3.aux < nsl {
-                    stored[i22 * nsl + o3.aux] = 1
+                if o3.k == k_spill() && o3.aux >= 0 && o3.aux <= maxs {
+                    stored[i22 * nsl + dense_slot(denseof, o3.aux) - 1] = 1
                 }
                 j25 = j25 + 1
             }
@@ -1113,12 +1342,12 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
                     }
                     s27 := 0
                     for s27 < nsl {
-                        nv := inb[i22 * nsl + s27]
+                        nv2 := inb[i22 * nsl + s27]
                         if stored[i22 * nsl + s27] == 1 {
-                            nv = 1
+                            nv2 = 1
                         }
-                        if outb[i22 * nsl + s27] != nv {
-                            outb[i22 * nsl + s27] = nv
+                        if outb[i22 * nsl + s27] != nv2 {
+                            outb[i22 * nsl + s27] = nv2
                             changed = 1
                         }
                         s27 = s27 + 1
@@ -1141,10 +1370,10 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
                 j26 := 0
                 for j26 < len(b25.ops) {
                     o4 := b25.ops[j26]
-                    if o4.k == k_spill() && o4.aux >= 0 && o4.aux < nsl {
-                        cur[o4.aux] = 1
+                    if o4.k == k_spill() && o4.aux >= 0 && o4.aux <= maxs {
+                        cur[dense_slot(denseof, o4.aux) - 1] = 1
                     }
-                    if o4.k == k_reload() && o4.aux >= 0 && o4.aux < nsl && cur[o4.aux] == 0 {
+                    if o4.k == k_reload() && o4.aux >= 0 && o4.aux <= maxs && cur[dense_slot(denseof, o4.aux) - 1] == 0 {
                         d = push(d, "b" + itoa(i22) + " op" + itoa(j26) + ": reload [s" + itoa(o4.aux) + "] not stored on every path")
                     }
                     k24 := 0
@@ -1152,7 +1381,7 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int, d: []s
                         vk := o4.v[k24]
                         if vk <= -2 {
                             sid := 0 - vk - 2
-                            if sid < nsl && cur[sid] == 0 {
+                            if sid <= maxs && dense_slot(denseof, sid) > 0 && cur[dense_slot(denseof, sid) - 1] == 0 {
                                 d = push(d, "b" + itoa(i22) + " op" + itoa(j26) + ": slot operand [s" + itoa(sid) + "] not stored on every path")
                             }
                         }

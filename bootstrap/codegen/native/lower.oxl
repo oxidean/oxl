@@ -163,6 +163,28 @@ fn lfoff(ck: ref check.Ck, fl: ref check.FList, name: str) -> int {
     return -1
 }
 
+// byte offset of payload/field index under the same max(size,8)
+// layout math lfoff uses. Enum payloads are positional, so the
+// name-based helper cannot serve them.
+fn lfioff(ck: ref check.Ck, fl: ref check.FList, want: int) -> int {
+    off := 0
+    i := 0
+    lx := fl
+    for lx != nil {
+        if i == want {
+            return off
+        }
+        sz := lsize(ck, lx.v.t)
+        if sz < 8 {
+            sz = 8
+        }
+        off = off + sz
+        i = i + 1
+        lx = lx.next
+    }
+    return off
+}
+
 fn lsfields(ck: ref check.Ck, t: int) -> own check.FList {
     t = ldt(ck, t)
     if t < 0 || t >= len(ck.tyv) {
@@ -289,15 +311,34 @@ fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         return lsub(lx, sig2.ret1)
     }
     if lbuiltin_known(name) == 1 {
-        return lty_builtin(lx, name)
+        return lty_builtin(lx, name, args)
     }
     return check.t_unk(lx.ck)
+}
+
+// resolve mkslice's first type operand once for both the type and
+// lowering paths — the element type must be one authoritative input
+// to allocation stride and indexing layout.
+fn lmkslice_elem(lx: mut L, args: ref parser.NList) -> int {
+    et := check.t_unk(lx.ck)
+    if args != nil {
+        if check.nk(args.v) == 2 || check.nk(args.v) == 9 {
+            an := check.callee_name(args.v)
+            if len(an) > 0 {
+                et = check.ty_parse(lx.ck, an)
+            }
+        }
+        if check.nk(args.v) == 3 {
+            et = lty_ty(lx, args.v)
+        }
+    }
+    return et
 }
 
 // builtin result types — mirrors the bt each lbuiltin arm assigns.
 // Without this `x := <builtin>(..)` types t_unk: every result took the
 // aggregate slot-copy path, reading a scalar vreg as an address.
-fn lty_builtin(lx: mut L, n: str) -> int {
+fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
     if n == "print" || n == "println" || n == "assert" {
         return check.t_void(lx.ck)
     }
@@ -308,7 +349,7 @@ fn lty_builtin(lx: mut L, n: str) -> int {
         return check.tk(lx.ck, check.k_float())
     }
     if n == "mkslice" {
-        return check.tk(lx.ck, check.k_slice())
+        return check.ti(lx.ck, check.k_slice(), lmkslice_elem(lx, args))
     }
     if n == "new" {
         return check.tk(lx.ck, check.k_own())
@@ -402,13 +443,84 @@ fn lty_un(lx: mut L, op: str, e: ref parser.Node) -> int {
 }
 
 fn lty_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
-    // arm bodies are expressions; unify on the first arm's type
+    // Arm bodies are expressions; unify on the first arm's type.
+    // Pattern bindings are not otherwise in scope yet, so type the
+    // body inside a temporary scope carrying those binding types
+    // (the locations are irrelevant for typing). The parser wraps a
+    // one-line braced arm in List[ExprStmt]; unwrap that shape too.
+    st := ldt(lx.ck, lty(lx, sc))
     a := arms
     for a != nil {
         match a.v {
-            parser.Node.MArm{body} => {
+            parser.Node.MArm{pat, body} => {
                 if body != nil {
-                    return lty(lx, body)
+                    pushed := 0
+                    match pat {
+                        parser.Node.Pat{path, binds} => {
+                            vn := path
+                            pp := find(path, ".")
+                            if pp >= 0 {
+                                vn = substr(path, pp + 1, len(path))
+                            }
+                            vf := levar(lx, st, vn)
+                            lpush(lx)
+                            pushed = 1
+                            bl := binds
+                            pi := 0
+                            for bl != nil {
+                                match bl.v {
+                                    parser.Node.Name{n} => {
+                                        ft := check.t_unk(lx.ck)
+                                        fl := vf
+                                        fj := 0
+                                        for fl != nil {
+                                            if fj == pi {
+                                                ft = fl.v.t
+                                            }
+                                            fj = fj + 1
+                                            fl = fl.next
+                                        }
+                                        lbind(lx, n, ft, 0, 0)
+                                    }
+                                    _ => {
+                                    }
+                                }
+                                pi = pi + 1
+                                bl = bl.next
+                            }
+                        }
+                        parser.Node.PatBind{name} => {
+                            lpush(lx)
+                            pushed = 1
+                            lbind(lx, name, st, 0, 0)
+                        }
+                        _ => {
+                        }
+                    }
+                    rt := check.t_unk(lx.ck)
+                    match body {
+                        parser.Node.List{items} => {
+                            if items != nil && items.next == nil {
+                                match items.v {
+                                    parser.Node.ExprStmt{e} => {
+                                        rt = lty(lx, e)
+                                    }
+                                    _ => {
+                                        rt = lty(lx, body)
+                                    }
+                                }
+                            } else {
+                                rt = lty(lx, body)
+                            }
+                        }
+                        _ => {
+                            rt = lty(lx, body)
+                        }
+                    }
+                    if pushed == 1 {
+                        lpop(lx)
+                    }
+                    return rt
                 }
             }
             _ => {
@@ -566,18 +678,7 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
     }
     if name == "mkslice" {
         // rt_mkslice(n, elemsz) — elem size needs the type arg
-        et := check.t_unk(lx.ck)
-        if args != nil {
-            if check.nk(args.v) == 2 || check.nk(args.v) == 9 {
-                an := check.callee_name(args.v)
-                if len(an) > 0 {
-                    et = check.ty_parse(lx.ck, an)
-                }
-            }
-            if check.nk(args.v) == 3 {
-                et = lty_ty(lx, args.v)
-            }
-        }
+        et := lmkslice_elem(lx, args)
         sz := lsize(lx.ck, et)
         // same stride rule as lelem_addr/lexpr_slice: lsize is the
         // element stride (byte slices index at stride 1 — clamping
@@ -601,7 +702,7 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         d2 := lslotaddr(lx, sl3)
         o3.dst = d2
         lemit(lx, o3)
-        lx.bt = check.tk(lx.ck, check.k_slice())
+        lx.bt = check.ti(lx.ck, check.k_slice(), et)
         return d2
     }
     if name == "new" {
@@ -751,9 +852,46 @@ fn lexpr_float(lx: mut L, s: str) -> int {
     return d
 }
 
+// string literal decode — the lexer's Str text carries source
+// escapes raw; rodata needs the decoded bytes, and the length store
+// the decoded length. Mirrors the llvm lane's lunesc: \n \t \r \0
+// decode, any other \<c> drops the backslash and the char survives
+// verbatim (byte-wise copy keeps UTF-8 whole).
+fn nunesc(s: str) -> str {
+    out := ""
+    i := 0
+    for i < len(s) {
+        c := byteat(s, i)
+        if c == 92 && i + 1 < len(s) {
+            x := byteat(s, i + 1)
+            if x == 110 {
+                out = out + "\n"
+            }
+            if x == 116 {
+                out = out + "\t"
+            }
+            if x == 114 {
+                out = out + "\r"
+            }
+            if x == 48 {
+                out = out + "\0"
+            }
+            if x != 110 && x != 116 && x != 114 && x != 48 {
+                out = out + substr(s, i + 1, i + 2)
+            }
+            i = i + 2
+        } else {
+            out = out + substr(s, i, i + 1)
+            i = i + 1
+        }
+    }
+    return out
+}
+
 // string literal -> slot holding {ptr,len}
 fn lexpr_str(lx: mut L, s: str) -> int {
-    nm := lrodata(lx, s)
+    d := nunesc(s)
+    nm := lrodata(lx, d)
     p := lnewv(lx, w64())
     o := lop(k_leag())
     o.dst = p
@@ -762,7 +900,7 @@ fn lexpr_str(lx: mut L, s: str) -> int {
     sl := lnewslot(lx, 16)
     a := lslotaddr(lx, sl)
     lstore(lx, a, 0, p, w64())
-    n := limm(lx, len(s), w64())
+    n := limm(lx, len(d), w64())
     lstore(lx, a, 8, n, w64())
     return a
 }
@@ -897,7 +1035,24 @@ fn lelem_addr(lx: mut L, obj: ref parser.Node, idx: ref parser.Node) -> int {
     ob := lexpr(lx, obj)
     // obj is a slice header in memory -> load ptr
     base := lload(lx, ob, 0, w64())
+    alen := lload(lx, ob, 8, w64())
     iv := lexpr(lx, idx)
+    // index parity with the runtime: negative reads as huge unsigned,
+    // so one unsigned `< len` covers both ends before the address is
+    // formed (F19).
+    cin := lnewv(lx, w8())
+    oci := lop(k_cmp())
+    oci.dst = cin
+    oci.a = iv
+    oci.b = alen
+    oci.w = w64()
+    oci.s = "ult"
+    lemit(lx, oci)
+    ai := lop(k_call())
+    ai.s = "rt_assert"
+    ai.v = push(mkslice(int, 0), cin)
+    ai.aux = 0
+    lemit(lx, ai)
     sz := limm(lx, esz, w64())
     sc := lnewv(lx, w64())
     o := lop(k_bin())
@@ -1615,6 +1770,40 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
     if hi != nil {
         hiv = lexpr(lx, hi)
     }
+    // bounds parity with the LLVM lane (F20): trap unless
+    // lo <= hi <= len in unsigned order — a negative index reads as
+    // huge unsigned and fails the same compare. cmp + logic-and +
+    // rt_assert, the lane's only trap surface.
+    c1 := lnewv(lx, w8())
+    oc := lop(k_cmp())
+    oc.dst = c1
+    oc.a = lov
+    oc.b = hiv
+    oc.w = w64()
+    oc.s = "ule"
+    lemit(lx, oc)
+    c2 := lnewv(lx, w8())
+    oc = lop(k_cmp())
+    oc.dst = c2
+    oc.a = hiv
+    oc.b = olen
+    oc.w = w64()
+    oc.s = "ule"
+    lemit(lx, oc)
+    cb := lnewv(lx, w8())
+    ob2 := lop(k_bin())
+    ob2.s = "and"
+    ob2.w = w8()
+    ob2.dst = cb
+    ob2.a = c1
+    ob2.b = c2
+    lemit(lx, ob2)
+    at := lop(k_call())
+    at.s = "rt_assert"
+    at.v = mkslice(int, 0)
+    at.v = push(at.v, cb)
+    at.aux = 0
+    lemit(lx, at)
     szv := limm(lx, esz, w64())
     sc := lnewv(lx, w64())
     o := lop(k_bin())
@@ -1676,13 +1865,40 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
         }
         tv := limm(lx, vi, w32())
         lstore(lx, a, 0, tv, w32())
-        // payload args in declared order at +8
+        // payload args in declared order after the tag word; each
+        // field occupies its declared extent (min 8), not a fixed
+        // machine-word stride.
         al := fields
-        off := 8
+        pi := 0
+        vf2 := vfields
         for al != nil {
             v := lexpr(lx, al.v)
-            lstore(lx, a, off, v, w64())
-            off = off + 8
+            ft2 := check.t_unk(lx.ck)
+            if vf2 != nil {
+                ft2 = vf2.v.t
+            }
+            off := 8 + lfioff(lx.ck, vfields, pi)
+            fw2 := lw(lx.ck, ft2)
+            if fw2 == 0 {
+                fa2 := a
+                if off > 0 {
+                    fa2 = lnewv(lx, w64())
+                    oa2 := lop(k_bin())
+                    oa2.s = "add"
+                    oa2.w = w64()
+                    oa2.dst = fa2
+                    oa2.a = a
+                    oa2.b = limm(lx, off, w64())
+                    lemit(lx, oa2)
+                }
+                lcopy(lx, fa2, v, lsize(lx.ck, ft2))
+            } else {
+                lstore(lx, a, off, v, fw2)
+            }
+            pi = pi + 1
+            if vf2 != nil {
+                vf2 = vf2.next
+            }
             al = al.next
         }
         return a
@@ -1727,35 +1943,55 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
     return a
 }
 
-// bare `[a, b, c]` — slice literal via rt_mkslice + element stores
+// bare array-node slice construction via rt_mkslice + element stores.
+// The surface language has no slice-literal syntax yet; this path is
+// kept layout-correct for when one lands. rt_mkslice returns the
+// RtSlice aggregate in the caller's slot, the backing pointer is read
+// back out of that header, and the inferred element type drives both
+// allocation stride and store width — one layout end to end.
 fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
     n := 0
     il := items
+    et := check.t_unk(lx.ck)
     for il != nil {
+        if n == 0 {
+            et = lty(lx, il.v)
+        } else {
+            xt := lty(lx, il.v)
+            if et >= 0 && xt >= 0 && !check.ty_eq(lx.ck, et, xt) {
+                ldiag(lx, "array-node element types differ")
+            }
+        }
         n = n + 1
         il = il.next
     }
+    if et < 0 || et >= len(lx.ck.tyv) || lx.ck.tyv[et].k == check.k_unk() {
+        ldiag(lx, "array-node element type unresolved")
+        et = check.t_int(lx.ck)
+    }
+    esz := lsize(lx.ck, et)
+    if esz < 1 {
+        esz = 8
+    }
     nv := limm(lx, n, w64())
-    sv := limm(lx, 8, w64())
+    sv := limm(lx, esz, w64())
+    sl := lnewslot(lx, 32)
+    a := lslotaddr(lx, sl)
     o := lop(k_call())
     o.s = "rt_mkslice"
     o.v = push(mkslice(int, 0), nv)
     o.v = push(o.v, sv)
     o.aux = 1
-    p := lnewv(lx, w64())
-    o.dst = p
+    o.dst = a
     lemit(lx, o)
-    sl := lnewslot(lx, 24)
-    a := lslotaddr(lx, sl)
-    lstore(lx, a, 0, p, w64())
-    lstore(lx, a, 8, nv, w64())
-    lstore(lx, a, 16, nv, w64())
+    p := lload(lx, a, 0, w64())
+    fw := lw(lx.ck, et)
     i := 0
     il = items
     for il != nil {
         v := lexpr(lx, il.v)
         iv := limm(lx, i, w64())
-        sv2 := limm(lx, 8, w64())
+        sv2 := limm(lx, esz, w64())
         sc := lnewv(lx, w64())
         o = lop(k_bin())
         o.s = "mul"
@@ -1772,7 +2008,11 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
         o.a = p
         o.b = sc
         lemit(lx, o)
-        lstore(lx, ad, 0, v, w64())
+        if fw == 0 {
+            lcopy(lx, ad, v, esz)
+        } else {
+            lstore(lx, ad, 0, v, fw)
+        }
         i = i + 1
         il = il.next
     }
@@ -1902,14 +2142,14 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, isenum: int, hi
                             o2.w = w64()
                             o2.dst = pw
                             o2.a = sv
-                            o2.b = limm(lx, 8 + i * 8, w64())
+                            o2.b = limm(lx, 8 + lfioff(lx.ck, vfields, i), w64())
                             lemit(lx, o2)
                             s2 := lnewslot(lx, lsize(lx.ck, ft))
                             sa := lslotaddr(lx, s2)
                             lcopy(lx, sa, pw, lsize(lx.ck, ft))
                             lbind(lx, n, ft, s2, 1)
                         } else {
-                            pv := lload(lx, sv, 8 + i * 8, fw)
+                            pv := lload(lx, sv, 8 + lfioff(lx.ck, vfields, i), fw)
                             lbind(lx, n, ft, pv, 0)
                         }
                     }
@@ -2003,18 +2243,47 @@ fn lmatch_body(lx: mut L, body: ref parser.Node, dst: int, dstw: int, rtsz: int)
         return
     }
     bn := check.nk(body)
-    if bn == 14 || bn == 23 || bn == 28 {
-        // Scope / List / Root — braced stmt body
-        lstmt(lx, body)
-        return
-    }
     if dst >= 0 {
+        // Expression-match arm: unwrap the parser's one-statement
+        // List[ExprStmt] envelope so the arm value reaches dst as a
+        // scalar mov or aggregate copy. A multi-statement List remains
+        // a statement body (statement matches carry dst=-1).
+        if bn == 23 {
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil && items.next == nil {
+                        match items.v {
+                            parser.Node.ExprStmt{e} => {
+                                v0 := lexpr(lx, e)
+                                if dstw == 0 {
+                                    lcopy(lx, dst, v0, rtsz)
+                                } else {
+                                    lmov(lx, dst, v0, dstw)
+                                }
+                                return
+                            }
+                            _ => {
+                            }
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            lstmt(lx, body)
+            return
+        }
         v := lexpr(lx, body)
         if dstw == 0 {
             lcopy(lx, dst, v, rtsz)
         } else {
             lmov(lx, dst, v, dstw)
         }
+        return
+    }
+    if bn == 14 || bn == 23 || bn == 28 {
+        // Scope / List / Root — braced stmt body
+        lstmt(lx, body)
         return
     }
     lstmt(lx, body)
@@ -2038,8 +2307,8 @@ fn lexpr_match(lx: mut L, sc: ref parser.Node, arms: ref parser.NList) -> int {
 fn lexpr_closure(lx: mut L, params: ref parser.NList, body: ref parser.Node) -> int {
     // lifted fn: qn$clN — params declared; captures = bound names
     // referenced in the body (scanned, not type-checked here)
-    n := len(lx.prog.fns)
-    cn := lx.f.qn + "$cl" + itoa(n)
+    cn := lx.f.qn + "$cl" + itoa(lx.nclos)
+    lx.nclos = lx.nclos + 1
     o := lop(k_clos())
     o.s = cn
     o.v = mkslice(int, 0)
@@ -2485,6 +2754,50 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
     lx.dpn[len(lx.dpn) - 1] = lx.dpn[len(lx.dpn) - 1] + 1
 }
 
+// A defer registration is dynamic: inside a loop a `return` reached
+// on a later iteration can precede the lowering-time registration
+// point and still have defers pending from earlier iterations. After
+// the body is fully lowered, if the fn contains any deferp at all,
+// every ret must be preceded by deferr — the runtime drain is a no-op
+// when nothing is pending, and the aux count is informational.
+fn lfix_defer_returns(lx: mut L) {
+    nd := 0
+    i := 0
+    for i < len(lx.f.blocks) {
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            if lx.f.blocks[i].ops[j].k == k_deferp() {
+                nd = nd + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    if nd == 0 {
+        return
+    }
+    i = 0
+    for i < len(lx.f.blocks) {
+        out := mkslice(LirOp, 0)
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            o := lx.f.blocks[i].ops[j]
+            if o.k == k_ret() {
+                prev := len(out) - 1
+                if prev < 0 || out[prev].k != k_deferr() {
+                    d := lop(k_deferr())
+                    d.aux = nd
+                    out = push(out, d)
+                }
+            }
+            out = push(out, o)
+            j = j + 1
+        }
+        lx.f.blocks[i].ops = out
+        i = i + 1
+    }
+}
+
 // ---------- fn lowering ----------
 // pre-scan: names needing memory (aggregate or address-taken) get
 // slots; everything else gets vregs.
@@ -2582,10 +2895,19 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
                         pt := lsub(lx, lty_ty(lx, ty))
                         w2 := lw(lx.ck, pt)
                         if w2 == 0 {
+                            // aggregate params cross the call boundary by
+                            // address (the caller passes the aggregate's
+                            // slot address). Keep a real incoming vreg in
+                            // params/pw, then copy the pointee into the
+                            // callee-owned slot — a -1 param is both an
+                            // ABI hole and unencodable in the backend.
+                            pv3 := lnewv(lx, w64())
+                            lx.f.params = push(lx.f.params, pv3)
+                            lx.f.pw = push(lx.f.pw, w64())
                             s2 := lnewslot(lx, lsize(lx.ck, pt))
+                            sa2 := lslotaddr(lx, s2)
+                            lcopy(lx, sa2, pv3, lsize(lx.ck, pt))
                             lbind(lx, name, pt, s2, 1)
-                            lx.f.params = push(lx.f.params, -1)
-                            lx.f.pw = push(lx.f.pw, 0)
                         } else {
                             pv2 := lnewv(lx, w2)
                             lx.f.params = push(lx.f.params, pv2)
@@ -2625,6 +2947,7 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
         _ => {
         }
     }
+    lfix_defer_returns(lx)
     check.env_pop(lx.env)
     return lx.f
 }

@@ -77,8 +77,8 @@ Out:
 
 `emit_lir` prints: `fn <qname>(<params>) -> <retk>` header, blocks
 `bN:` one op per line, vregs `%vN`, pregs `%pN` only in the
-post-allocation view (`--alloc` flag on the dump). Byte-stable:
-same `CkRes` -> same bytes on every host.
+post-allocation view (`--emit lir-alloc`, the `emit_lir_alloc`
+surface). Byte-stable: same `CkRes` -> same bytes on every host.
 
 ### Regalloc
 

@@ -1,8 +1,6 @@
 package main
 
 fn work() -> int {
-    xs := mkslice(int, 4)
-    defer len(xs)
     defer println("d1")
     defer println("d2")
     return 42

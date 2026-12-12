@@ -17,5 +17,14 @@ fn aggarg(s: str) -> int {
     return 0
 }
 
+// deferred len on a slice — no rt_len ABI exists for slice headers
+// (the C lane reads .len directly); diagnosed like every other
+// unencodable registration
+fn lenarg() -> int {
+    xs := mkslice(int, 4)
+    defer len(xs)
+    return 0
+}
+
 fn main() {
 }

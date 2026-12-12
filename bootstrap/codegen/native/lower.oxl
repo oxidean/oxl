@@ -2988,8 +2988,9 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
         parser.Node.Ret{vals} => {
             // defers drain BEFORE return operands evaluate (b5) —
             // record where operand lowering begins (aux packs
-            // blk*1048576 + op index) so lfix_defer_returns inserts
-            // the deferr at that boundary, not after the operand ops
+            // blk*1048576 + op index; both halves stay far under the
+            // int64 bound) so lfix_defer_returns inserts the deferr
+            // at that boundary, not after the operand ops
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)
             if lx.cur >= 0 {
@@ -3251,6 +3252,7 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
                     // reads the slice header's .len.
                     lt := ldt(lx.ck, lty(lx, args.v))
                     if !(lt >= 0 && lt < len(lx.ck.tyv) && lx.ck.tyv[lt].k == check.k_str()) {
+                        ldiag(lx, "defer `len` on non-str arg unsupported — no slice rt_len ABI")
                         skip = 1
                     }
                 }
@@ -3260,6 +3262,7 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             }
             if kind == 2 {
                 ldiag(lx, "interface defer `" + pay + "` unsupported — vtab dispatch is P2")
+                skip = 1
             }
             if kind == 0 && iv >= 0 {
                 // deferred `x.m(..)` — receiver leads like lexpr_call
@@ -3383,18 +3386,22 @@ fn lfix_defer_returns(lx: mut L) {
             j = j + 1
         }
         // marks at end-of-block: operand eval that spilled into
-        // later blocks without writing back to this one
-        m := 0
-        for m < len(marks) {
-            if marks[m] / 1048576 == i && marks[m] - i * 1048576 >= len(lx.f.blocks[i].ops) {
-                prev := len(out) - 1
-                if prev < 0 || out[prev].k != k_deferr() {
-                    d := lop(k_deferr())
-                    d.aux = nd
-                    out = push(out, d)
+        // later blocks without writing back to this one. Never append
+        // after a terminator — a deferred drain is not an exit edge
+        n := len(lx.f.blocks[i].ops)
+        if n == 0 || !lis_term(lx.f.blocks[i].ops[n - 1].k) {
+            m := 0
+            for m < len(marks) {
+                if marks[m] / 1048576 == i && marks[m] - i * 1048576 >= n {
+                    prev := len(out) - 1
+                    if prev < 0 || out[prev].k != k_deferr() {
+                        d := lop(k_deferr())
+                        d.aux = nd
+                        out = push(out, d)
+                    }
                 }
+                m = m + 1
             }
-            m = m + 1
         }
         lx.f.blocks[i].ops = out
         i = i + 1

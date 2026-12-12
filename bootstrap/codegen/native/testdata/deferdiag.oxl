@@ -1,0 +1,21 @@
+package main
+
+// deferred cstr arg -> println: registration-time conversion needs a
+// per-site OxlStr header slot and deferp captures its ADDRESS — every
+// registration aliases the same storage, so the drain would replay
+// the last-written bytes. Diagnosed until per-registration snapshots
+// exist (P2).
+fn csarg(p: cstr) -> int {
+    defer println(p)
+    return 0
+}
+
+// deferred str variable — the registration would capture the
+// variable's slot address, not its value at registration time
+fn aggarg(s: str) -> int {
+    defer println(s)
+    return 0
+}
+
+fn main() {
+}

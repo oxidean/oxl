@@ -271,11 +271,17 @@ fn test_lir_defer() {
     testing.expect(!strings.contains(wout, "deferp rt_len"), "deferred len on a slice has no rt_len ABI")
     csout := fnsub(out, "fn csarg(")
     testing.expect(strings.contains(csout, "call rt_str"), "direct cstr println converts via rt_str")
-    testing.expect(!strings.contains(csout, "deferp "), "deferred cstr println is diagnosed, not lowered")
-    testing.expect(strings.contains(out, "defer `println` cstr arg"), "cstr defer arg diagnosed")
-    testing.expect(strings.contains(out, "defer aggregate arg"), "aggregate defer arg diagnosed")
-    testing.expect(countoc(out, "lir: ") == 2, "exactly the two intentional defer diags")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    nodiag(out, "defer")
+    // defer captures must snapshot at registration — cstr and
+    // aggregate args would alias a reusable address, so they are
+    // diagnosed (P2) instead of recording a silently-wrong plan
+    dout := native.emit_lir_alloc(ckfx("deferdiag.oxl"), 0, "")
+    testing.expect(!strings.contains(dout, "deferp "), "deferred cstr/aggregate args are diagnosed, not lowered")
+    testing.expect(strings.contains(dout, "defer `println` cstr arg"), "cstr defer arg diagnosed")
+    testing.expect(strings.contains(dout, "defer aggregate arg"), "aggregate defer arg diagnosed")
+    testing.expect(countoc(dout, "lir: ") == 2, "exactly the two intentional defer diags")
+    testing.expect(!strings.contains(dout, "verify:"), "deferdiag verify clean")
 }
 
 // Review-layout regressions: decoded string bytes, byte-slice stride

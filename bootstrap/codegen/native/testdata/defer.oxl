@@ -8,21 +8,11 @@ fn work() -> int {
     return 42
 }
 
-// cstr arg -> deferred println: registration-time conversion needs a
-// per-site OxlStr header slot and deferp captures its ADDRESS — every
-// registration aliases the same storage, so the drain would replay
-// the last-written bytes. Diagnosed until per-registration snapshots
-// exist (P2). The direct call still exercises the rt_str conversion.
+// cstr arg -> println: the direct call still exercises the rt_str
+// conversion; the deferred form is diagnosed (see deferdiag.oxl) —
+// a per-site header slot would be aliased across registrations
 fn csarg(p: cstr) -> int {
     println(p)
-    defer println(p)
-    return 0
-}
-
-// deferred str variable — the registration would capture the
-// variable's slot address, not its value at registration time
-fn aggarg(s: str) -> int {
-    defer println(s)
     return 0
 }
 

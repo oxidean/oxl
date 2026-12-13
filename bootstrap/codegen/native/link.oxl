@@ -100,7 +100,7 @@ fn crt_probe() -> own CrtProbe {
     return p
 }
 
-struct CondLibs { objs: []str, libs: []str }
+struct CondLibs { objs: []str, libs: []str, diag: str }
 
 // conditional inputs: needles over the image's undefined-extern set,
 // mirroring emit_and_cc's emitted-text scans (net needs no extra lib
@@ -133,17 +133,19 @@ fn cond_objs_and_libs(img: ref ObjImage, scratch: str, rtsrc: str) -> own CondLi
         return cl
     }
     so := scratch + "/rt_sqlite_shim.o"
-    sa := strs5("-O2", "-DOXL_NET", "-DOXL_MATH", "-DOXL_CRYPTO", "-DOXL_SQLITE")
+    // flag parity with the archive build (stage0.sh rt): -pthread for
+    // _REENTRANT + -ffunction/-fdata-sections; -I runtime is
+    // unnecessary — rt.c pulls rt.h relative to its own dir
+    sa := strs10("-O2", "-pthread", "-ffunction-sections", "-fdata-sections", "-DOXL_NET", "-DOXL_MATH", "-DOXL_CRYPTO", "-DOXL_SQLITE", "-c", rtsrc)
     if len(sq) > 0 {
         sa = push(sa, "-I" + ldir(sq))
     }
-    sa = push(sa, "-c")
-    sa = push(sa, rtsrc)
     sa = push(sa, "-o")
     sa = push(sa, so)
     c1 := exec.cmd("cc", sa)
     [s1, e1] = c1.run()
     if e1 != nil || s1 != 0 {
+        cl.diag = "sqlite shim compile failed (sqlite3.h missing?); "
         cl.libs = push(cl.libs, "-lsqlite3")
         return cl
     }
@@ -170,6 +172,21 @@ fn strs5(a: str, b: str, c: str, d: str, e: str) -> []str {
     s = push(s, c)
     s = push(s, d)
     s = push(s, e)
+    return s
+}
+
+fn strs10(a: str, b: str, c: str, d: str, e: str, f: str, g: str, h: str, ii: str, j: str) -> []str {
+    s := mkslice(str, 0)
+    s = push(s, a)
+    s = push(s, b)
+    s = push(s, c)
+    s = push(s, d)
+    s = push(s, e)
+    s = push(s, f)
+    s = push(s, g)
+    s = push(s, h)
+    s = push(s, ii)
+    s = push(s, j)
     return s
 }
 
@@ -248,7 +265,7 @@ fn link_obj(img: ref ObjImage, obj: str, out: str, rta: str, rtsrc: str, scratch
         return "ld spawn failed: " + errors.msg(e)
     }
     if st != 0 {
-        return "ld exited " + itoa(st) + " linking " + obj
+        return cl.diag + "ld exited " + itoa(st) + " linking " + obj
     }
     return ""
 }

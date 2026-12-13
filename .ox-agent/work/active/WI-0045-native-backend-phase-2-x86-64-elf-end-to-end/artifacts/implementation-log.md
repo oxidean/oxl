@@ -256,3 +256,12 @@ have trapped ANY program with a dropped call result.
 - Pending: build-test legs (ubuntu/macOS/windows), CodeRabbit
   verdict on b2963ad (check-run QUEUED — may be quota-blocked),
   reviewer findings → fix → merge → main-CI watch → shipping.
+- CI-driven fixes on #362:
+  * fix(stage0) b2963ad: ar rcsD||rcs — BSD ar (macOS) rejects -D.
+  * fix(codegen) 5c85a72: rsp 16-alignment through the x86 prologue —
+    odd callee-saved counts left rsp≡8; glibc movaps faulted (CI
+    ubuntu td-* rc=139; latent on Arch). Frame grows one slot when
+    (8*ncs+tot)%16!=0. Verified in ubuntu:24.04 docker repro.
+  * chore(stage0) c7c44e1: snapshot regen — P2.6 driver wiring pulled
+    native/x86 into the cmd/oxl emit, so enc.oxl changes now DO drift
+    the snapshot (earlier DCE note superseded).

@@ -500,6 +500,7 @@ struct Ck {
     loops: own LoopSt, // innermost loop break/continue taint snapshots
     srep: own SalIAS, // slice-backing alias edges (newest first)
     sgid: int, // next slice-backing group id
+    sites: own collections.Map, // "file|lo" -> backing group minted at that init site
     param_gens: own SList, // scope gens (as str) that hold closure params — fn params are scope 0, closure params a pushed scope
     vbound: own SList, // scope-bound struct names (std/reflect Value/Type/Field/Variant + internal handles, R1)
     vp: int, // Value provenance of the most recently checked expr — 0 none, 1 param-derived, 2 local-derived
@@ -1501,6 +1502,29 @@ fn sal_expr_groups(ck: mut Ck, env: ref Env, e: ref parser.Node) -> own IList {
     return nil
 }
 
+// backing-site loc for `e` — Calls and other composite producers
+// carry no lo of their own, so descend to the first locatable node
+// (callee name, container object, operand). -1 means unlocatable —
+// sites like that share a per-file bucket, which is still correct
+// (may-alias) and convergent (one group per file).
+fn sal_lo(e: ref parser.Node) -> int {
+    l := parser.nlo(e)
+    if l >= 0 {
+        return l
+    }
+    r := match e {
+        parser.Node.Call{f} => sal_lo(f)
+        parser.Node.Index{obj} => sal_lo(obj)
+        parser.Node.Slice{obj} => sal_lo(obj)
+        parser.Node.As{e} => sal_lo(e)
+        parser.Node.Un{op, e} => sal_lo(e)
+        parser.Node.Bin{op, l, r} => sal_lo(l)
+        parser.Node.Match{e, arms} => sal_lo(e)
+        _ => -1
+    }
+    return r
+}
+
 // groups `init` gives the freshly bound `name` — Name/Slice/Field/
 // Lit propagate the backing their value shares; calls and other
 // producers mint a fresh backing when the result is itself a slice
@@ -1513,7 +1537,18 @@ fn sal_init_groups(ck: mut Ck, env: ref Env, init: ref parser.Node, t: int) -> o
         return gs
     }
     if ty_slice_k(ck, t) == 1 {
+        // backing identity keys on the program point, not the eval —
+        // loop fixpoints re-run the same init; a fresh group per pass
+        // grows the join state forever and never converges (#352)
+        k := ck.cur_file + "|" + itoa(sal_lo(init))
+        if collections.map_has(ck.sites, k) {
+            [g, gerr] = collections.map_get(ck.sites, k)
+            if gerr == nil {
+                return icons(g, nil)
+            }
+        }
         ck.sgid = ck.sgid + 1
+        collections.map_set(ck.sites, k, ck.sgid)
         return icons(ck.sgid, nil)
     }
     return nil
@@ -11829,6 +11864,7 @@ fn ck_new() -> own Ck {
     ck.loops = nil
     ck.srep = nil
     ck.sgid = 0
+    ck.sites = collections.map_new()
     ck.nerr = 0
     ck.usev = mkslice(UseRec, 0)
     ck.decls = collections.map_new()

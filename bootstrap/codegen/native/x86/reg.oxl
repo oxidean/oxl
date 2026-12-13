@@ -36,12 +36,22 @@ fn x86_regfile() -> own native.RegFile {
 
 // SysV arg order as hw encodings
 fn arg_preg(i: int) -> int {
-    if i == 0 { return 7 }  // rdi
-    if i == 1 { return 6 }  // rsi
-    if i == 2 { return 2 }  // rdx
-    if i == 3 { return 1 }  // rcx
-    if i == 4 { return 8 }  // r8
-    return 9                // r9
+    if i == 0 {
+        return 7
+    } // rdi
+    if i == 1 {
+        return 6
+    } // rsi
+    if i == 2 {
+        return 2
+    } // rdx
+    if i == 3 {
+        return 1
+    } // rcx
+    if i == 4 {
+        return 8
+    } // r8
+    return 9 // r9
 }
 
 // bound callee-saved gp ids, in push order (deterministic — the

@@ -8,18 +8,17 @@ package native
 import "std/encoding/binary"
 
 // ---------- object image (encoder <-> writer boundary) ----------
-
 struct Reloc {
-    off: int,    // byte offset into .text where the fixup applies
-    sym: str,    // symbol name (fn qname, .Lstr<i>, or extern rt_*)
-    typ: int,    // R_X86_64_* relocation type
+    off: int, // byte offset into .text where the fixup applies
+    sym: str, // symbol name (fn qname, .Lstr<i>, or extern rt_*)
+    typ: int, // R_X86_64_* relocation type
     addend: int, // rela addend (PC32 links use -4)
 }
 
 struct ObjSym {
     name: str,
-    off: int,  // offset within its section
-    sec: int,  // SEC_* tag below
+    off: int, // offset within its section
+    sec: int, // SEC_* tag below
     size: int, // fn byte size (0 for externs/rodata refs)
 }
 
@@ -27,17 +26,30 @@ struct ObjImage {
     text: []byte,
     rodata: []byte,
     relocs: []Reloc, // all against .text
-    syms: []ObjSym,  // defined symbols in emission order
-    exts: []str,     // undefined extern names (deduped, sorted)
-    diags: []str,    // encode-time diagnostics (fork-6 carve etc.)
+    syms: []ObjSym, // defined symbols in emission order
+    exts: []str, // undefined extern names (deduped, sorted)
+    diags: []str, // encode-time diagnostics (fork-6 carve etc.)
 }
 
-fn sec_text() -> int { return 1 }
-fn sec_rodata() -> int { return 2 }
+fn sec_text() -> int {
+    return 1
+}
 
-fn r_pc32() -> int { return 2 }  // R_X86_64_PC32
-fn r_32s() -> int { return 10 }  // R_X86_64_32S
-fn r_64() -> int { return 1 }    // R_X86_64_64
+fn sec_rodata() -> int {
+    return 2
+}
+
+fn r_pc32() -> int {
+    return 2
+} // R_X86_64_PC32
+
+fn r_32s() -> int {
+    return 10
+} // R_X86_64_32S
+
+fn r_64() -> int {
+    return 1
+} // R_X86_64_64
 
 fn newimage() -> own ObjImage {
     o := new(ObjImage)
@@ -54,7 +66,6 @@ fn newimage() -> own ObjImage {
 // put_le_* write in place and assert capacity via need() — so every
 // little-endian append is push-zeros-then-put (no shift ops exist in
 // oxl; multiplicative byte math or put_le_* only).
-
 struct WB { b: []byte }
 
 fn wb_put(w: mut WB, v: int) {
@@ -135,14 +146,12 @@ fn wb_pad(w: mut WB, n: int) {
 // symtab layout: [0]=null, section syms, .Lstr locals, fn globals,
 // extern globals (sorted). info byte = bind*16|type: 0=local,
 // 1=global; type 1=object/section=3, fn=2.
-
 fn elf_write(img: ref ObjImage) -> []byte {
     // ---- strtab for symbols ----
     str := mkslice(byte, 1) // leading NUL
     nmoff := mkslice(int, 0) // per-sym name offset, parallel to final sym order
     // ---- shstrtab ----
-    shs := ".text" + nul() + ".rodata" + nul() + ".rela.text" + nul() +
-        ".symtab" + nul() + ".strtab" + nul() + ".shstrtab" + nul()
+    shs := ".text" + nul() + ".rodata" + nul() + ".rela.text" + nul() + ".symtab" + nul() + ".strtab" + nul() + ".shstrtab" + nul()
     shn := shs as []byte
 
     // section indexes: 0 null, 1 text, 2 rodata, 3 rela.text,
@@ -152,8 +161,8 @@ fn elf_write(img: ref ObjImage) -> []byte {
     // [0] null symbol — 24 zero bytes
     sym = wb_zeros(sym, 24)
     // section symbols (local, STT_SECTION type=3)
-    sym = app_sym(sym, 0, 3, 1, 0, 0)   // .text
-    sym = app_sym(sym, 0, 3, 2, 0, 0)   // .rodata
+    sym = app_sym(sym, 0, 3, 1, 0, 0) // .text
+    sym = app_sym(sym, 0, 3, 2, 0, 0) // .rodata
     nmoff = push(nmoff, 0)
     nmoff = push(nmoff, 0)
     // defined syms (fns and any section-pinned locals) — names
@@ -171,7 +180,7 @@ fn elf_write(img: ref ObjImage) -> []byte {
         // stay local
         bind := 1
         nb := s.name as []byte
-        if len(nb) > 0 && nb[0] == '.' {
+        if len(nb) > 0 && nb[0] == 46 {
             bind = 0
         }
         if bind == 0 {
@@ -211,28 +220,28 @@ fn elf_write(img: ref ObjImage) -> []byte {
     w := new(WB)
     // ehdr (64 bytes)
     wb_put(w, 127) // 0x7f
-    wb_put(w, 'E')
-    wb_put(w, 'L')
-    wb_put(w, 'F')
-    wb_put(w, 2)  // ELFCLASS64
-    wb_put(w, 1)  // ELFDATA2LSB
-    wb_put(w, 1)  // EV_CURRENT
-    wb_put(w, 0)  // OSABI SYSV
-    wb_pad(w, 8)  // abiversion + pad
-    wb_le16(w, 1)   // ET_REL
-    wb_le16(w, 62)  // EM_X86_64
-    wb_le32(w, 1)   // version
-    wb_le64(w, 0)   // entry
-    wb_le64(w, 0)   // phoff
+    wb_put(w, 69)
+    wb_put(w, 76)
+    wb_put(w, 70)
+    wb_put(w, 2) // ELFCLASS64
+    wb_put(w, 1) // ELFDATA2LSB
+    wb_put(w, 1) // EV_CURRENT
+    wb_put(w, 0) // OSABI SYSV
+    wb_pad(w, 8) // abiversion + pad
+    wb_le16(w, 1) // ET_REL
+    wb_le16(w, 62) // EM_X86_64
+    wb_le32(w, 1) // version
+    wb_le64(w, 0) // entry
+    wb_le64(w, 0) // phoff
     shoff_pos := len(w.b)
-    wb_le64(w, 0)   // shoff (patched)
-    wb_le32(w, 0)   // flags
-    wb_le16(w, 64)  // ehsize
-    wb_le16(w, 0)   // phentsize
-    wb_le16(w, 0)   // phnum
-    wb_le16(w, 64)  // shentsize
-    wb_le16(w, 7)   // shnum
-    wb_le16(w, 6)   // shstrndx
+    wb_le64(w, 0) // shoff (patched)
+    wb_le32(w, 0) // flags
+    wb_le16(w, 64) // ehsize
+    wb_le16(w, 0) // phentsize
+    wb_le16(w, 0) // phnum
+    wb_le16(w, 64) // shentsize
+    wb_le16(w, 7) // shnum
+    wb_le16(w, 6) // shstrndx
 
     // section file offsets (order: text, rodata, rela, symtab, strtab,
     // shstrtab); offsets recorded for the shdr table
@@ -294,7 +303,7 @@ fn count_locals(img: ref ObjImage) -> int {
     i := 0
     for i < len(img.syms) {
         nb := img.syms[i].name as []byte
-        if len(nb) > 0 && nb[0] == '.' {
+        if len(nb) > 0 && nb[0] == 46 {
             n = n + 1
         }
         i = i + 1

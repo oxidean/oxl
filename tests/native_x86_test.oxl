@@ -90,8 +90,9 @@ fn test_x86_aggparam() {
     testing.expect(nfns(img.syms) == 1, "sum: one fn")
     movsb := bb(bb(mkslice(byte, 0), 243), 164)
     testing.expect(findb(img.text, movsb) >= 0, "sum: rep movsb landing")
-    // lea rdi, [rbp - off] = 48 8d 7d <disp8>
-    lea := bb(bb(bb(mkslice(byte, 0), 72), 141), 125)
+    // lea r64, [rbp - off] = 48 8d /r — dest reg is regalloc's pick;
+    // in this fn the form appears only for bound-slot addressing
+    lea := bb(bb(mkslice(byte, 0), 72), 141)
     testing.expect(findb(img.text, lea) >= 0, "sum: slot addr lea")
 }
 
@@ -99,14 +100,15 @@ fn test_x86_spill() {
     // spill.oxl's many(): entry spills must read the params' incoming
     // arg locations — caller-stack words for ords >= 6 — then store
     // to frame slots. Shapes: mov r10,[rbp+off] = 4c 8b 55 <disp8>;
-    // mov [rbp-off],r10 = 4c 89 95 <disp32>.
+    // mov [rbp-off],r10 = 4c 89 55 <disp8> (frame slots pack within
+    // disp8 range under the dense-slot layout).
     img := encfx("spill.oxl")
     ldarg := bb(bb(bb(mkslice(byte, 0), 76), 139), 85)
-    stslot := bb(bb(bb(mkslice(byte, 0), 76), 137), 149)
+    stslot := bb(bb(bb(mkslice(byte, 0), 76), 137), 85)
     testing.expect(findb(img.text, ldarg) >= 0, "spill: caller-stack arg read")
     testing.expect(findb(img.text, stslot) >= 0, "spill: frame slot store")
-    // reload side: mov r10,[rbp-off] = 4c 8b 95 <disp32>
-    ldrel := bb(bb(bb(mkslice(byte, 0), 76), 139), 149)
+    // reload side: mov r10,[rbp-off] = 4c 8b 55 <disp8>
+    ldrel := bb(bb(bb(mkslice(byte, 0), 76), 139), 85)
     testing.expect(findb(img.text, ldrel) >= 0, "spill: slot reload")
 }
 
@@ -124,7 +126,7 @@ fn test_x86_elf() {
     obj := native.elf_write(img)
     testing.expect(len(obj) > 64, "elf: header+body")
     // ehdr: magic + class/data/version + ET_REL + EM_X86_64
-    testing.expect(obj[0] == 127 as byte && obj[1] == 'E' && obj[2] == 'L' && obj[3] == 'F', "elf: magic")
+    testing.expect(obj[0] == 127 as byte && obj[1] == 69 && obj[2] == 76 && obj[3] == 70, "elf: magic")
     testing.expect(obj[4] == 2 as byte, "elf: ELFCLASS64")
     testing.expect(obj[5] == 1 as byte, "elf: LSB")
     testing.expect(obj[16] == 1 as byte && obj[17] == 0 as byte, "elf: ET_REL")
@@ -154,7 +156,7 @@ fn nglobs(syms: []native.ObjSym) -> int {
     i := 0
     for i < len(syms) {
         nb := syms[i].name as []byte
-        if len(nb) == 0 || nb[0] != '.' {
+        if len(nb) == 0 || nb[0] != 46 {
             n = n + 1
         }
         i = i + 1
@@ -168,7 +170,7 @@ fn nfns(syms: []native.ObjSym) -> int {
     i := 0
     for i < len(syms) {
         nb := syms[i].name as []byte
-        if (len(nb) == 0 || nb[0] != '.') && syms[i].sec == native.sec_text() {
+        if (len(nb) == 0 || nb[0] != 46) && syms[i].sec == native.sec_text() {
             n = n + 1
         }
         i = i + 1
@@ -187,7 +189,7 @@ fn test_x86_sym_order() {
     goff := -1
     for i < len(img.syms) {
         nb := img.syms[i].name as []byte
-        if len(nb) > 0 && nb[0] == '.' {
+        if len(nb) > 0 && nb[0] == 46 {
             i = i + 1
             continue
         }
@@ -253,10 +255,10 @@ fn test_x86_callv() {
     i := 0
     for i < len(img.syms) {
         nb := img.syms[i].name as []byte
-        if len(nb) > 4 && nb[0] == '.' && nb[1] == 'L' && nb[2] == 'v' && nb[3] == 't' {
+        if len(nb) > 4 && nb[0] == 46 && nb[1] == 76 && nb[2] == 118 && nb[3] == 116 {
             vt = 1
         }
-        if len(nb) > 4 && nb[0] == '.' && nb[1] == 'L' && nb[2] == 'f' && nb[3] == 'w' {
+        if len(nb) > 4 && nb[0] == 46 && nb[1] == 76 && nb[2] == 102 && nb[3] == 119 {
             fw = 1
         }
         i = i + 1
@@ -313,7 +315,7 @@ fn test_x86_f64() {
     i := 0
     for i < len(img.syms) {
         nb := img.syms[i].name as []byte
-        if len(nb) > 4 && nb[0] == '.' && nb[1] == 'L' && nb[2] == 'f' {
+        if len(nb) > 4 && nb[0] == 46 && nb[1] == 76 && nb[2] == 102 {
             lb = 1
         }
         if img.syms[i].name == "o_desc_tab" {

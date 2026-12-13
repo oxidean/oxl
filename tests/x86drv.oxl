@@ -5,8 +5,11 @@ package main
 // execs this under readelf/objdump where the tools exist — the
 // byte-shape assertions live in native_x86_test.oxl.
 import "oxl/bootstrap/check"
+
 import "oxl/bootstrap/codegen/native"
+
 import "oxl/bootstrap/codegen/native/x86"
+
 import "std/os"
 
 fn main() {

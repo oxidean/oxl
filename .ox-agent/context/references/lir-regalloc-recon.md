@@ -65,8 +65,8 @@ fixpoint, so `bootstrap/stage0/oxl.c` must be regenerated in the PR
 
 ## Test surface
 
-- `native/lir_test.oxl` + `native/regalloc_test.oxl` — `fn test_*`
-  unit tests run by `oxl test bootstrap/codegen/native`
+- `tests/native_lir_test.oxl` — `fn test_*` unit tests run by
+  `oxl test tests/native_lir_test.oxl`
 - LIR-level differential: `tests/` fixture(s) dumping `--emit lir`
   for corpus programs and asserting invariants — every vreg assigned,
   no overlapping live intervals share a preg, deterministic dump

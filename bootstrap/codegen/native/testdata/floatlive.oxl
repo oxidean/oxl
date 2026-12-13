@@ -1,0 +1,10 @@
+package main
+
+fn addf(x: float, y: float) -> float {
+    println("tick")
+    return x + y
+}
+
+fn main() {
+    println("done")
+}

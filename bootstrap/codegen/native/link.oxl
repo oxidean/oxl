@@ -5,8 +5,11 @@ package native
 // back to cc: the runtime archive is prebuilt by scripts/stage0.sh
 // (C3) and the crt set is probed, not compiled.
 import "std/os"
+
 import "std/os/exec"
+
 import "std/strings"
+
 import "std/errors"
 
 // dir part of a path ("" when there is no slash)
@@ -14,7 +17,7 @@ fn ldir(p: str) -> str {
     b := p as []byte
     i := len(p) - 1
     for i >= 0 {
-        if b[i] == '/' {
+        if b[i] == 47 {
             return substr(p, 0, i)
         }
         i = i - 1
@@ -25,7 +28,7 @@ fn ldir(p: str) -> str {
 fn ltrim(s: str) -> str {
     b := s as []byte
     e := len(b)
-    for e > 0 && (b[e - 1] == '\n' || b[e - 1] == '\r' || b[e - 1] == ' ' || b[e - 1] == '\t') {
+    for e > 0 && (b[e - 1] == 10 || b[e - 1] == 13 || b[e - 1] == 32 || b[e - 1] == 9) {
         e = e - 1
     }
     return substr(s, 0, e)

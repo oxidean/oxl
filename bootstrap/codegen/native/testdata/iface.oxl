@@ -1,39 +1,25 @@
 package main
 
-interface Shape {
-    fn area() -> int
-}
+interface Shape { area() -> int }
 
-interface Counter {
-    fn next() -> [int, err]
-}
+interface Counter { next() -> [int, err] }
 
-interface Reader {
-    fn rd() -> int
-    fn rd2() -> int
-}
+interface Reader { rd() -> int, rd2() -> int }
 
-struct Pt {
-    x: int,
-    y: int,
-}
+struct Pt { x: int, y: int }
 
 fn (p Pt) area() -> int {
     return p.x * p.y
 }
 
-struct Seq {
-    i: int,
-}
+struct Seq { i: int }
 
 fn (s mut Seq) next() -> [int, err] {
     s.i = s.i + 1
     return s.i, nil
 }
 
-struct R2 {
-    n: int,
-}
+struct R2 { n: int }
 
 fn (r R2) rd() -> int {
     return r.n + 1
@@ -55,9 +41,7 @@ fn take(r: Reader) -> int {
     return r.rd2() + r.rd()
 }
 
-interface Small {
-    fn rd() -> int
-}
+interface Small { rd() -> int }
 
 fn shrink(r: Reader) -> int {
     let s: Small = r

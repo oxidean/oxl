@@ -1,0 +1,57 @@
+package main
+
+enum Ev { Pair(str, int), None, }
+
+fn esc() -> str {
+    return "a\nb"
+}
+
+fn bytes() -> int {
+    xs := mkslice(byte, 2)
+    xs[0] = 65
+    xs[1] = 66
+    return xs[1]
+}
+
+fn tail(xs: []int) -> int {
+    ys := xs[1:2]
+    return ys[0]
+}
+
+fn payload(e: Ev) -> int {
+    return match e {
+        Ev.Pair(s, n) => n + len(s)
+        Ev.None => 0
+    }
+}
+
+fn esc2() -> str {
+    return "a\tb\0q"
+}
+
+struct SOrd { x: byte, y: int }
+
+enum NE { Rec { x: byte, y: int }, }
+
+fn mkord() -> int {
+    s := SOrd{y: 9, x: 7}
+    e := NE.Rec{y: 9, x: 7}
+    return s.y + match e {
+        NE.Rec{x, y} => y
+    }
+}
+
+fn positive(x: int) -> int {
+    assert(x > 0)
+    return x
+}
+
+fn main() {
+    println(esc())
+    println(itoa(bytes()))
+    xs := mkslice(int, 3)
+    xs[0] = 4
+    xs[1] = 5
+    xs[2] = 6
+    println(itoa(tail(xs)))
+}

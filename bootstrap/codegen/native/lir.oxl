@@ -128,6 +128,10 @@ fn k_copy() -> int {
     return 25
 }
 
+fn k_trap() -> int {
+    return 26
+}
+
 fn w8() -> int {
     return 8
 }
@@ -167,6 +171,7 @@ struct LirFn {
     pw: []int, // param widths
     retk: int,
     rw: int, // primary ret width (0 none/aggregate)
+    rsz: int, // aggregate ret byte size when rw==0 (sret copy length)
     blocks: []LirBlock,
     nvreg: int,
     vw: []int, // vreg -> width (0 = slot-resident only)
@@ -179,11 +184,7 @@ struct LirFn {
 // "m:<qn>" = jump to impl method, "f:<w2>:<j>" = forward into the
 // inner iface's vtab slot j, "u" = uncallable (susp methods until
 // the susp lane lands — a deterministic trap, not a silent drop)
-struct LVTab {
-    w: str,
-    impl: str,
-    entries: []str,
-}
+struct LVTab { w: str, impl: str, entries: []str }
 
 struct LirProg {
     fns: []LirFn,
@@ -206,7 +207,6 @@ struct L {
     cur: int, // current block id
     cont: int, // loop continue target (-1)
     brk: int, // loop break target (-1)
-    dpn: []int, // defer counts per env scope depth
     insts: own collections.Map, // inst qname -> 1 (lowered)
     iqueue: []int, // pending inst fn-sig indices
     iqnames: []str,
@@ -216,13 +216,17 @@ struct L {
     testm: int,
     cc_pay: str, // lcallee payload (qname / method name)
     cc_iv: int, // lcallee indirect vreg
+    cc_rag: int, // lcallee receiver operand is an aggregate address
     bt: int, // lbuiltin result tyid
     evi: int, // levar variant index
     cw_seen: own collections.Map, // closure-capture dedup
     cw_out: []str, // closure-capture accumulator
-    cc_m: int, // lcallee: resolved callee is a method (recv marshals)
-    fret1: int, // current fn's ret1 tyid (sret/iface conversions)
-    fretp: int, // sret: caller's dst-slot ptr vreg (-1 when none)
+    cw_bcnt: own collections.Map, // body-local bind counts (capture walk)
+    cw_blog: []str, // bind log — "" sentinels mark scope entries
+    nclos: int, // monotonic closure counter — prog.fns only grows
+    // after lfn returns, so len(prog.fns) collides across closures
+    // of one fn (F17)
+    fret1: int, // current fn's ret1 tyid (iface conversions on ret)
     vts: own collections.Map, // "w|impl" -> 1 vtab pair dedup
     vtl: []str, // materialized vtab pairs in discovery order
 }
@@ -297,6 +301,23 @@ fn lw(ck: ref check.Ck, t: int) -> int {
     return 0 // str/slice/struct/enum/iface/shared/void -> memory
 }
 
+// byte extent of a field list under lfoff's layout math — each
+// field occupies max(lsize(t), 8), so the sum is exactly the span
+// lfoff offsets cover. Slot size, field offsets, and copy extents
+// all derive from this one walk.
+fn lflsize(ck: ref check.Ck, fl: ref check.FList) -> int {
+    n := 0
+    for fl != nil {
+        sz := lsize(ck, fl.v.t)
+        if sz < 8 {
+            sz = 8
+        }
+        n = n + sz
+        fl = fl.next
+    }
+    return n
+}
+
 // byte size of a type for slot layout — aggregates only; scalars
 // answered by lw(). Word-aligned, min 8.
 fn lsize(ck: ref check.Ck, t: int) -> int {
@@ -315,15 +336,43 @@ fn lsize(ck: ref check.Ck, t: int) -> int {
         return 16 // {ptr, len}
     }
     if k == check.k_slice() {
-        return 24 // {ptr, len, cap}
+        return 32 // {ptr, len, cap, heap}
     }
     if k == check.k_iface() {
         return 16 // {data, vtab}
     }
     if k == check.k_enum() {
-        return 16 // {tag:32, pad, payload:64}
+        // tag (w32) + pad occupy the first 8; variant payloads follow
+        // flat — the slot must cover the widest variant's extent.
+        [ei, ee] = collections.map_get(ck.enums, ck.tyv[t].name)
+        if ee == nil {
+            pay := 0
+            vl := ck.enumsv[ei].vars
+            for vl != nil {
+                pn := lflsize(ck, vl.v.fields)
+                if pn > pay {
+                    pay = pn
+                }
+                vl = vl.next
+            }
+            return 8 + pay
+        }
+        return 16 // unregistered enum — fall back to {tag, word}
     }
-    return 16 // struct/unknown: header estimate — field walk is P2
+    if k == check.k_struct() {
+        // walk the declared fields with lfoff's math so the slot's
+        // accounted size covers every field offset it hands out.
+        [si, se] = collections.map_get(ck.structs, ck.tyv[t].name)
+        if se == nil {
+            n := lflsize(ck, ck.structsv[si].fields)
+            if n < 8 {
+                return 8
+            }
+            return n
+        }
+        return 16 // unregistered struct — keep the old estimate
+    }
+    return 16 // shared/unknown aggregates — {ptr, ctl} estimate
 }
 
 // ---------- dump ----------
@@ -487,6 +536,9 @@ fn dump_op(o: LirOp) -> str {
     if k == k_copy() {
         return "copy [%v" + itoa(o.a) + "], [%v" + itoa(o.b) + "], " + itoa(o.aux)
     }
+    if k == k_trap() {
+        return "trap %v" + itoa(o.a) + ", " + itoa(o.aux)
+    }
     return "?op" + itoa(k)
 }
 
@@ -521,6 +573,54 @@ fn dump_fn(f: LirFn) -> str {
     return ljoin(w, "\n")
 }
 
+// rodata strings in dumps are decoded byte payloads. Re-escape the
+// bytes that would otherwise corrupt the one-line quoted listing;
+// this is presentational only and never changes the stored payload.
+fn rescstr(s: str) -> str {
+    buf := mkbuf(len(s) * 2 + 8)
+    n := 0
+    i := 0
+    for i < len(s) {
+        c := byteat(s, i)
+        v := c
+        pre := 0
+        if c == 92 {
+            pre = 92
+            v = 92
+        }
+        if c == 34 {
+            pre = 92
+            v = 34
+        }
+        if c == 10 {
+            pre = 92
+            v = 110
+        }
+        if c == 9 {
+            pre = 92
+            v = 116
+        }
+        if c == 13 {
+            pre = 92
+            v = 114
+        }
+        if c == 0 {
+            pre = 92
+            v = 48
+        }
+        if pre != 0 {
+            poke8(buf, n, pre)
+            n = n + 1
+        }
+        poke8(buf, n, v)
+        n = n + 1
+        i = i + 1
+    }
+    out := bufstr(buf, n)
+    rt_free(buf)
+    return out
+}
+
 fn dump_hdr(p: ref LirProg) -> []str {
     w := mkslice(str, 0)
     w = wapp(w, "lir v1")
@@ -528,7 +628,7 @@ fn dump_hdr(p: ref LirProg) -> []str {
         w = wapp(w, "rodata:")
         i := 0
         for i < len(p.rodata) {
-            w = wapp(w, "  .Lstr" + itoa(i) + " \"" + p.rodata[i] + "\"")
+            w = wapp(w, "  .Lstr" + itoa(i) + " \"" + rescstr(p.rodata[i]) + "\"")
             i = i + 1
         }
     }

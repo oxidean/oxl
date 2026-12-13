@@ -103,7 +103,9 @@ rt() {
     if ! "$CC" -c -O2 "${dflags[@]}" ${LANG_SQLITE_SRC:+-DOXL_SQLITE} runtime/rt.c -o "$obj" 2>/dev/null; then
         "$CC" -c -O2 "${dflags[@]}" runtime/rt.c -o "$obj"
     fi
-    ar rcsD "$arc" "$obj"
+    # GNU ar takes -D for deterministic archives; BSD ar (macOS) is
+    # deterministic by default and rejects the flag.
+    ar rcsD "$arc" "$obj" 2>/dev/null || ar rcs "$arc" "$obj"
     echo "stage0: wrote $arc"
 }
 

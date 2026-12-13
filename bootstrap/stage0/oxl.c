@@ -52349,6 +52349,9 @@ void o_f_x86_x_prologue(struct o_s_x86_Enc* e, struct o_s_native_LirFn f, RtSlic
     i = ((int64_t)((uint64_t)(i) - (uint64_t)(1LL)));
     }
     int64_t tot = o_f_x86_a_frame(e);
+    if (((((int64_t)((uint64_t)(tot) + (uint64_t)(((int64_t)((uint64_t)((saves).len) * (uint64_t)(8LL)))))) % 16LL) != 0LL)) {
+    tot = ((int64_t)((uint64_t)(tot) + (uint64_t)(8LL)));
+    }
     if ((tot > 0LL)) {
     if ((tot <= 127LL)) {
     o_f_x86_eb(e, o_f_x86_rex(1LL, 0LL, 0LL, 0LL));

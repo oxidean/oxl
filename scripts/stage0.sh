@@ -94,15 +94,16 @@ rt() {
     # ld path (the driver errors when absent, never compiles rt.c
     # itself). One TU -> one member; feature -Ds mirror emit_and_cc's
     # needle gates so rt_* wrappers exist in the archive. sqlite is
-    # attempted first — hosts without sqlite3.h get the archive sans
-    # sqlite, and sqlite-using programs fail the link loudly.
+    # deliberately NOT in the archive: the single member loads whole
+    # on any rt_* ref, so -DOXL_SQLITE here would leave every link
+    # needing sqlite3_*. link.oxl compiles an sqlite-enabled shim
+    # object per-link instead. The archive is rebuilt from scratch —
+    # `ar r` replaces same-named members but never deletes stale ones.
     mkdir -p target
     local obj="$OUT-rt.o" arc="target/liboxlrt.a"
     local dflags=($THREAD_FLAG -ffunction-sections -fdata-sections -I runtime -DOXL_NET -DOXL_MATH -DOXL_CRYPTO)
-    [ -n "${LANG_SQLITE_SRC:-}" ] && dflags+=("-I$(dirname "$LANG_SQLITE_SRC")")
-    if ! "$CC" -c -O2 "${dflags[@]}" -DOXL_SQLITE runtime/rt.c -o "$obj" 2>/dev/null; then
-        "$CC" -c -O2 "${dflags[@]}" runtime/rt.c -o "$obj"
-    fi
+    "$CC" -c -O2 "${dflags[@]}" runtime/rt.c -o "$obj"
+    rm -f "$arc"
     # GNU ar takes -D for deterministic archives; BSD ar (macOS) is
     # deterministic by default and rejects the flag.
     ar rcsD "$arc" "$obj" 2>/dev/null || ar rcs "$arc" "$obj"

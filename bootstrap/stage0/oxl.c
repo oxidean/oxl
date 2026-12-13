@@ -1172,7 +1172,6 @@ void o_f_native_crt_via_cc(OxlStr cc, struct o_s_native_CrtProbe* p);
 struct o_s_native_CrtProbe* o_f_native_crt_probe(void);
 struct o_s_native_CondLibs* o_f_native_cond_objs_and_libs(struct o_s_native_ObjImage* img, OxlStr scratch, OxlStr rtsrc);
 RtSlice o_f_native_strs5(OxlStr a, OxlStr b, OxlStr c, OxlStr d, OxlStr e);
-RtSlice o_f_native_strs10(OxlStr a, OxlStr b, OxlStr c, OxlStr d, OxlStr e, OxlStr f, OxlStr g, OxlStr h, OxlStr ii, OxlStr j);
 OxlStr o_f_native_link_obj(struct o_s_native_ObjImage* img, OxlStr obj, OxlStr out, OxlStr rta, OxlStr rtsrc, OxlStr scratch);
 int64_t o_f_native_k_dbg(void);
 int64_t o_f_native_k_imm(void);
@@ -27321,23 +27320,42 @@ struct o_s_native_CondLibs* o_f_native_cond_objs_and_libs(struct o_s_native_ObjI
     return cl;
     }
     OxlStr sq = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_getenv }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_lit("LANG_SQLITE_SRC")); });
-    if (((rt_len(sq) > 0LL) && (rt_len(rtsrc) > 0LL))) {
+    if ((rt_len(rtsrc) == 0LL)) {
+    cl->f_libs = ({ OxlStr _pv = rt_str_lit("-lsqlite3"); rt_slice_push(cl->f_libs, sizeof(OxlStr), &_pv); });
+    rt_defer_drain_to(_dmark);
+    return cl;
+    }
     OxlStr so = rt_strcat(scratch, rt_str_lit("/rt_sqlite_shim.o"));
-    struct o_s_exec_Cmd c1 = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("cc"), o_f_native_strs10(rt_str_lit("-O2"), rt_str_lit("-DOXL_NET"), rt_str_lit("-DOXL_MATH"), rt_str_lit("-DOXL_CRYPTO"), rt_str_lit("-DOXL_SQLITE"), rt_strcat(rt_str_lit("-I"), o_f_native_ldir(sq)), rt_str_lit("-c"), rtsrc, rt_str_lit("-o"), so)); });
+    RtSlice sa = o_f_native_strs5(rt_str_lit("-O2"), rt_str_lit("-DOXL_NET"), rt_str_lit("-DOXL_MATH"), rt_str_lit("-DOXL_CRYPTO"), rt_str_lit("-DOXL_SQLITE"));
+    if ((rt_len(sq) > 0LL)) {
+    sa = ({ OxlStr _pv = rt_strcat(rt_str_lit("-I"), o_f_native_ldir(sq)); rt_slice_push(sa, sizeof(OxlStr), &_pv); });
+    }
+    sa = ({ OxlStr _pv = rt_str_lit("-c"); rt_slice_push(sa, sizeof(OxlStr), &_pv); });
+    sa = ({ OxlStr _pv = rtsrc; rt_slice_push(sa, sizeof(OxlStr), &_pv); });
+    sa = ({ OxlStr _pv = rt_str_lit("-o"); rt_slice_push(sa, sizeof(OxlStr), &_pv); });
+    sa = ({ OxlStr _pv = so; rt_slice_push(sa, sizeof(OxlStr), &_pv); });
+    struct o_s_exec_Cmd c1 = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("cc"), sa); });
     struct o_ret_exec_Cmd_run _r1341 = o_f_exec_Cmd_run(c1);
     int64_t s1 = _r1341.val;
     int64_t e1 = _r1341.err;
+    if (((e1 != 0) || (s1 != 0LL))) {
+    cl->f_libs = ({ OxlStr _pv = rt_str_lit("-lsqlite3"); rt_slice_push(cl->f_libs, sizeof(OxlStr), &_pv); });
+    rt_defer_drain_to(_dmark);
+    return cl;
+    }
+    cl->f_objs = ({ OxlStr _pv = so; rt_slice_push(cl->f_objs, sizeof(OxlStr), &_pv); });
+    if ((rt_len(sq) == 0LL)) {
+    cl->f_libs = ({ OxlStr _pv = rt_str_lit("-lsqlite3"); rt_slice_push(cl->f_libs, sizeof(OxlStr), &_pv); });
+    rt_defer_drain_to(_dmark);
+    return cl;
+    }
     OxlStr am = rt_strcat(scratch, rt_str_lit("/sqlite_amalg.o"));
     struct o_s_exec_Cmd c2 = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("cc"), o_f_native_strs5(rt_str_lit("-c"), sq, rt_strcat(rt_str_lit("-I"), o_f_native_ldir(sq)), rt_str_lit("-o"), am)); });
     struct o_ret_exec_Cmd_run _r1342 = o_f_exec_Cmd_run(c2);
     int64_t s2 = _r1342.val;
     int64_t e2 = _r1342.err;
-    if (((((e1 == 0) && (s1 == 0LL)) && (e2 == 0)) && (s2 == 0LL))) {
-    cl->f_objs = ({ OxlStr _pv = so; rt_slice_push(cl->f_objs, sizeof(OxlStr), &_pv); });
+    if (((e2 == 0) && (s2 == 0LL))) {
     cl->f_objs = ({ OxlStr _pv = am; rt_slice_push(cl->f_objs, sizeof(OxlStr), &_pv); });
-    } else {
-    cl->f_libs = ({ OxlStr _pv = rt_str_lit("-lsqlite3"); rt_slice_push(cl->f_libs, sizeof(OxlStr), &_pv); });
-    }
     } else {
     cl->f_libs = ({ OxlStr _pv = rt_str_lit("-lsqlite3"); rt_slice_push(cl->f_libs, sizeof(OxlStr), &_pv); });
     }
@@ -27354,24 +27372,6 @@ RtSlice o_f_native_strs5(OxlStr a, OxlStr b, OxlStr c, OxlStr d, OxlStr e) {
     s = ({ OxlStr _pv = c; rt_slice_push(s, sizeof(OxlStr), &_pv); });
     s = ({ OxlStr _pv = d; rt_slice_push(s, sizeof(OxlStr), &_pv); });
     s = ({ OxlStr _pv = e; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    rt_defer_drain_to(_dmark);
-    return s;
-    rt_defer_drain_to(_dmark);
-}
-
-RtSlice o_f_native_strs10(OxlStr a, OxlStr b, OxlStr c, OxlStr d, OxlStr e, OxlStr f, OxlStr g, OxlStr h, OxlStr ii, OxlStr j) {
-    RtDefer *_dmark = rt_defer_mark();
-    RtSlice s = rt_mkslice(0LL, sizeof(OxlStr));
-    s = ({ OxlStr _pv = a; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = b; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = c; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = d; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = e; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = f; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = g; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = h; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = ii; rt_slice_push(s, sizeof(OxlStr), &_pv); });
-    s = ({ OxlStr _pv = j; rt_slice_push(s, sizeof(OxlStr), &_pv); });
     rt_defer_drain_to(_dmark);
     return s;
     rt_defer_drain_to(_dmark);

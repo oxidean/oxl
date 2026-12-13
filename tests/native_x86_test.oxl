@@ -304,3 +304,19 @@ fn test_x86_f64() {
     }
     testing.expect(lb == 1, "f64: .Lf64 label sym")
 }
+
+fn test_x86_fork6() {
+    // C6 susp carve: defer/frame/clos ops encode as ud2 AND report a
+    // diagnostic — a silent trapping binary is the failure mode this
+    // guards against. defer.oxl exercises deferp/deferr.
+    img := encfx("defer.oxl")
+    n := 0
+    i := 0
+    for i < len(img.diags) {
+        if findb(img.diags[i] as []byte, "fork-6" as []byte) >= 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    testing.expect(n >= 1, "fork-6: defer ops produce a carve diagnostic")
+}

@@ -108,3 +108,36 @@ a known later-phase gap, not a callv regression:
 - `swt` never emitted by lower (match→cmp chains) — no encoder work.
 - Extern str args expect SysV aggregate passing, not by-addr — the
   reason `println(strcat(..))` OOMs; extern-ABI marshalling gap.
+
+## 2025-… (fork-6 carve activated — C6 exercised)
+
+P2.4 scope reality: the susp lane needs RtPoll frame state machines
+(CPS splitting at susp-call sites, byte-compatible rt.c frame layout),
+defer thunk envs, and closure env structs — a WI of its own, not a
+tail. Per C6 the carve is now ACTIVE:
+
+- `ObjImage.diags` + `Enc.diags`/`carved` — the encoder reports
+  `fork-6 carve: <qn> uses susp op k<n>` once per fn+op kind; ud2
+  remains the byte backstop. x86drv prints `enc:` diags.
+- `tests/native_carve.txt` — 38 corpus files tagged by running every
+  `tests/*.oxl` through x86drv and collecting fork-6 emitters
+  (defer/closure/susp users). The P2.6 lane gate reads + refreshes it;
+  a non-listed file emitting fork-6 is a regression.
+- spec.md C6 amended (same change, per contract); susp remainder
+  re-filed as WI-0049-native-backend-susp-frames.
+- test_x86_fork6 asserts the diagnostic on defer.oxl.
+
+Also fixed en route: call results stored into dead vregs (unused
+`call` dsts, e.g. `rt_sleep`'s) hit the deliberate `slotoff` bounds
+trap — `x_call_ret` now skips stores when `vhome(dst)==0`. That would
+have trapped ANY program with a dropped call result.
+
+### WI-0049 scope sketch (for the re-filed susp lane)
+
+- k_frame/k_deferp/k_deferr/k_clos → RtPoll protocol: frame struct
+  layout byte-matching rt.c (`RtFrame`/`RtTask` fields), poll/ready/
+  cancel edges, resume-point numbering, `clos` env capture, defer
+  thunk env structs (`rt_defer_push`/`rt_defer_drain_to` exist).
+- Reference: C lane `gframe*`/`gdefer`/`gsusp*` in codegen.oxl +
+  rt.c executor (~lines 208-800).
+- Unblocks the 38 carved corpus entries.

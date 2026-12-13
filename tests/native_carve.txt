@@ -1,0 +1,45 @@
+# WI-0045 C6 fork-6 carve — corpus files whose native-lane encode
+# currently produces susp-op diagnostics (k_deferp/k_deferr/k_frame/
+# k_clos). The P2.6 lane gate reads this list: carved entries are
+# tagged+skipped, and a file NOT listed that emits a fork-6 diag is
+# a regression. Regenerate by running every tests/*.oxl through
+# tests/x86drv.oxl and grepping for 'fork-6'.
+#
+tests/cancel_join.oxl
+tests/chanbuf_close.oxl
+tests/chanbuf.oxl
+tests/chan_own.oxl
+tests/closure_fnfield.oxl
+tests/closure_mcall.oxl
+tests/closure_shadow.oxl
+tests/conc_ping.oxl
+tests/defer_order.oxl
+tests/defer_test.oxl
+tests/defer_trap.oxl
+tests/fnval.oxl
+tests/iface_susp_cancel.oxl
+tests/iface_susp_convdest.oxl
+tests/iface_susp_nested.oxl
+tests/iface_susp_ownarg.oxl
+tests/iface_susp.oxl
+tests/iface_susp_pair.oxl
+tests/iface_susp_prop.oxl
+tests/iface_susp_rewrap.oxl
+tests/iface_susp_shim.oxl
+tests/orphan_join.oxl
+tests/recv_narrow.oxl
+tests/scope_exit.oxl
+tests/select_cancel.oxl
+tests/select_fair.oxl
+tests/select.oxl
+tests/select_shadow.oxl
+tests/shadow_callee.oxl
+tests/shadow_probe.oxl
+tests/slices.oxl
+tests/spawn_extern.oxl
+tests/spawn_forms.oxl
+tests/susp_closure.oxl
+tests/susp_guard.oxl
+tests/susp_ownarg.oxl
+tests/vtab_fn.oxl
+tests/x25519_test.oxl

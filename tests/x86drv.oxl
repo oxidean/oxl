@@ -32,6 +32,11 @@ fn main() {
     }
     rf := x86.x86_regfile()
     img := x86.encode_prog(p, rf)
+    di = 0
+    for di < len(img.diags) {
+        println("enc: " + img.diags[di])
+        di = di + 1
+    }
     println("text=" + itoa(len(img.text)) + " rodata=" + itoa(len(img.rodata)) + " relocs=" + itoa(len(img.relocs)) + " syms=" + itoa(len(img.syms)) + " exts=" + itoa(len(img.exts)))
     obj := native.elf_write(img)
     [f, e] = os.create(out)

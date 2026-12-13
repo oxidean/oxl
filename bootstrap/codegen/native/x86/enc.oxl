@@ -27,7 +27,10 @@ struct Enc {
     rodoff: []int,             // .Lstr<i> -> rodata offset
     f64off: []int,             // .Lf64<i> -> rodata offset (nextf order)
     fnbase: int,               // img.text offset where this fn starts
+    curfn: str,                // qn of the fn currently encoding
     nextf: int,                // next .Lf64<i> rodata label index
+    diags: []str,              // encode diagnostics -> ObjImage.diags
+    carved: []str,             // "qn:opk" tags already diagnosed (dedupe)
     parmreg: []int,            // dead param vreg -> entry arg hw id (0 else)
     parmstk: []int,            // dead param vreg -> [rbp+off] (caller arg / slot spill wrote; 0 = read parmreg)
     hasparm: []int,            // vreg -> 1 when parmreg/parmstk valid
@@ -1455,9 +1458,23 @@ fn x_op(e: mut Enc, o: native.LirOp, saves: []int) {
         x_callv(e, o)
         return
     }
-    // susp/defer/swt — P2.4. Emit a loud ud2 instead of silently
-    // dropping the op: a wrong byte stream is worse than a
-    // deterministic trap at the site.
+    // susp/defer/swt — fork-6 carve (WI-0045 C6): emit a loud ud2
+    // (a wrong byte stream is worse than a deterministic trap) and
+    // record the diagnostic once per fn+opkind so the lane reports
+    // the carve instead of shipping a trapping binary silently.
+    tag := e.curfn + ":" + itoa(o.k)
+    seen := 0
+    i := 0
+    for i < len(e.carved) {
+        if e.carved[i] == tag {
+            seen = 1
+        }
+        i = i + 1
+    }
+    if seen == 0 {
+        e.carved = push(e.carved, tag)
+        e.diags = push(e.diags, "fork-6 carve: " + e.curfn + " uses susp op k" + itoa(o.k) + " — not encodable in the native lane yet (WI-0045 C6)")
+    }
     eb(e, 15)
     eb(e, 11)
 }
@@ -1599,15 +1616,27 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
 }
 
 // post-call result store: rax -> dst, rdx -> b on pair returns
+// vreg has a real home (preg or slot)? dead dsts (unused call
+// results) have locs==-1 — storing into them is a nop, not a trap
+fn vhome(e: ref Enc, v: int) -> int {
+    if v < 0 || v >= len(e.locs) {
+        return 0
+    }
+    if e.locs[v] >= 0 || e.locs[v] <= -2 {
+        return 1
+    }
+    return 0
+}
+
 fn x_call_ret(e: mut Enc, o: native.LirOp) {
-    if o.aux >= 1 && o.dst >= 0 {
+    if o.aux >= 1 && o.dst >= 0 && vhome(e, o.dst) == 1 {
         if isfpv(e, o.dst) == 1 {
             fst_vreg(e, o.dst, 0)
         } else {
             st_vreg(e, o.dst, 0)
         }
     }
-    if o.aux == 2 && o.b >= 0 {
+    if o.aux == 2 && o.b >= 0 && vhome(e, o.b) == 1 {
         st_vreg(e, o.b, 2)
     }
 }
@@ -1664,6 +1693,8 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
     e.blkoff = mkslice(int, 0)
     e.fnbase = 0
     e.nextf = 0
+    e.diags = mkslice(str, 0)
+    e.carved = mkslice(str, 0)
     // pre-lay rodata so .Lstr<i> offsets exist before fns encode —
     // writer needs the bytes; encoder refs them by section+addend
     i := 0
@@ -1682,6 +1713,7 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         e.blkoff = mkslice(int, 0)
         e.fixpos = mkslice(int, 0)
         e.fixtgt = mkslice(int, 0)
+        e.curfn = f.qn
         x_encode_fn(e, f, a)
         img.text = e.b
         sn := f.qn
@@ -1804,6 +1836,7 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         i = i + 1
     }
     img.relocs = e.relocs
+    img.diags = e.diags
     // externs = every reloc sym not defined in img.syms — dedup+sort
     img.exts = collect_exts(img)
     return img

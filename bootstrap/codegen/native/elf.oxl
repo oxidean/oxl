@@ -29,6 +29,7 @@ struct ObjImage {
     relocs: []Reloc, // all against .text
     syms: []ObjSym,  // defined symbols in emission order
     exts: []str,     // undefined extern names (deduped, sorted)
+    diags: []str,    // encode-time diagnostics (fork-6 carve etc.)
 }
 
 fn sec_text() -> int { return 1 }
@@ -45,6 +46,7 @@ fn newimage() -> own ObjImage {
     o.relocs = mkslice(Reloc, 0)
     o.syms = mkslice(ObjSym, 0)
     o.exts = mkslice(str, 0)
+    o.diags = mkslice(str, 0)
     return o
 }
 

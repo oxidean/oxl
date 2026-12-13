@@ -1232,8 +1232,14 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
         }
         i = i - 1
     }
-    // saved regs already pushed — rsp drops the frame body only
+    // saved regs already pushed — rsp drops the frame body only.
+    // rsp must be 16-aligned for every call site: entry rsp≡8, the
+    // rbp+ncs pushes drop 8*(1+ncs), so (8*ncs + tot) must be ≡0 mod
+    // 16 — grow the frame by one slot when the parity is off.
     tot := a_frame(e)
+    if (tot + len(saves) * 8) % 16 != 0 {
+        tot = tot + 8
+    }
     if tot > 0 {
         if tot <= 127 {
             eb(e, rex(1, 0, 0, 0))

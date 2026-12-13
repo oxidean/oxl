@@ -1,12 +1,15 @@
 package main
 
 interface Wide { label() -> str, code() -> int }
+
 interface Narrow { label() -> str }
 
 struct Tag { t: str, c: int }
+
 fn (t Tag) label() -> str {
     return t.t
 }
+
 fn (t Tag) code() -> int {
     return t.c
 }

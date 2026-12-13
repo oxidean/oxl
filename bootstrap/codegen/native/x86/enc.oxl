@@ -185,6 +185,11 @@ fn ld_vreg(e: mut Enc, dst: int, v: int) {
     if s < 0 && inspp(e, v) == 1 {
         s = e.nslot + v
     }
+    if s < 0 {
+        // dead vreg has no home — same loud trap as st_vreg, never a
+        // silent slot0 read
+        s = 0 - 1
+    }
     ld_mem(e, dst, 5, 0 - slotoff(e, s), 64)
 }
 
@@ -1121,10 +1126,6 @@ fn x_brc(e: mut Enc, a: int, t: int, f: int) {
 fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
     push_r(e, 5) // push rbp
     mov_rr(e, 5, 4) // mov rbp, rsp
-    if e.sret == 1 {
-        // stash the caller's dst ptr before anything rebinds rdi
-        st_mem(e, 5, 0 - e.sretoff, 7, 64)
-    }
     // entry params: pop arg regs into bound locations. Pushes happen
     // at rsp == rbp so [rbp] addressing stays sane.
     npar := len(f.params)
@@ -1253,6 +1254,12 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
             e32s(e, tot)
         }
     }
+    if e.sret == 1 {
+        // stash the caller's dst ptr only now — written after the
+        // push/pop block and the frame sub so transient pushes can't
+        // reach it, and deeper than every real slot (8*ncs term)
+        st_mem(e, 5, 0 - e.sretoff, 7, 64)
+    }
     // stack args, second pass — MUST run after the arg-save pushes are
     // fully popped: spill slots share the rbp-offset region the pushes
     // transiently occupied, so a store here would clobber a live save
@@ -1315,7 +1322,9 @@ fn a_frame(e: ref Enc) -> int {
 // main per-fn driver: returns the fn's ObjSym (patched size after)
 fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
     e.locs = a.locs
-    e.vw = f.vw
+    // post-split widths — a.vw carries fresh pieces past len(f.vw);
+    // the pre-split table silently misclassifies them as GP
+    e.vw = a.vw
     e.prm = f.params
     e.slota = a.slota
     e.slotw = f.slotw
@@ -1323,17 +1332,20 @@ fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
     e.frame = a.frame
     e.sret = 0
     e.sretoff = 0
+    saves := bound_saves(e.locs, a.vw)
+    e.ncs = len(saves)
     if f.rw == 0 {
         // aggregate return — arg0 is the caller's dst ptr (sret):
         // params shift one arg position and the ptr is stashed in a
-        // reserved slot so ret can copy the result through it
+        // reserved slot so ret can copy the result through it. The
+        // stash sits deeper than every real slot (slotoff's 8*ncs
+        // term applies here too) and is written after the frame sub —
+        // prologue arg pushes transiently occupy the slot region.
         e.sret = 1
         e.rsz = f.rsz
-        e.sretoff = e.frame + 8
+        e.sretoff = e.ncs * 8 + e.frame + 8
         e.frame = e.frame + 16 // keep 16-align
     }
-    saves := bound_saves(e.locs)
-    e.ncs = len(saves)
     // params with entry spill ops read their incoming location via
     // the parm map (their dead locs can't serve as a source)
     e.spp = mkslice(int, 0)
@@ -1794,7 +1806,7 @@ fn x_call_ret(e: mut Enc, o: native.LirOp) {
 // encoder translates at the rt boundary: marshal v[1:], then store
 // rax/rdx through v[0].
 fn rtret(s: str) -> int {
-    if s == "rt_itoa" || s == "rt_itoh" || s == "rt_str" || s == "rt_strcat" || s == "rt_substr" {
+    if s == "rt_itoa" || s == "rt_itoh" || s == "rt_str" || s == "rt_strcat" || s == "rt_substr" || s == "rt_ftoa" || s == "rt_ftoa_p" {
         return 1
     }
     return 0
@@ -1865,6 +1877,44 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
     e.nextf = 0
     e.diags = mkslice(str, 0)
     e.carved = mkslice(str, 0)
+    if len(p.diags) > 0 {
+        // diag-laden prog: alloc+encode assume lower resolved every
+        // name — dead vregs from failed lowering trap the helpers
+        // (rt_trap 10). Scan for the susp-op kinds the encoder can't
+        // take so the fork-6 carve tag still lands on img.diags (the
+        // lane gate greps it); the lower diags merge in compile_res.
+        i2 := 0
+        for i2 < len(p.fns) {
+            f2 := p.fns[i2]
+            b2 := 0
+            for b2 < len(f2.blocks) {
+                j2 := 0
+                for j2 < len(f2.blocks[b2].ops) {
+                    knd := f2.blocks[b2].ops[j2].k
+                    if knd == native.k_deferp() || knd == native.k_deferr() || knd == native.k_frame() || knd == native.k_clos() || knd == native.k_swt() {
+                        tg := f2.qn + ":" + itoa(knd)
+                        seen := 0
+                        ci := 0
+                        for ci < len(e.carved) {
+                            if e.carved[ci] == tg {
+                                seen = 1
+                            }
+                            ci = ci + 1
+                        }
+                        if seen == 0 {
+                            e.carved = push(e.carved, tg)
+                            e.diags = push(e.diags, "fork-6 carve: " + f2.qn + " uses susp op k" + itoa(knd) + " — not encodable in the native lane yet (WI-0045 C6)")
+                        }
+                    }
+                    j2 = j2 + 1
+                }
+                b2 = b2 + 1
+            }
+            i2 = i2 + 1
+        }
+        img.diags = e.diags
+        return img
+    }
     // pre-lay rodata so .Lstr<i> offsets exist before fns encode —
     // writer needs the bytes; encoder refs them by section+addend
     i := 0

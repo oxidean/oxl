@@ -392,8 +392,11 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
     if n == "itoa" || n == "itoh" || n == "substr" {
         return check.t_str(lx.ck)
     }
-    if n == "atof" {
+    if n == "atof" || n == "itof" {
         return check.tk(lx.ck, check.k_float())
+    }
+    if n == "ftoa" {
+        return check.t_str(lx.ck)
     }
     if n == "mkslice" {
         return check.ti(lx.ck, check.k_slice(), lmkslice_elem(lx, args))
@@ -976,6 +979,23 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         }
         o2.aux = 1
         lemit(lx, o2)
+        lx.bt = check.t_str(lx.ck)
+        return d
+    }
+    if name == "ftoa" {
+        // rt_ftoa(double) -> OxlStr — same 16B sret marshal as itoa
+        o28 := lop(k_call())
+        o28.s = "rt_ftoa"
+        sl := lnewslot(lx, 16)
+        d := lslotaddr(lx, sl)
+        o28.v = push(mkslice(int, 0), d)
+        i3 := 0
+        for i3 < len(argv) {
+            o28.v = push(o28.v, argv[i3])
+            i3 = i3 + 1
+        }
+        o28.aux = 1
+        lemit(lx, o28)
         lx.bt = check.t_str(lx.ck)
         return d
     }
@@ -1919,7 +1939,7 @@ fn lbuiltin_known(n: str) -> int {
     if lbuiltin_passthrough(n) == 1 {
         return 1
     }
-    if n == "print" || n == "println" || n == "assert" || n == "itoa" || n == "atof" || n == "itoh" || n == "mkslice" || n == "new" || n == "push" || n == "append" || n == "substr" || n == "len" || n == "spawn" || n == "exit" {
+    if n == "print" || n == "println" || n == "assert" || n == "itoa" || n == "atof" || n == "itoh" || n == "mkslice" || n == "new" || n == "push" || n == "append" || n == "substr" || n == "len" || n == "spawn" || n == "exit" || n == "ftoi" || n == "itof" || n == "ftoa" {
         return 1
     }
     return 0

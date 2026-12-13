@@ -404,8 +404,10 @@ fi
 # the end-to-end execution evidence for the native lane. Skipped
 # cleanly on hosts without ld or a prebuilt archive; the crt-probe
 # failure diagnostic is only reachable on hosts lacking the crt set
-# (no way to simulate absent /usr/lib portably).
-if command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
+# (no way to simulate absent /usr/lib portably). Host-gated: macOS
+# has ld+ar (the archive builds there) but crt_probe can never find
+# glibc crt objects, and Windows/MinGW has no SysV crt set at all.
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
     [ -x "$scratch/x86drv$EXE" ] || "$OXL" build tests/x86drv.oxl -o "$scratch/x86drv$EXE" || { echo "FAIL native-x86 drv build"; exit 1; }
     "$scratch/x86drv$EXE" "$scratch/iface-link.o" bootstrap/codegen/native/testdata/iface.oxl link > "$scratch/linkdrv.out" || { echo "FAIL native-link drv: $(cat "$scratch/linkdrv.out")"; exit 1; }
     grep -q 'linked ' "$scratch/linkdrv.out" || { echo "FAIL native-link: $(cat "$scratch/linkdrv.out")"; exit 1; }
@@ -430,7 +432,9 @@ fi
 # the native lane has no bounds/range checks yet (phase-2 gap — the
 # C lane rt-traps, the native binary walks off the slice). testdata
 # iface is out: pair-return iface dispatch crashes mid-run.
-if command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
+# Host-gated like the link section above — ld+archive exist on
+# macOS/MinGW but the crt probe can never satisfy crtset() there.
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
     sect "oxl build --target native: lane gate"
     nat_par() {
         local src="$1" tag="$2" cout nout crc nrc
@@ -469,9 +473,12 @@ if command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
     # tripwire: unlisted corpus files must not emit fork-6 — either
     # they build clean or fail on a different diag
     nat_trip() {
-        local cf="$1" cout
-        cout=$("$OXL" build --target native "$cf" -o "$scratch/tw-$(basename "$cf" .oxl)$EXE" 2>&1 || true)
+        local cf="$1" cout crc=0
+        cout=$("$OXL" build --target native "$cf" -o "$scratch/tw-$(basename "$cf" .oxl)$EXE" 2>&1) || crc=$?
         grep -q 'fork-6' <<<"$cout" && { echo "FAIL native-lane tripwire $cf: $cout"; return 1; }
+        # a compiler crash (signal exit) is a regression, not "another
+        # diag" — refuse to pass it silently
+        [ "$crc" -gt 128 ] && { echo "FAIL native-lane tripwire $cf crashed rc=$crc: $cout"; return 1; }
         return 0
     }
     for cf in tests/*.oxl; do

@@ -401,11 +401,16 @@ fn compile_res(r: own check.CkRes, testm: int) -> own CRes {
         nt := flag_value("--triple")
         if len(nt) > 0 {
             ok := 0
-            if strings.contains(nt, "x86_64") && strings.contains(nt, "linux") && !strings.contains(nt, "windows") && !strings.contains(nt, "darwin") && !strings.contains(nt, "apple") {
+            if (strings.contains(nt, "x86_64") || strings.contains(nt, "amd64")) && strings.contains(nt, "linux") {
                 ok = 1
             }
+            // spelled non-glibc/non-linux targets must refuse, not
+            // silently emit host objects (C5)
+            if strings.contains(nt, "windows") || strings.contains(nt, "darwin") || strings.contains(nt, "apple") || strings.contains(nt, "android") || strings.contains(nt, "musl") || strings.contains(nt, "alpine") {
+                ok = 0
+            }
             if ok == 0 {
-                eprintln("--target native: --triple " + nt + " unsupported (phase 2 emits x86_64-linux objects only)")
+                eprintln("--target native: --triple " + nt + " unsupported (phase 2 emits x86_64-linux-gnu objects only)")
                 return res
             }
         }
@@ -1243,18 +1248,18 @@ fn emit_and_llvm(llsrc: str, out: str, entry: str) -> int {
 // ---------- native lane (WI-0045) ----------
 // emit the ELF image only: --emit-only/test --emit-only lands here.
 fn emit_native_only(img: own native.ObjImage, epath: str) -> int {
-    od := check.dir_of(epath)
-    me := os.mkdir_all(od)
-    if me != nil {
-        eprintln("cannot create output dir " + od + ": " + errors.msg(me))
-        return 0
-    }
     if len(img.diags) > 0 {
         i := 0
         for i < len(img.diags) {
             eprintln("native: " + img.diags[i])
             i = i + 1
         }
+        return 0
+    }
+    od := check.dir_of(epath)
+    me := os.mkdir_all(od)
+    if me != nil {
+        eprintln("cannot create output dir " + od + ": " + errors.msg(me))
         return 0
     }
     objb := native.elf_write(img)
@@ -1270,6 +1275,14 @@ fn emit_native_only(img: own native.ObjImage, epath: str) -> int {
 // scratch, liboxlrt.a is required (never compile rt.c here), then ld
 // performs the link. --emit-obj keeps <out>.o beside the binary.
 fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
+    if len(img.diags) > 0 {
+        i := 0
+        for i < len(img.diags) {
+            eprintln("native: " + img.diags[i])
+            i = i + 1
+        }
+        return 0
+    }
     dir := mk_scratch_dir("oxl-build")
     if len(dir) == 0 {
         return 0
@@ -1278,14 +1291,6 @@ fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
     me := os.mkdir_all(od)
     if me != nil {
         eprintln("cannot create output dir " + od + ": " + errors.msg(me))
-        return 0
-    }
-    if len(img.diags) > 0 {
-        i := 0
-        for i < len(img.diags) {
-            eprintln("native: " + img.diags[i])
-            i = i + 1
-        }
         return 0
     }
     obj := dir + "/out.o"
@@ -1486,6 +1491,10 @@ fn cmd_build() {
         exit(1)
     }
     if target_is_native() == 1 {
+        if has_flag("--emit-obj") == 1 && has_flag("--emit-only") == 1 {
+            eprintln("--emit-obj and --emit-only don't combine — emit-only writes the object at -o already")
+            exit(1)
+        }
         if has_flag("--emit-only") == 1 {
             ep := flag_value("-o")
             if len(ep) == 0 {

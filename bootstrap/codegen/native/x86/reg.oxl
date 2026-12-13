@@ -55,13 +55,19 @@ fn arg_preg(i: int) -> int {
 }
 
 // bound callee-saved gp ids, in push order (deterministic — the
-// prologue/epilogue byte shape depends on it)
-fn bound_saves(locs: []int) -> []int {
+// prologue/epilogue byte shape depends on it). Class-gated by the
+// post-split width table: fp vregs reuse hw ids 0-14 for xmm regs,
+// so an f64 bound to xmm3/12-15 must NOT emit a gp save/restore.
+fn bound_saves(locs: []int, vw: []int) -> []int {
     out := mkslice(int, 0)
     i := 0
     for i < len(locs) {
         id := locs[i]
-        if id == 3 || id == 12 || id == 13 || id == 14 || id == 15 {
+        fp := 0
+        if i < len(vw) && vw[i] == native.wf64() {
+            fp = 1
+        }
+        if fp == 0 && (id == 3 || id == 12 || id == 13 || id == 14 || id == 15) {
             j := 0
             seen := 0
             for j < len(out) {

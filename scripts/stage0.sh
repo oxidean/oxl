@@ -100,7 +100,7 @@ rt() {
     local obj="$OUT-rt.o" arc="target/liboxlrt.a"
     local dflags=($THREAD_FLAG -ffunction-sections -fdata-sections -I runtime -DOXL_NET -DOXL_MATH -DOXL_CRYPTO)
     [ -n "${LANG_SQLITE_SRC:-}" ] && dflags+=("-I$(dirname "$LANG_SQLITE_SRC")")
-    if ! "$CC" -c -O2 "${dflags[@]}" ${LANG_SQLITE_SRC:+-DOXL_SQLITE} runtime/rt.c -o "$obj" 2>/dev/null; then
+    if ! "$CC" -c -O2 "${dflags[@]}" -DOXL_SQLITE runtime/rt.c -o "$obj" 2>/dev/null; then
         "$CC" -c -O2 "${dflags[@]}" runtime/rt.c -o "$obj"
     fi
     # GNU ar takes -D for deterministic archives; BSD ar (macOS) is

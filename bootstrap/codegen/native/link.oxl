@@ -214,7 +214,29 @@ fn link_obj(img: ref ObjImage, obj: str, out: str, rta: str, rtsrc: str, scratch
     args = push(args, "/lib64/ld-linux-x86-64.so.2")
     extra := os.getenv("LANG_LDFLAGS")
     if len(extra) > 0 {
-        args = push(args, extra)
+        // whitespace-split like the C lane (check.split_ws) — the env
+        // contract is a shell-style flag list, not one filename
+        eb2 := extra as []byte
+        es := mkslice(str, 0)
+        i = 0
+        for i < len(eb2) {
+            for i < len(eb2) && (eb2[i] == 32 || eb2[i] == 9 || eb2[i] == 10 || eb2[i] == 13) {
+                i = i + 1
+            }
+            j := i
+            for j < len(eb2) && !(eb2[j] == 32 || eb2[j] == 9 || eb2[j] == 10 || eb2[j] == 13) {
+                j = j + 1
+            }
+            if j > i {
+                es = push(es, substr(extra, i, j))
+            }
+            i = j
+        }
+        i = 0
+        for i < len(es) {
+            args = push(args, es[i])
+            i = i + 1
+        }
     }
     c := exec.cmd("ld", args)
     [st, e] = c.run()

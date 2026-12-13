@@ -144,6 +144,55 @@ fn lrodata(lx: mut L, s: str) -> str {
     return ".Lstr" + itoa(i)
 }
 
+// ---------- extern (rt_*) ABI marshalling ----------
+// Internally aggregate args pass by slot address, but an extern
+// callee takes them BY VALUE: SysV splits <=16B aggregates into
+// their INTEGER-class eightbytes (OxlStr/slice/buf are uniformly
+// {ptr,len}-shaped; fp-class eightbytes aren't on the rt surface).
+// >16B aggregates are MEMORY-class — a silent gap here would be
+// worse than a diag, so callers bound sz themselves.
+fn lsplit_arg(lx: mut L, addr: int, sz: int) -> []int {
+    return lsplitv(lx, mkslice(int, 0), addr, sz)
+}
+
+// append form — several aggregate args concatenate into one arg list
+fn lsplitv(lx: mut L, dst: []int, addr: int, sz: int) -> []int {
+    off := 0
+    for off < sz {
+        dst = push(dst, lload(lx, addr, off, w64()))
+        off = off + 8
+    }
+    return dst
+}
+
+// collect an extern aggregate return into a caller slot: <=16B
+// arrives in rax[:rdx] (aux=2 marshals both regs), >16B is handled
+// by the generic sret path upstream
+fn lret_agg(lx: mut L, o: LirOp, sz: int) -> int {
+    sl := lnewslot(lx, sz)
+    a := lslotaddr(lx, sl)
+    o.aux = 1
+    o.dst = lnewv(lx, w64())
+    if sz > 8 {
+        o.aux = 2
+        o.b = lnewv(lx, w64())
+    }
+    lemit(lx, o)
+    lstore(lx, a, 0, o.dst, w64())
+    if sz > 8 {
+        lstore(lx, a, 8, o.b, w64())
+    }
+    return a
+}
+
+// cstr scalar -> 16B str slot (rt_str's by-value OxlStr return)
+fn lcstr_str(lx: mut L, p: int) -> int {
+    o := lop(k_call())
+    o.s = "rt_str"
+    o.v = push(mkslice(int, 0), p)
+    return lret_agg(lx, o, 16)
+}
+
 // ---------- struct field layout ----------
 // field offset (8-aligned) of `name` in struct/enum-variant fields
 fn lfoff(ck: ref check.Ck, fl: ref check.FList, name: str) -> int {
@@ -486,7 +535,7 @@ fn lsym(s: str) -> str {
     for i < len(bs) {
         c := bs[i]
         ok := 0
-        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '.' {
+        if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95 || c == 46 {
             ok = 1
         }
         if ok == 1 {
@@ -662,6 +711,12 @@ fn lbuiltin_print(lx: mut L, n: str, args: ref parser.NList, argv: []int) -> int
     o.s = "rt_" + n + "_" + sfx
     o.v = argv
     o.aux = 0
+    if sfx == "str" && len(argv) == 1 && t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_cstr() {
+        // rt_*_str takes OxlStr by value: convert the cstr scalar to
+        // a str slot, then split (str args reach argv already split)
+        av := lcstr_str(lx, argv[0])
+        o.v = lsplit_arg(lx, av, 16)
+    }
     lemit(lx, o)
     return -1
 }
@@ -705,18 +760,17 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         o2 := lop(k_call())
         o2.s = "rt_" + name
         o2.v = argv
-        o2.aux = 1
-        d := lnewv(lx, w64())
         if name == "atof" {
-            d = lnewv(lx, wf64())
-        }
-        o2.dst = d
-        lemit(lx, o2)
-        lx.bt = check.t_str(lx.ck)
-        if name == "atof" {
+            o2.aux = 1
+            d := lnewv(lx, wf64())
+            o2.dst = d
+            lemit(lx, o2)
             lx.bt = check.tk(lx.ck, check.k_float())
+            return d
         }
-        return d
+        // itoa/itoh return OxlStr — rax:rdx collect into a str slot
+        lx.bt = check.t_str(lx.ck)
+        return lret_agg(lx, o2, 16)
     }
     if name == "mkslice" {
         // rt_mkslice(n, elemsz) — elem size needs the type arg
@@ -743,14 +797,16 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         sv := limm(lx, sz, w64())
         o3 := lop(k_call())
         o3.s = "rt_mkslice"
-        o3.v = push(mkslice(int, 0), n)
+        // RtSlice is 24B — MEMORY-class: hidden sret ptr leads argv
+        sl3 := lnewslot(lx, 24)
+        a3 := lslotaddr(lx, sl3)
+        o3.v = push(mkslice(int, 0), a3)
+        o3.v = push(o3.v, n)
         o3.v = push(o3.v, sv)
         o3.aux = 1
-        d2 := lnewv(lx, w64())
-        o3.dst = d2
         lemit(lx, o3)
         lx.bt = check.tk(lx.ck, check.k_slice())
-        return d2
+        return a3
     }
     if name == "new" {
         // new(T) -> rt_alloc_own(sizeof(T))
@@ -1289,20 +1345,13 @@ fn lstr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int
     if op == "+" {
         o3 := lop(k_call())
         o3.s = "rt_strcat"
-        o3.v = push(mkslice(int, 0), a)
-        o3.v = push(o3.v, b)
-        o3.aux = 1
-        sl := lnewslot(lx, 16)
-        d2 := lslotaddr(lx, sl)
-        o3.dst = d2
-        lemit(lx, o3)
-        return d2
+        o3.v = lsplitv(lx, lsplit_arg(lx, a, 16), b, 16)
+        return lret_agg(lx, o3, 16)
     }
     if op == "==" || op == "!=" {
         o23 := lop(k_call())
         o23.s = "rt_streq"
-        o23.v = push(mkslice(int, 0), a)
-        o23.v = push(o23.v, b)
+        o23.v = lsplitv(lx, lsplit_arg(lx, a, 16), b, 16)
         o23.aux = 1
         d22 := lnewv(lx, w8())
         o23.dst = d22
@@ -1321,8 +1370,7 @@ fn lstr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int
     }
     o33 := lop(k_call())
     o33.s = "rt_str_cmp"
-    o33.v = push(mkslice(int, 0), a)
-    o33.v = push(o33.v, b)
+    o33.v = lsplitv(lx, lsplit_arg(lx, a, 16), b, 16)
     o33.aux = 1
     c := lnewv(lx, w64())
     o33.dst = c
@@ -1579,6 +1627,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     // callee-side param tys drive arg conversions (boxing for iface
     // wants) — resolved before arg eval since conversions emit ops
     fi := -1
+    xtern := 0
     let wl: own check.IList = nil
     let bind: own collections.Map = nil
     let im: own check.IMethod = nil
@@ -1592,6 +1641,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                 bind = lcall_bind(lx, fi, args)
             }
             wl = sig0.params
+            xtern = sig0.is_extern
             if lx.cc_m == 1 && wl != nil {
                 wl = wl.next // params[0] is the receiver
             }
@@ -1642,6 +1692,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     if !(kind == 3 && lbuiltin_typearg(pay) == 1) {
         for al != nil {
             v9 := lexpr(lx, al.v)
+            sz := 0
             if wl != nil {
                 wt := wl.v
                 if bind != nil {
@@ -1649,8 +1700,33 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                 }
                 v9 = lconv_if(lx, al.v, v9, wt)
                 wl = wl.next
+                // extern fns take aggregates by SysV value — the
+                // slot-addr arg expands to its w64 fields (internal
+                // calls keep the by-addr convention)
+                if xtern == 1 && lw(lx.ck, wt) == 0 {
+                    sz = lsize(lx.ck, wt)
+                }
             }
-            argv = push(argv, v9)
+            if kind == 3 {
+                // builtin-emitted rt calls are extern-ABI too — the
+                // arg's own ty says when it's slot-resident
+                at := ldt(lx.ck, lty(lx, al.v))
+                if at >= 0 && at < len(lx.ck.tyv) && lx.ck.tyv[at].k == check.k_cstr() {
+                    v9 = lcstr_str(lx, v9)
+                    sz = 16
+                } else if at >= 0 && lw(lx.ck, at) == 0 {
+                    sz = lsize(lx.ck, at)
+                }
+            }
+            if sz > 0 {
+                if sz > 16 {
+                    ldiag(lx, "extern aggregate arg >16B — unsupported ABI")
+                } else {
+                    argv = lsplitv(lx, argv, v9, sz)
+                }
+            } else {
+                argv = push(argv, v9)
+            }
             al = al.next
         }
     }
@@ -1734,7 +1810,22 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         sig := lx.ck.fnsv[fi]
         retk = sig.retk
         rt2 = lsub(lx, sig.ret1)
-        if sig.typarams != nil && bind != nil {
+        if xtern == 1 {
+            // extern syms spell the bare C name, never the qname —
+            // strip to the last mod separator
+            pb := pay as []byte
+            d := -1
+            i2 := 0
+            for i2 < len(pay) {
+                if pb[i2] == 46 || pb[i2] == 47 {
+                    d = i2
+                }
+                i2 = i2 + 1
+            }
+            if d >= 0 {
+                qn = substr(pay, d + 1, len(pay))
+            }
+        } else if sig.typarams != nil && bind != nil {
             iname := linst_name(lx, qn, fi, bind)
             lqueue_inst(lx, iname, fi, bind)
             qn = iname
@@ -1757,6 +1848,15 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     }
     o233.v = argv
     o233.aux = retk
+    if xtern == 1 && retk == 1 {
+        w2x := lw(lx.ck, rt2)
+        if w2x == 0 && rt2 >= 0 && lsize(lx.ck, rt2) <= 16 {
+            // SysV <=16B aggregate return: rax[:rdx] into a slot —
+            // the generic path below is sret (>16B) and stays wrong
+            // for externs, so this must intercept first
+            return lret_agg(lx, o233, lsize(lx.ck, rt2))
+        }
+    }
     w2 := lw(lx.ck, rt2)
     if w2 == 0 && rt2 >= 0 {
         // aggregate return — caller provides the destination slot
@@ -2011,17 +2111,17 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
     sv := limm(lx, 8, w64())
     o := lop(k_call())
     o.s = "rt_mkslice"
-    o.v = push(mkslice(int, 0), nv)
-    o.v = push(o.v, sv)
-    o.aux = 1
-    p := lnewv(lx, w64())
-    o.dst = p
-    lemit(lx, o)
+    // RtSlice is 24B — MEMORY-class: hidden sret ptr leads argv; the
+    // callee fills {ptr,len,cap} itself
     sl := lnewslot(lx, 24)
     a := lslotaddr(lx, sl)
-    lstore(lx, a, 0, p, w64())
-    lstore(lx, a, 8, nv, w64())
-    lstore(lx, a, 16, nv, w64())
+    o.v = push(mkslice(int, 0), a)
+    o.v = push(o.v, nv)
+    o.v = push(o.v, sv)
+    o.aux = 1
+    lemit(lx, o)
+    // element ptr comes back through the sret slot rt_mkslice filled
+    p := lload(lx, a, 0, w64())
     i := 0
     il = items
     for il != nil {
@@ -2959,9 +3059,17 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
         it := lx.its[i]
         if check.nk(it.node) == 24 {
             match it.node {
-                parser.Node.Fn{name, recv, typarams} => {
-                    if typarams == nil {
+                parser.Node.Fn{ex, name, recv, typarams} => {
+                    // extern decls carry no body — their syms are link
+                    // inputs (rt_*/shim), never emitted defs
+                    if !ex && typarams == nil {
                         qn := check.fn_qname(lx.ck, it.mod, recv, name)
+                        // under `oxl test` the harness owns `main` —
+                        // the program's own would double-define oxl_main
+                        if lx.testm == 1 && qn == "main" {
+                            i = i + 1
+                            continue
+                        }
                         if len(only) > 0 && qn != only {
                             i = i + 1
                             continue
@@ -2976,6 +3084,9 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
         }
         i = i + 1
     }
+    if lx.testm == 1 {
+        ltest_main(lx)
+    }
     ldrain_insts(lx)
     // vtab descriptors: pairs recorded during lowering resolve here;
     // building them can queue generic impl insts (drain again), and
@@ -2987,6 +3098,60 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
         vi = vi + 1
     }
     return lx.prog
+}
+
+// `oxl test --target native` harness — a synthetic `main` calling
+// each top-level test_ fn and printing "  <name> ... ok" (the C
+// lane's line shape; scope-wrap FAIL capture is the susp lane's —
+// a trapping test kills the runner, which the oracle diff reports).
+fn ltest_main(lx: mut L) {
+    lx.f = LirFn{qn: "main", params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0)}
+    lx.cur = lnewb(lx)
+    i := 0
+    for i < len(lx.its) {
+        it := lx.its[i]
+        if check.nk(it.node) == 24 {
+            match it.node {
+                parser.Node.Fn{ex, name, recv, typarams} => {
+                    pk := it.mod
+                    if len(pk) == 0 {
+                        pk = lx.ck.root_pkg
+                    }
+                    if !ex && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" && (len(lx.only) == 0 || pk == lx.only) {
+                        qn := check.fn_qname(lx.ck, it.mod, nil, name)
+                        o := lop(k_call())
+                        o.s = qn
+                        o.aux = 0
+                        lemit(lx, o)
+                        // OxlStr by value = {ptr,len} in two regs —
+                        // the extern-arg split lexpr_call applies
+                        s := "  " + name + " ... ok"
+                        nm := lrodata(lx, s)
+                        vp := lnewv(lx, w64())
+                        op := lop(k_leag())
+                        op.dst = vp
+                        op.s = nm
+                        lemit(lx, op)
+                        vn := limm(lx, len(s), w64())
+                        c := lop(k_call())
+                        c.s = "rt_println_str"
+                        c.v = mkslice(int, 0)
+                        c.v = push(c.v, vp)
+                        c.v = push(c.v, vn)
+                        c.aux = 0
+                        lemit(lx, c)
+                    }
+                }
+                _ => {
+                }
+            }
+        }
+        i = i + 1
+    }
+    ro := lop(k_ret())
+    ro.v = mkslice(int, 0)
+    lemit(lx, ro)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
 }
 
 // ---------- vtab descriptors ----------

@@ -93,6 +93,59 @@ jobs:
           OXL_PAR: ${{ runner.os == 'Linux' && '3' || '' }}
         run: bash tests/run.sh "$PWD/target/oxl${{ runner.os == 'Windows' && '.exe' || '' }}"
 
+  # WI-0045 C7: the native lane's .o emit must be byte-identical
+  # across hosts — the encoder writes fixed x86-64 ELF whatever the
+  # build host, so drift means nondeterminism (map order, host bits
+  # leaking into emitted bytes). Two emit legs upload; the compare
+  # leg cmps. --emit-only needs neither ld nor cc, so macOS can emit
+  # an ELF object it could never link.
+  native-obj-xhost:
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: system deps (linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 libsqlite3-dev
+      - name: build stage-0 seed
+        run: bash scripts/stage0.sh
+      - name: emit native objects
+        shell: bash
+        run: |
+          ./target/oxl build --target native --emit-only examples/hello.oxl -o "$PWD/nat-hello.o"
+          ./target/oxl build --target native --emit-only bootstrap/codegen/native/testdata/spill.oxl -o "$PWD/nat-spill.o"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: natobj-${{ matrix.os }}
+          path: |
+            nat-hello.o
+            nat-spill.o
+          if-no-files-found: error
+          retention-days: 1
+
+  native-obj-compare:
+    if: github.event.action != 'edited' || github.event.changes.base
+    needs: native-obj-xhost
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: natobj-*
+          path: natobj
+      - name: byte-compare .o across hosts
+        run: |
+          for f in nat-hello.o nat-spill.o; do
+            cmp "natobj/natobj-ubuntu-latest/$f" "natobj/natobj-macos-latest/$f" || exit 1
+          done
+
   # Commit-message gate (see scripts/commit-check.sh): SemVer-prefix
   # grammar on subjects + no-AI-attribution scan, on the PR's commit
   # range and title. Push events lint the pushed range except branch

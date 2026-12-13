@@ -11,6 +11,10 @@ import "oxl/bootstrap/check"
 
 import "oxl/bootstrap/codegen"
 
+import "oxl/bootstrap/codegen/native"
+
+import "oxl/bootstrap/codegen/native/x86"
+
 import "std/errors"
 
 import "std/os"
@@ -98,7 +102,7 @@ fn flag_toks(a: str) -> int {
     if a == "--target" || a == "-o" || a == "--triple" || a == "--only-tests" {
         return 2
     }
-    if a == "--html" || a == "--emit-llvm" || a == "--emit-only" || a == "--test" || strings.startswith(a, "--target=") || strings.startswith(a, "--triple=") || strings.startswith(a, "--only-tests=") {
+    if a == "--html" || a == "--emit-llvm" || a == "--emit-obj" || a == "--emit-only" || a == "--test" || strings.startswith(a, "--target=") || strings.startswith(a, "--triple=") || strings.startswith(a, "--only-tests=") {
         return 1
     }
     return 0
@@ -242,9 +246,9 @@ fn only_tests_bad() -> int {
     return 0
 }
 
-// the validated --target value: "js"/"llvm" select their lanes,
-// ""/"c"/"native" the C lane — an unknown value dies here so every
-// lane check below can read it freely
+// the validated --target value: "js"/"llvm"/"native" select their
+// lanes; ""/"c" keep the default C lane — an unknown value dies here
+// so every lane check below can read it freely
 fn target_lane() -> str {
     t := flag_value("--target")
     if len(t) > 0 && t != "js" && t != "c" && t != "native" && t != "llvm" {
@@ -263,6 +267,13 @@ fn target_is_js() -> int {
 
 fn target_is_llvm() -> int {
     if target_lane() == "llvm" {
+        return 1
+    }
+    return 0
+}
+
+fn target_is_native() -> int {
+    if target_lane() == "native" {
         return 1
     }
     return 0
@@ -346,7 +357,7 @@ fn entry_dir(src: PkgSrc) -> str {
 }
 
 // ---------- compile (seed compile_mode) ----------
-struct CRes { c: str, ok: int }
+struct CRes { c: str, ok: int, img: own native.ObjImage }
 
 fn check_src(src: PkgSrc, need_main: int) -> own check.CkRes {
     if len(src.files) > 0 {
@@ -384,6 +395,30 @@ fn compile_res(r: own check.CkRes, testm: int) -> own CRes {
             return res
         }
         res.c = codegen.emit_js(r, testm, only)
+    } else if target_is_native() == 1 {
+        // phase-2 lane emits x86_64-linux only — a spelled non-host
+        // target must fail loudly, not silently emit a host object
+        nt := flag_value("--triple")
+        if len(nt) > 0 {
+            ok := 0
+            if strings.contains(nt, "x86_64") && strings.contains(nt, "linux") && !strings.contains(nt, "windows") && !strings.contains(nt, "darwin") && !strings.contains(nt, "apple") {
+                ok = 1
+            }
+            if ok == 0 {
+                eprintln("--target native: --triple " + nt + " unsupported (phase 2 emits x86_64-linux objects only)")
+                return res
+            }
+        }
+        np := native.lower(r, testm, only)
+        nrf := x86.x86_regfile()
+        nimg := x86.encode_prog(np, nrf)
+        // lower diags and encode/verify/fork-6 diags ride one channel
+        ni := 0
+        for ni < len(np.diags) {
+            nimg.diags = push(nimg.diags, np.diags[ni])
+            ni = ni + 1
+        }
+        res.img = nimg
     } else if target_is_llvm() == 1 {
         check.llvm_gate(r.ck, r.items)
         if len(r.ck.diags) > 0 {
@@ -460,6 +495,19 @@ fn write_text(path: str, data: str) -> int {
     r := rt_fd_close(fd)
     if r < 0 {
         return -r
+    }
+    return 0
+}
+
+fn write_bytes(path: str, data: []byte) -> int {
+    [f, e] = os.create(path)
+    if e != nil {
+        return -1
+    }
+    [n, we] = f.write(data)
+    ce := f.close()
+    if we != nil || n != len(data) || ce != nil {
+        return -2
     }
     return 0
 }
@@ -1192,6 +1240,86 @@ fn emit_and_llvm(llsrc: str, out: str, entry: str) -> int {
     return 0
 }
 
+// ---------- native lane (WI-0045) ----------
+// emit the ELF image only: --emit-only/test --emit-only lands here.
+fn emit_native_only(img: own native.ObjImage, epath: str) -> int {
+    od := check.dir_of(epath)
+    me := os.mkdir_all(od)
+    if me != nil {
+        eprintln("cannot create output dir " + od + ": " + errors.msg(me))
+        return 0
+    }
+    if len(img.diags) > 0 {
+        i := 0
+        for i < len(img.diags) {
+            eprintln("native: " + img.diags[i])
+            i = i + 1
+        }
+        return 0
+    }
+    objb := native.elf_write(img)
+    if write_bytes(epath, objb) != 0 {
+        eprintln("cannot write " + epath)
+        return 0
+    }
+    println("emitted " + epath)
+    return 1
+}
+
+// emit_and_native mirrors emit_and_llvm: the object lands in private
+// scratch, liboxlrt.a is required (never compile rt.c here), then ld
+// performs the link. --emit-obj keeps <out>.o beside the binary.
+fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
+    dir := mk_scratch_dir("oxl-build")
+    if len(dir) == 0 {
+        return 0
+    }
+    od := check.dir_of(out)
+    me := os.mkdir_all(od)
+    if me != nil {
+        eprintln("cannot create output dir " + od + ": " + errors.msg(me))
+        return 0
+    }
+    if len(img.diags) > 0 {
+        i := 0
+        for i < len(img.diags) {
+            eprintln("native: " + img.diags[i])
+            i = i + 1
+        }
+        return 0
+    }
+    obj := dir + "/out.o"
+    objb := native.elf_write(img)
+    if write_bytes(obj, objb) != 0 {
+        eprintln("cannot write " + obj)
+        return 0
+    }
+    if has_flag("--emit-obj") == 1 {
+        kept := out + ".o"
+        if write_bytes(kept, objb) != 0 {
+            eprintln("cannot write " + kept)
+            return 0
+        }
+    }
+    rtroot := runtime_dir(entry, "/target/liboxlrt.a")
+    if len(rtroot) == 0 {
+        eprintln("liboxlrt.a missing — run scripts/stage0.sh rt")
+        return 0
+    }
+    rtsrc := ""
+    rtsroot := runtime_dir(entry, "/runtime/rt.c")
+    if len(rtsroot) > 0 {
+        rtsrc = rtsroot + "/runtime/rt.c"
+    }
+    d := native.link_obj(img, obj, out, rtroot + "/target/liboxlrt.a", rtsrc, dir)
+    if len(d) > 0 {
+        eprintln("native link: " + d)
+        return 0
+    }
+    os.remove_all(dir)
+    return 1
+}
+
 // ---------- js lane (W4) ----------
 // emit_and_js mirrors emit_and_cc's layout: the module text lands at
 // `out`, the ES-module runtime (rt.mjs + the env shims it imports
@@ -1357,6 +1485,22 @@ fn cmd_build() {
     if res.ok == 0 {
         exit(1)
     }
+    if target_is_native() == 1 {
+        if has_flag("--emit-only") == 1 {
+            ep := flag_value("-o")
+            if len(ep) == 0 {
+                ep = emit_name()
+            }
+            if emit_native_only(res.img, ep) == 0 {
+                exit(1)
+            }
+            return
+        }
+        if emit_and_native(res.img, out, entry_dir(src)) == 0 {
+            exit(1)
+        }
+        return
+    }
     if target_is_llvm() == 1 {
         if emit_and_llvm(res.c, out, entry_dir(src)) == 0 {
             exit(1)
@@ -1385,6 +1529,11 @@ fn cmd_run() {
     if target_is_js() == 1 {
         out = dir + "/out.mjs"
         if emit_and_js(res.c, out, entry_dir(src)) == 0 {
+            os.remove_all(dir)
+            exit(1)
+        }
+    } else if target_is_native() == 1 {
+        if emit_and_native(res.img, out, entry_dir(src)) == 0 {
             os.remove_all(dir)
             exit(1)
         }
@@ -1596,6 +1745,9 @@ fn emit_name() -> str {
     if target_is_llvm() == 1 {
         return "out.ll"
     }
+    if target_is_native() == 1 {
+        return "out.o"
+    }
     return "out.c"
 }
 
@@ -1605,6 +1757,9 @@ fn test_build(src: PkgSrc, res: own CRes, out: str) -> int {
     entry := entry_dir(src)
     if target_is_js() == 1 {
         return emit_and_js(res.c, out, entry)
+    }
+    if target_is_native() == 1 {
+        return emit_and_native(res.img, out, entry)
     }
     if target_is_llvm() == 1 {
         return emit_and_llvm(res.c, out, entry)
@@ -1617,6 +1772,9 @@ fn test_build(src: PkgSrc, res: own CRes, out: str) -> int {
 // the driver's compile/emit peak is observable on its own
 fn test_emit_only(src: PkgSrc, res: own CRes, epath: str) -> int {
     entry := entry_dir(src)
+    if target_is_native() == 1 {
+        return emit_native_only(res.img, epath)
+    }
     if target_is_js() == 1 {
         if emit_and_js(res.c, epath, entry) == 0 {
             return 0
@@ -1695,7 +1853,7 @@ fn cmd_list() {
 
 fn main() {
     if argc() < 2 {
-        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm] [--html] [--triple t] [--emit-llvm] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
+        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm|native] [--html] [--triple t] [--emit-llvm] [--emit-obj] [--emit-only] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm|native]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm|native] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
         exit(2)
     }
     c := argv(1)
@@ -1712,10 +1870,11 @@ fn main() {
         eprintln("--triple needs a target triple value (e.g. --triple x86_64-unknown-linux-gnu)")
         exit(2)
     }
-    // --triple/--emit-llvm are llvm-lane vocabulary — a flag another
-    // lane can't honor silently is a bug, not a warning
-    if len(flag_value("--triple")) > 0 && target_is_llvm() == 0 {
-        eprintln("--triple needs `--target llvm`")
+    // --triple is llvm/native vocabulary — a flag another lane can't
+    // honor silently is a bug, not a warning. The native lane itself
+    // rejects non-x86_64-linux spellings in compile_res.
+    if len(flag_value("--triple")) > 0 && target_is_llvm() == 0 && target_is_native() == 0 {
+        eprintln("--triple needs `--target llvm` or `--target native`")
         exit(2)
     }
     if has_flag("--emit-llvm") == 1 && target_is_llvm() == 0 {
@@ -1745,8 +1904,14 @@ fn main() {
         eprintln("--only-tests only applies to `test`")
         exit(2)
     }
-    if has_flag("--emit-only") == 1 && c != "test" {
-        eprintln("--emit-only only applies to `test`")
+    // --emit-obj is build-only native-lane vocabulary; --emit-only
+    // stays test vocabulary plus `build --target native` per C5.
+    if has_flag("--emit-obj") == 1 && (c != "build" || target_is_native() == 0) {
+        eprintln("--emit-obj needs `oxl build --target native`")
+        exit(2)
+    }
+    if has_flag("--emit-only") == 1 && c != "test" && !(c == "build" && target_is_native() == 1) {
+        eprintln("--emit-only only applies to `test` or `build --target native`")
         exit(2)
     }
     if c == "build" {

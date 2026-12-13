@@ -20,13 +20,15 @@ tests/fnval.oxl
 tests/iface_susp_cancel.oxl
 tests/iface_susp_convdest.oxl
 tests/iface_susp_nested.oxl
-tests/iface_susp_ownarg.oxl
 tests/iface_susp.oxl
+tests/iface_susp_ownarg.oxl
 tests/iface_susp_pair.oxl
 tests/iface_susp_prop.oxl
 tests/iface_susp_rewrap.oxl
 tests/iface_susp_shim.oxl
+tests/js_ident.oxl
 tests/orphan_join.oxl
+tests/pairfwd.oxl
 tests/recv_narrow.oxl
 tests/scope_exit.oxl
 tests/select_cancel.oxl
@@ -42,4 +44,4 @@ tests/susp_closure.oxl
 tests/susp_guard.oxl
 tests/susp_ownarg.oxl
 tests/vtab_fn.oxl
-tests/x25519_test.oxl
+tests/zero_str.oxl

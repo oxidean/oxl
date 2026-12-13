@@ -140,7 +140,7 @@ have trapped ANY program with a dropped call result.
   thunk env structs (`rt_defer_push`/`rt_defer_drain_to` exist).
 - Reference: C lane `gframe*`/`gdefer`/`gsusp*` in codegen.oxl +
   rt.c executor (~lines 208-800).
-- Unblocks the 38 carved corpus entries.
+- Unblocks the 40 carved corpus entries (tests/native_carve.txt).
 
 ## 2025-… (P2.5 link path landed — full native e2e)
 
@@ -172,3 +172,66 @@ have trapped ANY program with a dropped call result.
   the section comment.
 - native_x86_test: `nfns()` counts global .text syms (desc stubs are
   global rodata now); `test_x86_f64` asserts both stub syms exist.
+
+## 2025-… (P2.6 driver lane + run.sh gate landed)
+
+- main.oxl: `compile_res`'s native emit branch — `native.lower` +
+  alloc + post-alloc verify + encode into `res.img` (CRes gained the
+  field); a spelled non-x86_64-linux `--triple` rejects with a
+  phase-2 diag. `emit_and_native` mirrors emit_and_llvm: scratch
+  out.o, liboxlrt.a required (runtime_dir probe), `native.link_obj`
+  runs ld; `--emit-obj` keeps `<out>.o`. `emit_native_only` writes
+  the object at `-o` (emit_name default `out.o`). Both emit paths
+  check `img.diags` BEFORE writing — a diag'd build leaves no
+  artifact. Flag gates: `--emit-obj` needs `build --target native`;
+  `--emit-only` needs `test` or `build --target native`; usage text
+  lists `js|llvm|native`.
+- lower.oxl: `lower()` skips extern decls (link inputs, never defs);
+  `ltest_main` builds the `oxl test` harness main (calls each test_,
+  prints `  <name> ... ok`); under testm the program's own `main` is
+  skipped (oxl_main double-define). Extern SysV ABI: `OxlStr`/
+  `RtSlice`-shaped aggregate args passed by value split into
+  eightbytes via `lsplit_arg` (applied in lexpr_call's arg loop +
+  every builtin `rt_*` site — strcat/streq/str_cmp/println/atoi/
+  mkslice/...); ≤16B aggregate returns marshal rax:rdx into a caller
+  slot via `lret_agg` (retk==2 call dsts); >16B (`rt_mkslice`) take
+  sret; extern calls use bare C names (`rt_*`, not `pkg.rt_*`);
+  `lcstr_str` wraps char* -> `rt_str` for cstr print args.
+- enc.oxl `x_encode_fn`: callee-saved `saves` pushes now emit BEFORE
+  the arg-bind sequence — params homed in rbx/r12–r15 (incl. stack-
+  param loads) clobbered the caller's registers before saving them
+  (broke 14-arg `spill`). `x_copy` stages dst+src through r10 via
+  push/pop — rep-movsb bound rdi before reading a src vreg homed in
+  rdi (uninit-slot self-copy — broke `pick2`).
+- regalloc.oxl: new `block_rpo` (reverse post-order over CFG edges);
+  `positions()` + the `cpos` loop number ops in RPO, not block-array
+  order — `lmatch` creates its join block FIRST so array order ranked
+  join ops before arm ops while execution runs arms-then-join;
+  fretp's `rax` looked dead early and got reused inside an arm
+  (broke `cls`/testdata match). `positions()`/`split_spills` treat
+  `aux==2` call `o.b` as a DEF (rdx second result) not a use — pair
+  returns lost rdx to a reload-from-home (broke `spill`).
+- tests/run.sh "oxl build --target native: lane gate" (ld +
+  liboxlrt.a gated): parity table (examples/hello + testdata
+  {add,logic,match,spill} — stdout+rc byte-match vs C lane), carve
+  check (every native_carve.txt entry refuses with fork-6), tripwire
+  (no unlisted tests/*.oxl may emit fork-6), `.o` double-emit cmp,
+  `--emit-obj` keeps `<out>.o`, `--triple` rejection, `run`/`test`
+  smokes. Out of corpus: slice_oob/slice_range (trap-expectation —
+  no bounds/range checks in the native lane yet: C lane rt-traps,
+  native walks off the slice — phase-2 gap), testdata iface
+  (pair-return iface dispatch crashes mid-run — deeper gap).
+- tests/native_carve.txt regenerated — 40 entries (the pre-fix
+  encoder crashed on susp users, undercounting: zero_str/js_ident/
+  pairfwd joined; x25519_test moved to the lower-diags bucket).
+- ci.yml: `native-obj-xhost` (ubuntu+macOS emit legs upload .o
+  artifacts) + `native-obj-compare` (cmp across hosts) — encoder
+  bytes must be host-independent; --emit-only needs neither ld nor
+  cc so macOS emits an ELF it can't link.
+- bootstrap/stage0/oxl.c regenerated via `OXL=target/oxl bash
+  scripts/stage0.sh emit` — the installed v0.12.7 seed embeds a
+  stale rt.c (no rt_host_arch); the built seed stages the live tree.
+- `oxl fmt -w` pass on touched .oxl.
+- Tool note: the file-edit tool reports "Parse error" on .oxl but
+  the replacement lands anyway — caused one run.sh duplication +
+  one no-op python rewrite; verified by grep after each edit.

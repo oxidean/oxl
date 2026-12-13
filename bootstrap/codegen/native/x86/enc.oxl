@@ -11,35 +11,34 @@ package x86
 import "oxl/bootstrap/codegen/native"
 
 struct Enc {
-    b: []byte,                 // .text emission
-    locs: []int,               // vreg -> preg id or -(slot+2)
-    vw: []int,                 // vreg -> width
-    slota: []int,              // slot -> frame offset
-    slotw: []int,              // lowering slot -> byte size
+    b: []byte, // .text emission
+    locs: []int, // vreg -> preg id or -(slot+2)
+    vw: []int, // vreg -> width
+    slota: []int, // slot -> frame offset
+    slotw: []int, // lowering slot -> byte size
     nslot: int,
-    ncs: int,                  // callee-saved regs pushed at prologue
-    frame: int,                // alloc'd frame bytes (body, excl saves)
-    blkoff: []int,             // block id -> text offset
-    fixpos: []int,             // disp32 patch positions (block targets)
-    fixtgt: []int,             // target block per fixpos
+    ncs: int, // callee-saved regs pushed at prologue
+    frame: int, // alloc'd frame bytes (body, excl saves)
+    blkoff: []int, // block id -> text offset
+    fixpos: []int, // disp32 patch positions (block targets)
+    fixtgt: []int, // target block per fixpos
     relocs: []native.Reloc,
-    rod: []byte,               // rodata blob under construction
-    rodoff: []int,             // .Lstr<i> -> rodata offset
-    f64off: []int,             // .Lf64<i> -> rodata offset (nextf order)
-    fnbase: int,               // img.text offset where this fn starts
-    curfn: str,                // qn of the fn currently encoding
-    nextf: int,                // next .Lf64<i> rodata label index
-    descbase: int,             // rodata offset of the o_desc_tab stub row
-    diags: []str,              // encode diagnostics -> ObjImage.diags
-    carved: []str,             // "qn:opk" tags already diagnosed (dedupe)
-    parmreg: []int,            // dead param vreg -> entry arg hw id (0 else)
-    parmstk: []int,            // dead param vreg -> [rbp+off] (caller arg / slot spill wrote; 0 = read parmreg)
-    hasparm: []int,            // vreg -> 1 when parmreg/parmstk valid
-    spp: []int,                // param vregs carrying an entry k_spill
+    rod: []byte, // rodata blob under construction
+    rodoff: []int, // .Lstr<i> -> rodata offset
+    f64off: []int, // .Lf64<i> -> rodata offset (nextf order)
+    fnbase: int, // img.text offset where this fn starts
+    curfn: str, // qn of the fn currently encoding
+    nextf: int, // next .Lf64<i> rodata label index
+    descbase: int, // rodata offset of the o_desc_tab stub row
+    diags: []str, // encode diagnostics -> ObjImage.diags
+    carved: []str, // "qn:opk" tags already diagnosed (dedupe)
+    parmreg: []int, // dead param vreg -> entry arg hw id (0 else)
+    parmstk: []int, // dead param vreg -> [rbp+off] (caller arg / slot spill wrote; 0 = read parmreg)
+    hasparm: []int, // vreg -> 1 when parmreg/parmstk valid
+    spp: []int, // param vregs carrying an entry k_spill
 }
 
 // ---------- byte emit ----------
-
 fn eb(e: mut Enc, v: int) {
     e.b = push(e.b, v as byte)
 }
@@ -505,7 +504,9 @@ fn x_fimm(e: mut Enc, dst: int, s: str) {
 // decimal->IEEE-754 parse (rt_atof is strtod-grade) and the bit pun,
 // so fractional/exponent literals land exact, not zero-bits.
 extern fn rt_desc_alloc(td: int) -> int
+
 extern fn rt_field_set_f64(a: int, v: float)
+
 extern fn rt_field_u8(a: int) -> int
 
 fn f64bytes(s: str) -> []byte {
@@ -578,7 +579,7 @@ fn x_div(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
     ld_vreg(e, 10, b)
     if name == "div" || name == "mod" {
         eb(e, rex(1, 0, 0, 0))
-        eb(e, 153)          // cqo
+        eb(e, 153) // cqo
         eb(e, rex(1, 0, 0, 10 / 8))
         eb(e, 247)
         eb(e, modrm(3, 7, 10 % 8)) // idiv r10
@@ -949,7 +950,7 @@ fn x_leag(e: mut Enc, dst: int, s: str) {
     pos := erip(e, dt)
     nm := s
     nb := s as []byte
-    if len(nb) > 2 && nb[1] == ':' {
+    if len(nb) > 2 && nb[1] == 58 {
         nm = substr(s, 2, len(s))
     }
     r := native.Reloc{off: pos, sym: nm, typ: native.r_pc32(), addend: 0 - 4}
@@ -992,7 +993,7 @@ fn aggparam_copy(e: mut Enc, si: int) {
     push_r(e, 7)
     push_r(e, 6)
     push_r(e, 1)
-    mov_rr(e, 6, 10)           // rsi = src ptr
+    mov_rr(e, 6, 10) // rsi = src ptr
     eb(e, rex(1, 7 / 8, 0, 0)) // lea rdi, [rbp - off]
     eb(e, 141)
     erbp(e, 7, slotoff(e, si))
@@ -1004,7 +1005,10 @@ fn aggparam_copy(e: mut Enc, si: int) {
     pop_r(e, 7)
 }
 
-// copy [dst] <- [src], n bytes — rep movsb through pushed arg regs
+// copy [dst] <- [src], n bytes — rep movsb through pushed arg regs.
+// Both endpoints stage through r10 BEFORE rdi/rsi are written: a src
+// (or dst) vreg homed in rdi/rsi must not be read after its reg was
+// rebound — the naive dst-first load self-copied an uninit slot.
 fn x_copy(e: mut Enc, dst: int, src: int, aux: int) {
     push_r(e, 7)
     push_r(e, 6)
@@ -1012,19 +1016,23 @@ fn x_copy(e: mut Enc, dst: int, src: int, aux: int) {
     sd := operandslot(e, dst)
     ss := operandslot(e, src)
     if sd >= 0 {
-        eb(e, rex(1, 7 / 8, 0, 0))
+        eb(e, rex(1, 10 / 8, 0, 0))
         eb(e, 141)
-        erbp(e, 7, slotoff(e, sd))
+        erbp(e, 10, slotoff(e, sd))
     } else {
-        ld_vreg(e, 7, dst)
+        ld_vreg(e, 10, dst)
     }
+    e_push(e, 10)
     if ss >= 0 {
-        eb(e, rex(1, 6 / 8, 0, 0))
+        eb(e, rex(1, 10 / 8, 0, 0))
         eb(e, 141)
-        erbp(e, 6, slotoff(e, ss))
+        erbp(e, 10, slotoff(e, ss))
     } else {
-        ld_vreg(e, 6, src)
+        ld_vreg(e, 10, src)
     }
+    e_push(e, 10)
+    e_pop(e, 6)
+    e_pop(e, 7)
     mov_imm(e, 1, aux, 64)
     eb(e, 243)
     eb(e, 164)
@@ -1125,8 +1133,8 @@ fn x_brc(e: mut Enc, a: int, t: int, f: int) {
 
 // prologue + param entry stores
 fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
-    push_r(e, 5)              // push rbp
-    mov_rr(e, 5, 4)           // mov rbp, rsp
+    push_r(e, 5) // push rbp
+    mov_rr(e, 5, 4) // mov rbp, rsp
     // entry params: pop arg regs into bound locations. Pushes happen
     // at rsp == rbp so [rbp] addressing stays sane.
     npar := len(f.params)
@@ -1140,6 +1148,15 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
         } else {
             ng = ng + 1
         }
+        i = i + 1
+    }
+    // callee-saved regs bound by the allocator go down FIRST — a param
+    // bound to rbx/r12-r15 (reg-bound or stack-arg load) must not land
+    // in the reg before its caller value is saved. rsp-relative code
+    // below is unaffected: everything else addresses via rbp.
+    i = 0
+    for i < len(saves) {
+        push_r(e, saves[i])
         i = i + 1
     }
     // push gp args (first min(ng,6) param positions are gp — param
@@ -1180,7 +1197,7 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
         ord := 0
         j := 0
         for j < i {
-            if (f.pw[j] == native.wf64()) == (w == native.wf64()) {
+            if f.pw[j] == native.wf64() == (w == native.wf64()) {
                 ord = ord + 1
             }
             j = j + 1
@@ -1230,31 +1247,24 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
                     }
                 }
             }
-        } else {
-            // stack arg: [rbp + 16 + 8*(ord-lim)] — land after saved
-            // rbp + ret addr
-            if stdeadp(e, dst) == 0 {
-                ld_mem(e, 10, 5, 16 + (ord - lim) * 8, 64)
-                if w == native.wf64() {
-                    movq_rg(e, 15, 10)
-                    fst_vreg(e, dst, 15)
-                } else {
-                    st_vreg(e, dst, 10)
-                }
+        } else if stdeadp(
+        // stack arg: [rbp + 16 + 8*(ord-lim)] — land after saved
+        // rbp + ret addr
+            e, dst) == 0 {
+            ld_mem(e, 10, 5, 16 + (ord - lim) * 8, 64)
+            if w == native.wf64() {
+                movq_rg(e, 15, 10)
+                fst_vreg(e, dst, 15)
             } else {
-                // dead stack arg: the caller-frame word stays put —
-                // an entry spill reads it through parmstk
-                e.hasparm[dst] = 1
-                e.parmstk[dst] = 16 + (ord - lim) * 8
+                st_vreg(e, dst, 10)
             }
+        } else {
+            // dead stack arg: the caller-frame word stays put —
+            // an entry spill reads it through parmstk
+            e.hasparm[dst] = 1
+            e.parmstk[dst] = 16 + (ord - lim) * 8
         }
         i = i - 1
-    }
-    // saved regs + frame
-    i = 0
-    for i < len(saves) {
-        push_r(e, saves[i])
-        i = i + 1
     }
     // saved regs already pushed — rsp drops the frame body only
     tot := a_frame(e)
@@ -1499,6 +1509,7 @@ fn e_push(e: mut Enc, r: int) {
     }
     eb(e, 80 + r % 8)
 }
+
 fn e_pop(e: mut Enc, r: int) {
     if r >= 8 {
         eb(e, 65)
@@ -1525,6 +1536,7 @@ fn movq_xg(e: mut Enc, x: int, g: int) {
     eb(e, 110)
     eb(e, modrm(3, x % 8, g % 8))
 }
+
 // movq r64, xmm — 66 REX.W 0F 7E /r (modrm.reg = xmm)
 fn movq_gx(e: mut Enc, g: int, x: int) {
     eb(e, 102)
@@ -1606,10 +1618,8 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
         if tgt[i] >= 100 {
             e_pop(e, 10)
             movq_xg(e, tgt[i] - 100, 10)
-        } else {
-            if tgt[i] >= 0 {
-                e_pop(e, tgt[i])
-            }
+        } else if tgt[i] >= 0 {
+            e_pop(e, tgt[i])
         }
         i = i + 1
     }
@@ -1708,6 +1718,14 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
     for i < len(p.fns) {
         f := p.fns[i]
         a := native.alloc(f, rf)
+        // the post-alloc oracle — ADR-0031's clobber assertion +
+        // every structural invariant the encoder relies on
+        vds := native.verify_lir(a.ops, a.nvreg, a, rf)
+        vi := 0
+        for vi < len(vds) {
+            e.diags = push(e.diags, f.qn + ": " + vds[vi])
+            vi = vi + 1
+        }
         fnbase := len(img.text)
         e.fnbase = fnbase
         e.b = img.text
@@ -1775,17 +1793,17 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         for j < n {
             ent := t.entries[j]
             eb2 := ent as []byte
-            if eb2[0] == 'm' {
+            if eb2[0] == 109 {
                 eb(e, 233)
                 rp := len(e.b)
                 e32s(e, 0)
-                e.relocs = push(e.relocs, native.Reloc{off: vtbase + j*5 + 1, sym: substr(ent, 2, len(ent)), typ: native.r_pc32(), addend: 0 - 4})
-            } else if eb2[0] == 'f' {
+                e.relocs = push(e.relocs, native.Reloc{off: vtbase + j * 5 + 1, sym: substr(ent, 2, len(ent)), typ: native.r_pc32(), addend: 0 - 4})
+            } else if eb2[0] == 102 {
                 // jumps to the forwarder block emitted below the array
                 eb(e, 233)
                 rp := len(e.b)
                 e32s(e, 0)
-                e.relocs = push(e.relocs, native.Reloc{off: vtbase + j*5 + 1, sym: ".Lfw" + itoa(i) + "_" + itoa(j), typ: native.r_pc32(), addend: 0 - 4})
+                e.relocs = push(e.relocs, native.Reloc{off: vtbase + j * 5 + 1, sym: ".Lfw" + itoa(i) + "_" + itoa(j), typ: native.r_pc32(), addend: 0 - 4})
             } else {
                 eb(e, 15)
                 eb(e, 11)
@@ -1799,7 +1817,7 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         for j < n {
             ent := t.entries[j]
             eb2 := ent as []byte
-            if eb2[0] == 'f' {
+            if eb2[0] == 102 {
                 fb := len(e.b)
                 img.syms = push(img.syms, native.ObjSym{name: ".Lfw" + itoa(i) + "_" + itoa(j), off: fb, sec: 1, size: 17})
                 // pair.data is a boxed inner pair: hop through
@@ -1839,7 +1857,7 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
     i = 0
     for i < len(img.syms) {
         nb3 := img.syms[i].name as []byte
-        if len(nb3) > 0 && nb3[0] == '.' {
+        if len(nb3) > 0 && nb3[0] == 46 {
             loc = push(loc, img.syms[i])
         } else {
             glb = push(glb, img.syms[i])
@@ -1878,7 +1896,7 @@ fn collect_exts(img: ref native.ObjImage) -> []str {
         // skip defined syms and .L rodata labels (section-relative)
         def := 0
         nb2 := nm as []byte
-        if len(nb2) > 0 && nb2[0] == '.' {
+        if len(nb2) > 0 && nb2[0] == 46 {
             def = 1
         }
         j := 0

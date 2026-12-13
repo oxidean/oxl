@@ -404,6 +404,106 @@ if command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
     [ "$out" = "$want" ] || { echo "FAIL native-link output: $out"; exit 1; }
 fi
 
+# WI-0045 P2.6: the driver's `--target native` lane end-to-end — the
+# same corpus discipline as the llvm l4 table, gated on ld + the rt
+# archive since this lane emits and links real ELF objects.
+#   1. parity — each corpus file builds on the C lane and the native
+#      lane; stdout + exit code must byte-match
+#   2. carve — every tests/native_carve.txt entry must refuse with
+#      the fork-6 diag (tagged susp users, never silently skipped)
+#   3. tripwire — no unlisted tests/*.oxl may emit fork-6; a new one
+#      is either a missing carve tag or an encoder regression
+#   4. determinism + emit surface — `--emit-only` twice must cmp
+#      equal, `--emit-obj` keeps <out>.o, `--triple` rejects non-host,
+#      `run --target native` execs
+# slice_oob/slice_range stay out: they're trap-expectation files and
+# the native lane has no bounds/range checks yet (phase-2 gap — the
+# C lane rt-traps, the native binary walks off the slice). testdata
+# iface is out: pair-return iface dispatch crashes mid-run.
+if command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
+    sect "oxl build --target native: lane gate"
+    nat_par() {
+        local src="$1" tag="$2" cout nout crc nrc
+        "$OXL" build "$src" -o "$scratch/$tag-nc$EXE" || { echo "FAIL native-lane $tag: c-lane build"; return 1; }
+        "$OXL" build --target native "$src" -o "$scratch/$tag-nn$EXE" || { echo "FAIL native-lane $tag: native build"; return 1; }
+        cout=$(with_timeout 60 "$scratch/$tag-nc$EXE" 2>&1) && crc=0 || crc=$?
+        nout=$(with_timeout 60 "$scratch/$tag-nn$EXE" 2>&1) && nrc=0 || nrc=$?
+        [ "$crc" = "$nrc" ] || { echo "FAIL native-lane $tag rc: c=$crc native=$nrc"; return 1; }
+        [ "$cout" = "$nout" ] || { echo "FAIL native-lane $tag out: [$cout] vs [$nout]"; return 1; }
+        echo "  native-lane parity: $tag ok"
+    }
+    for spec in \
+        "examples/hello.oxl:hello" \
+        "bootstrap/codegen/native/testdata/add.oxl:td-add" \
+        "bootstrap/codegen/native/testdata/logic.oxl:td-logic" \
+        "bootstrap/codegen/native/testdata/match.oxl:td-match" \
+        "bootstrap/codegen/native/testdata/spill.oxl:td-spill"; do
+        par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
+    done
+    par_join "native-lane parity" || exit 1
+    # carve: each tagged file must refuse with the fork-6 diag — a
+    # silent pass means the tag is stale, a different diag means the
+    # carve regressed
+    nat_carve() {
+        local cf="$1" cout
+        cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
+        grep -q 'fork-6 carve' <<<"$cout" || { echo "FAIL native-lane carve $cf: $cout"; return 1; }
+        return 0
+    }
+    while IFS= read -r cf; do
+        case "$cf" in ''|'#'*) continue ;; esac
+        par "carve-$(basename "$cf" .oxl)" nat_carve "$cf"
+    done < tests/native_carve.txt
+    par_join "native-lane carve" || exit 1
+    echo "  native-lane carve: $(grep -c '^tests/' tests/native_carve.txt) tagged entries refuse"
+    # tripwire: unlisted corpus files must not emit fork-6 — either
+    # they build clean or fail on a different diag
+    nat_trip() {
+        local cf="$1" cout
+        cout=$("$OXL" build --target native "$cf" -o "$scratch/tw-$(basename "$cf" .oxl)$EXE" 2>&1 || true)
+        grep -q 'fork-6' <<<"$cout" && { echo "FAIL native-lane tripwire $cf: $cout"; return 1; }
+        return 0
+    }
+    for cf in tests/*.oxl; do
+        grep -qx "$cf" tests/native_carve.txt && continue
+        par "trip-$(basename "$cf" .oxl)" nat_trip "$cf"
+    done
+    par_join "native-lane tripwire" || exit 1
+    echo "  native-lane tripwire: no unlisted fork-6"
+    # emit surface: `--emit-only` writes the object at -o; two emits
+    # must be byte-identical; `--emit-obj` links and keeps <out>.o;
+    # a spelled non-host --triple must refuse
+    "$OXL" build --target native --emit-only examples/hello.oxl -o "$scratch/nat-det1.o" || { echo "FAIL native-lane emit-only"; exit 1; }
+    "$OXL" build --target native --emit-only examples/hello.oxl -o "$scratch/nat-det2.o" || { echo "FAIL native-lane emit-only rerun"; exit 1; }
+    cmp "$scratch/nat-det1.o" "$scratch/nat-det2.o" || { echo "FAIL native-lane determinism"; exit 1; }
+    "$OXL" build --target native --emit-obj examples/hello.oxl -o "$scratch/nat-obj$EXE" || { echo "FAIL native-lane emit-obj"; exit 1; }
+    [ -f "$scratch/nat-obj$EXE.o" ] || { echo "FAIL native-lane emit-obj: no <out>.o kept"; exit 1; }
+    cout=$("$OXL" build --target native --triple aarch64-apple-darwin examples/hello.oxl -o "$scratch/nat-t$EXE" 2>&1) && { echo "FAIL native-lane: non-host triple accepted"; exit 1; }
+    grep -q 'phase 2 emits x86_64-linux' <<<"$cout" || { echo "FAIL native-lane triple diag: $cout"; exit 1; }
+    out=$(with_timeout 60 "$OXL" run --target native examples/hello.oxl) || { echo "FAIL native-lane run"; exit 1; }
+    [ "$out" = "hello, world" ] || { echo "FAIL native-lane run out: $out"; exit 1; }
+    # `oxl test` harness: the synthetic main owns `main` (the program's
+    # own is suppressed — else oxl_main double-defines at link) and
+    # runs each test_ fn with the C lane's `  <name> ... ok` shape
+    cat > "$scratch/nat-testprobe.oxl" <<'EOF'
+package main
+
+fn test_add() {
+    if 2 + 3 != 5 {
+        println("BAD")
+    }
+}
+
+fn main() { println("never") }
+EOF
+    out=$(with_timeout 60 "$OXL" test --target native "$scratch/nat-testprobe.oxl") || { echo "FAIL native-lane test"; exit 1; }
+    grep -q 'test_add ... ok' <<<"$out" || { echo "FAIL native-lane test out: $out"; exit 1; }
+    ! grep -q 'never' <<<"$out" || { echo "FAIL native-lane test: program main ran"; exit 1; }
+    echo "  native-lane emit surface ok"
+else
+    echo "  (skipped native-lane gate: no ld or target/liboxlrt.a)"
+fi
+
 sect "oxl test: io (s2)"
 out=$("$TB/tests__io_test$EXE")
 printf '%s

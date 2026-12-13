@@ -9,7 +9,7 @@ import "oxl/bootstrap/check"
 // Walks a LirFn (pre- or post-allocation) asserting the invariants
 // the encoders will rely on. Returns diagnostic strings; an empty
 // slice means the fn is well-formed.
-fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, rf: ref RegFile) -> []str {
+fn verify_lir(ops: []LirBlock, nvreg: int, a: ref Alloc, rf: ref RegFile) -> []str {
     d := mkslice(str, 0)
     // 1. block id sanity + edge consistency
     i := 0

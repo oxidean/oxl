@@ -76,6 +76,59 @@ fn vcls(w: int) -> int {
 // collect (def, use) position sets per vreg
 struct VPos { def: int, uses: []int, w: int }
 
+// block ids in reverse post-order (DFS over succ edges from block 0).
+// Lowered blocks are NOT array-ordered by control flow: lmatch creates
+// its join first and fills it later, so the join's ops sit at a low
+// array index while executing AFTER the arms. Position numbering must
+// follow possible execution order or an interval dies at the join's
+// array slot and its preg is free for the arms to clobber (observed:
+// fretp bound to rax, arm leas destroying it before the join's copy).
+// Unreachable blocks sort last, in id order.
+fn block_rpo(f: ref LirFn) -> []int {
+    n := len(f.blocks)
+    seen := mkslice(int, n)
+    post := mkslice(int, 0)
+    st := mkslice(int, 0)
+    si := mkslice(int, 0)
+    if n > 0 {
+        st = push(st, 0)
+        si = push(si, 0)
+        seen[0] = 1
+        for len(st) > 0 {
+            b := st[len(st) - 1]
+            k := si[len(si) - 1]
+            if k < len(f.blocks[b].succ) {
+                s2 := f.blocks[b].succ[k]
+                si[len(si) - 1] = k + 1
+                if s2 >= 0 && s2 < n && seen[s2] == 0 {
+                    seen[s2] = 1
+                    st = push(st, s2)
+                    si = push(si, 0)
+                }
+            } else {
+                post = push(post, b)
+                st = st[0:len(st) - 1]
+                si = si[0:len(si) - 1]
+            }
+        }
+    }
+    // reverse the post-order; unreachable blocks append after
+    rpo := mkslice(int, 0)
+    i := len(post) - 1
+    for i >= 0 {
+        rpo = push(rpo, post[i])
+        i = i - 1
+    }
+    i = 0
+    for i < n {
+        if seen[i] == 0 {
+            rpo = push(rpo, i)
+        }
+        i = i + 1
+    }
+    return rpo
+}
+
 fn positions(f: ref LirFn) -> []VPos {
     ps := mkslice(VPos, f.nvreg)
     i := 0
@@ -93,14 +146,26 @@ fn positions(f: ref LirFn) -> []VPos {
         i = i + 1
     }
     pos := 2 // entry defs occupy [0,2)
+    rpo := block_rpo(f)
     i = 0
-    for i < len(f.blocks) {
-        b := f.blocks[i]
+    for i < len(rpo) {
+        b := f.blocks[rpo[i]]
         j := 0
         for j < len(b.ops) {
             o := b.ops[j]
             mark_use(ps, o.a, pos)
-            mark_use(ps, o.b, pos)
+            // aux==2 call ops def o.b with the second return reg
+            // (rdx) — it's a result, not a source operand
+            bdef := 0
+            if (o.k == k_call() || o.k == k_calli() || o.k == k_callv()) && o.aux == 2 && o.b >= 0 && o.b < f.nvreg {
+                bdef = 1
+                if ps[o.b].def < 0 {
+                    ps[o.b].def = pos
+                }
+            }
+            if bdef == 0 {
+                mark_use(ps, o.b, pos)
+            }
             k := 0
             for k < len(o.v) {
                 mark_use(ps, o.v[k], pos)
@@ -134,10 +199,11 @@ fn build_intervals(f: ref LirFn) -> []Interval {
     cpos := mkslice(int, 0)
     cp := 2
     bi := 0
-    for bi < len(f.blocks) {
+    rpo := block_rpo(f)
+    for bi < len(rpo) {
         j3 := 0
-        for j3 < len(f.blocks[bi].ops) {
-            k := f.blocks[bi].ops[j3].k
+        for j3 < len(f.blocks[rpo[bi]].ops) {
+            k := f.blocks[rpo[bi]].ops[j3].k
             if k == k_call() || k == k_calli() || k == k_callv() {
                 cpos = push(cpos, cp)
             }
@@ -448,7 +514,15 @@ fn split_spills(f: mut LirFn, is: []Interval) -> int {
                 continue
             }
             o2.a = reload_op(f, rw, spillof, o2.a)
-            o2.b = reload_op(f, rw, spillof, o2.b)
+            // aux==2 call ops def o.b (second return reg) — a spilled
+            // b takes the dst path (def then slot store), never a
+            // pre-call reload of an uninitialized slot
+            bdef := 0
+            if (o2.k == k_call() || o2.k == k_calli() || o2.k == k_callv()) && o2.aux == 2 && o2.b >= 0 {
+                bdef = 1
+            } else {
+                o2.b = reload_op(f, rw, spillof, o2.b)
+            }
             k := 0
             for k < len(o2.v) {
                 vk := o2.v[k]
@@ -463,7 +537,26 @@ fn split_spills(f: mut LirFn, is: []Interval) -> int {
                 }
                 k = k + 1
             }
-            if is_spilled(spillof, o2.dst) == 1 {
+            if bdef == 1 && is_spilled(spillof, o2.b) == 1 {
+                nb := fresh_v(f, f.vw[o2.b])
+                osb := lop(k_spill())
+                osb.a = nb
+                osb.aux = f.nslot + o2.b
+                o2.b = nb
+                if is_spilled(spillof, o2.dst) == 1 {
+                    nv := fresh_v(f, f.vw[o2.dst])
+                    os := lop(k_spill())
+                    os.a = nv
+                    os.aux = f.nslot + o2.dst
+                    o2.dst = nv
+                    rw.out = push(rw.out, o2)
+                    rw.out = push(rw.out, os)
+                    rw.out = push(rw.out, osb)
+                } else {
+                    rw.out = push(rw.out, o2)
+                    rw.out = push(rw.out, osb)
+                }
+            } else if is_spilled(spillof, o2.dst) == 1 {
                 nv := fresh_v(f, f.vw[o2.dst])
                 os := lop(k_spill())
                 os.a = nv

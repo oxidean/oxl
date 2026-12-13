@@ -89,8 +89,27 @@ build() {
     echo "stage0: built $OUT$EXE"
 }
 
+rt() {
+    # C3: target/liboxlrt.a — runtime prebuilt for the native lane's
+    # ld path (the driver errors when absent, never compiles rt.c
+    # itself). One TU -> one member; feature -Ds mirror emit_and_cc's
+    # needle gates so rt_* wrappers exist in the archive. sqlite is
+    # attempted first — hosts without sqlite3.h get the archive sans
+    # sqlite, and sqlite-using programs fail the link loudly.
+    mkdir -p target
+    local obj="$OUT-rt.o" arc="target/liboxlrt.a"
+    local dflags=($THREAD_FLAG -ffunction-sections -fdata-sections -I runtime -DOXL_NET -DOXL_MATH -DOXL_CRYPTO)
+    [ -n "${LANG_SQLITE_SRC:-}" ] && dflags+=("-I$(dirname "$LANG_SQLITE_SRC")")
+    if ! "$CC" -c -O2 "${dflags[@]}" ${LANG_SQLITE_SRC:+-DOXL_SQLITE} runtime/rt.c -o "$obj" 2>/dev/null; then
+        "$CC" -c -O2 "${dflags[@]}" runtime/rt.c -o "$obj"
+    fi
+    ar rcsD "$arc" "$obj"
+    echo "stage0: wrote $arc"
+}
+
 case "${1:-build}" in
-    build) build ;;
+    build) build && rt ;;
+    rt) rt ;;
     emit) emit ;;
-    *) echo "usage: scripts/stage0.sh [build|emit]" >&2; exit 2 ;;
+    *) echo "usage: scripts/stage0.sh [build|emit|rt]" >&2; exit 2 ;;
 esac

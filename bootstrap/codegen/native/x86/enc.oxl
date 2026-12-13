@@ -29,6 +29,7 @@ struct Enc {
     fnbase: int,               // img.text offset where this fn starts
     curfn: str,                // qn of the fn currently encoding
     nextf: int,                // next .Lf64<i> rodata label index
+    descbase: int,             // rodata offset of the o_desc_tab stub row
     diags: []str,              // encode diagnostics -> ObjImage.diags
     carved: []str,             // "qn:opk" tags already diagnosed (dedupe)
     parmreg: []int,            // dead param vreg -> entry arg hw id (0 else)
@@ -1724,6 +1725,15 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         img.syms = push(img.syms, sym)
         i = i + 1
     }
+    // desc-table stub: rt.c's desc_at() references o_desc_tab +
+    // o_desc_tab_n unconditionally — append the {0} row (88B) + n=0
+    // BEFORE img.rodata snapshots the slice (syms emitted below)
+    e.descbase = len(e.rod)
+    i = 0
+    for i < 96 {
+        e.rod = push(e.rod, 0 as byte)
+        i = i + 1
+    }
     img.rodata = e.rod
     // rodata label syms: relocs name .Lstr<i>/.Lf64<i> directly, so
     // each needs a defined ObjSym pinned to its section offset
@@ -1741,6 +1751,13 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         img.syms = push(img.syms, native.ObjSym{name: ".Lf64" + itoa(i), off: e.f64off[i], sec: native.sec_rodata(), size: 8})
         i = i + 1
     }
+    // desc-table stub: rt.c's desc_at() references o_desc_tab +
+    // o_desc_tab_n unconditionally, so every link needs the syms —
+    // a {0} RtTypeDesc row (88B) + int64 0 until real desc emission
+    // lands (tdesc/type_of users still gap in lowering anyway). The
+    // bytes were appended before img.rodata was snapshotted above.
+    img.syms = push(img.syms, native.ObjSym{name: "o_desc_tab", off: e.descbase, sec: native.sec_rodata(), size: 88})
+    img.syms = push(img.syms, native.ObjSym{name: "o_desc_tab_n", off: e.descbase + 88, sec: native.sec_rodata(), size: 8})
     // vtab jump arrays: ".Lvt<i>" syms in .text — uniform 5B slots,
     // so callv dispatches via lea r10,[r10+w*5]. Method entries are
     // E9 rel32 (PC32 reloc to the impl fn). "f:" entries forward

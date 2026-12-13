@@ -61,8 +61,7 @@ fn test_x86_add() {
     pro := bb(bb(bb(bb(mkslice(byte, 0), 85), 72), 137), 229)
     testing.expect(findb(img.text, pro) == 0, "add: prologue bytes")
     testing.expect(findb(img.text, bb(mkslice(byte, 0), 195)) >= 0, "add: ret present")
-    ng := nglobs(img.syms)
-    testing.expect(ng == 2, "add: two fn syms")
+    testing.expect(nfns(img.syms) == 2, "add: two fn syms")
     testing.expect(len(img.relocs) >= 1, "add: println reloc")
     found := 0
     i := 0
@@ -80,7 +79,7 @@ fn test_x86_dead_dst() {
     // skip materializing rather than trap (regression: dstdead gate)
     img := encfx("ctrl.oxl")
     testing.expect(len(img.text) > 0, "ctrl: encoded despite dead dst")
-    testing.expect(nglobs(img.syms) == 4, "ctrl: four fn syms")
+    testing.expect(nfns(img.syms) == 4, "ctrl: four fn syms")
 }
 
 fn test_x86_aggparam() {
@@ -88,7 +87,7 @@ fn test_x86_aggparam() {
     // the caller's slot pointer into the callee's bound slot
     p := native.lower(ckfx("ctrl.oxl"), 0, "sum")
     img := x86.encode_prog(p, x86.x86_regfile())
-    testing.expect(len(img.syms) == 1, "sum: one fn")
+    testing.expect(nfns(img.syms) == 1, "sum: one fn")
     movsb := bb(bb(mkslice(byte, 0), 243), 164)
     testing.expect(findb(img.text, movsb) >= 0, "sum: rep movsb landing")
     // lea rdi, [rbp - off] = 48 8d 7d <disp8>
@@ -163,12 +162,26 @@ fn nglobs(syms: []native.ObjSym) -> int {
     return n
 }
 
+// fn symbols: global .text syms (o_desc_tab/_n are global rodata)
+fn nfns(syms: []native.ObjSym) -> int {
+    n := 0
+    i := 0
+    for i < len(syms) {
+        nb := syms[i].name as []byte
+        if (len(nb) == 0 || nb[0] != '.') && syms[i].sec == native.sec_text() {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
 fn test_x86_sym_order() {
     // emission order: null + section syms, then fn globals in fn
     // order — the writer's contract with the reloc table. Locals may
     // interleave; the global subsequence stays strictly ascending.
     img := encfx("ctrl.oxl")
-    testing.expect(nglobs(img.syms) == 4, "ctrl: sym count")
+    testing.expect(nfns(img.syms) == 4, "ctrl: sym count")
     i := 0
     asc := 1
     goff := -1
@@ -179,7 +192,8 @@ fn test_x86_sym_order() {
             continue
         }
         if img.syms[i].sec != native.sec_text() {
-            asc = 0
+            i = i + 1
+            continue
         }
         if img.syms[i].off <= goff {
             asc = 0
@@ -294,15 +308,24 @@ fn test_x86_f64() {
     testing.expect(findb(img.rodata, want) >= 0, "f64: 1.5 bit pattern in rodata")
     // the label sym is defined in rodata so its reloc resolves local
     lb := 0
+    dt := 0
+    dn := 0
     i := 0
     for i < len(img.syms) {
         nb := img.syms[i].name as []byte
         if len(nb) > 4 && nb[0] == '.' && nb[1] == 'L' && nb[2] == 'f' {
             lb = 1
         }
+        if img.syms[i].name == "o_desc_tab" {
+            dt = 1
+        }
+        if img.syms[i].name == "o_desc_tab_n" {
+            dn = 1
+        }
         i = i + 1
     }
     testing.expect(lb == 1, "f64: .Lf64 label sym")
+    testing.expect(dt == 1 && dn == 1, "desc: o_desc_tab stub syms emitted")
 }
 
 fn test_x86_fork6() {

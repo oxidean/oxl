@@ -370,17 +370,38 @@ if command -v readelf >/dev/null 2>&1; then
     "$OXL" build tests/x86drv.oxl -o "$scratch/x86drv$EXE" || { echo "FAIL native-x86 drv build"; exit 1; }
     "$scratch/x86drv$EXE" "$scratch/x86drv.o" > "$scratch/x86drv.out" || { echo "FAIL native-x86 drv run"; exit 1; }
     grep -q 'wrote ' "$scratch/x86drv.out" || { echo "FAIL native-x86 drv emit: $(cat "$scratch/x86drv.out")"; exit 1; }
-    readelf -h "$scratch/x86drv.o" | grep -q 'Class:.*ELF64' || { echo "FAIL native-x86 elf class"; exit 1; }
-    readelf -h "$scratch/x86drv.o" | grep -q 'Type:.*REL' || { echo "FAIL native-x86 elf type"; exit 1; }
-    readelf -h "$scratch/x86drv.o" | grep -q 'Machine:.*X86-64' || { echo "FAIL native-x86 elf machine"; exit 1; }
+    readelf -h "$scratch/x86drv.o" > "$scratch/x86drv.hdr" || { echo "FAIL native-x86 readelf -h"; exit 1; }
+    grep -q 'Class:.*ELF64' "$scratch/x86drv.hdr" || { echo "FAIL native-x86 elf class"; exit 1; }
+    grep -q 'Type:.*REL' "$scratch/x86drv.hdr" || { echo "FAIL native-x86 elf type"; exit 1; }
+    grep -q 'Machine:.*X86-64' "$scratch/x86drv.hdr" || { echo "FAIL native-x86 elf machine"; exit 1; }
     # P2.3 call emission lands R_X86_64_PC32 relocs against both the
     # in-object fn syms and the extern rt_* names
-    readelf -r "$scratch/x86drv.o" | grep -q 'R_X86_64_PC32' || { echo "FAIL native-x86 rela PC32"; exit 1; }
-    readelf -s "$scratch/x86drv.o" | grep -q 'FUNC' || { echo "FAIL native-x86 symtab"; exit 1; }
+    readelf -r "$scratch/x86drv.o" > "$scratch/x86drv.rel" || { echo "FAIL native-x86 readelf -r"; exit 1; }
+    grep -q 'R_X86_64_PC32' "$scratch/x86drv.rel" || { echo "FAIL native-x86 rela PC32"; exit 1; }
+    readelf -s "$scratch/x86drv.o" > "$scratch/x86drv.sym" || { echo "FAIL native-x86 readelf -s"; exit 1; }
+    grep -q 'FUNC' "$scratch/x86drv.sym" || { echo "FAIL native-x86 symtab"; exit 1; }
     if command -v objdump >/dev/null 2>&1; then
-        objdump -d "$scratch/x86drv.o" | grep -q 'ret' || { echo "FAIL native-x86 disasm"; exit 1; }
-        objdump -d "$scratch/x86drv.o" | grep -q 'call' || { echo "FAIL native-x86 call insn"; exit 1; }
+        # capture first — `grep -q` closes the pipe on first match and
+        # objdump's SIGPIPE then trips pipefail on longer listings
+        objdump -d "$scratch/x86drv.o" > "$scratch/x86drv.dis" || { echo "FAIL native-x86 objdump"; exit 1; }
+        grep -q 'ret' "$scratch/x86drv.dis" || { echo "FAIL native-x86 disasm"; exit 1; }
+        grep -q 'call' "$scratch/x86drv.dis" || { echo "FAIL native-x86 call insn"; exit 1; }
     fi
+fi
+
+# P2.5 link path (C3/C4): emit the iface fixture to .o, link through
+# the crt-probe + ld + liboxlrt.a path, execute, and compare stdout —
+# the end-to-end execution evidence for the native lane. Skipped
+# cleanly on hosts without ld or a prebuilt archive; the crt-probe
+# failure diagnostic is only reachable on hosts lacking the crt set
+# (no way to simulate absent /usr/lib portably).
+if command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
+    [ -x "$scratch/x86drv$EXE" ] || "$OXL" build tests/x86drv.oxl -o "$scratch/x86drv$EXE" || { echo "FAIL native-x86 drv build"; exit 1; }
+    "$scratch/x86drv$EXE" "$scratch/iface-link.o" bootstrap/codegen/native/testdata/iface.oxl link > "$scratch/linkdrv.out" || { echo "FAIL native-link drv: $(cat "$scratch/linkdrv.out")"; exit 1; }
+    grep -q 'linked ' "$scratch/linkdrv.out" || { echo "FAIL native-link: $(cat "$scratch/linkdrv.out")"; exit 1; }
+    out=$("$scratch/iface-link.o.bin") || { echo "FAIL native-link exec"; exit 1; }
+    want=$(printf '12\n30\n42\n23\n11\n6')
+    [ "$out" = "$want" ] || { echo "FAIL native-link output: $out"; exit 1; }
 fi
 
 sect "oxl test: io (s2)"

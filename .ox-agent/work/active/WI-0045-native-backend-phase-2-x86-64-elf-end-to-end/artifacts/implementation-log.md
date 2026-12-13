@@ -141,3 +141,34 @@ have trapped ANY program with a dropped call result.
 - Reference: C lane `gframe*`/`gdefer`/`gsusp*` in codegen.oxl +
   rt.c executor (~lines 208-800).
 - Unblocks the 38 carved corpus entries.
+
+## 2025-… (P2.5 link path landed — full native e2e)
+
+- `scripts/stage0.sh rt` (now also chained from `build`): compiles
+  `runtime/rt.c` with `-DOXL_NET -DOXL_MATH -DOXL_CRYPTO` (-DOXL_SQLITE
+  only when `LANG_SQLITE_SRC` supplies headers) into
+  `target/liboxlrt.a` via `ar rcsD`.
+- `bootstrap/codegen/native/link.oxl` (new, C4): `crt_probe()`
+  walks `cc|gcc -print-file-name=crt1.o` -> `/usr/lib /usr/lib64
+  /usr/lib/x86_64-linux-gnu /lib64 /lib/x86_64-linux-gnu` ->
+  `LANG_CRT_DIR`, returning the searched list for the diagnostic.
+  `link_obj(img, obj, out, rta, rtsrc, scratch)` runs
+  `ld -o out crt1.o crti.o <obj> <cond objs> liboxlrt.a <cond libs>
+  -lc -lpthread -lm crtn.o -dynamic-linker /lib64/ld-linux-x86-64.so.2`
+  + `LANG_LDFLAGS`. sqlite needle on `img.exts` compiles an
+  -DOXL_SQLITE rt.o shim + amalgamation obj when LANG_SQLITE_SRC set,
+  else adds `-lsqlite3`.
+- enc.oxl: `o_desc_tab` (88B zero RtTypeDesc row) + `o_desc_tab_n`
+  (8B zero) global rodata syms appended before the `img.rodata`
+  snapshot — rt.c's `desc_at` references them unconditionally, so
+  every native binary needs them; stub until real desc emit lands.
+- x86drv `link` mode (argv[3]) refuses to link when fork-6 diags are
+  present; verified e2e: iface.oxl -> .o -> ld link -> binary prints
+  `12 30 42 23 11 6`, exit 0, no manual stubs.
+- run.sh: native-link block appended to the x86 section (guarded by
+  `command -v ld` + `target/liboxlrt.a`); asserts binary output
+  matches `12\n30\n42\n23\n11\n6`. The crt-probe failure diagnostic
+  is host-dependent (needs a host genuinely lacking crt) — noted in
+  the section comment.
+- native_x86_test: `nfns()` counts global .text syms (desc stubs are
+  global rodata now); `test_x86_f64` asserts both stub syms exist.

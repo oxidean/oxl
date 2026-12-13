@@ -54,4 +54,23 @@ fn main() {
         println("close failed")
     }
     println("wrote " + itoa(len(obj)) + " bytes")
+    // optional argv[3] == "link": run the C4 ld path (needs
+    // target/liboxlrt.a from `scripts/stage0.sh rt`)
+    if os.nargs() > 3 && os.args(3) == "link" {
+        if len(img.diags) > 0 {
+            println("link: refusing — fork-6 carve diags present (ud2 backstop only)")
+            return
+        }
+        rta := "target/liboxlrt.a"
+        if !os.exists(rta) {
+            println("link: liboxlrt.a missing — run scripts/stage0.sh rt")
+            return
+        }
+        d := native.link_obj(img, out, out + ".bin", rta, "runtime/rt.c", "/tmp")
+        if len(d) > 0 {
+            println("link: " + d)
+            return
+        }
+        println("linked " + out + ".bin")
+    }
 }

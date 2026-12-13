@@ -52,6 +52,7 @@ struct Interval {
     preg: int, // -1 unassigned
     slot: int, // -1 unspilled
     cls: int,
+    xcall: int, // 1 = interval strictly spans a call op (no caller-saved)
 }
 
 struct Alloc {
@@ -127,6 +128,24 @@ fn mark_use(ps: []VPos, v: int, pos: int) {
 
 fn build_intervals(f: ref LirFn) -> []Interval {
     ps := positions(f)
+    // call positions on the same numbering as positions() — an
+    // interval strictly containing one may not bind a caller-saved
+    // preg (the call clobbers it; ADR-0031/verify_lir asserts this)
+    cpos := mkslice(int, 0)
+    cp := 2
+    bi := 0
+    for bi < len(f.blocks) {
+        j3 := 0
+        for j3 < len(f.blocks[bi].ops) {
+            k := f.blocks[bi].ops[j3].k
+            if k == k_call() || k == k_calli() || k == k_callv() {
+                cpos = push(cpos, cp)
+            }
+            cp = cp + 2
+            j3 = j3 + 1
+        }
+        bi = bi + 1
+    }
     is := mkslice(Interval, f.nvreg)
     i := 0
     for i < f.nvreg {
@@ -143,7 +162,15 @@ fn build_intervals(f: ref LirFn) -> []Interval {
             }
             j = j + 1
         }
-        is[i] = Interval{v: i, start: st, end: en, uses: ps[i].uses, preg: -1, slot: -1, cls: vcls(w)}
+        xc := 0
+        j = 0
+        for j < len(cpos) {
+            if st < cpos[j] && cpos[j] < en {
+                xc = 1
+            }
+            j = j + 1
+        }
+        is[i] = Interval{v: i, start: st, end: en, uses: ps[i].uses, preg: -1, slot: -1, cls: vcls(w), xcall: xc}
         i = i + 1
     }
     return is
@@ -210,7 +237,7 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
         }
         sc.act = compact(sc.act)
         cls := is[ci].cls
-        p := alloc_preg(sc, rf, cls)
+        p := alloc_preg(sc, rf, cls, is[ci].xcall)
         if p >= 0 {
             is[ci].preg = p
             sc.act = push_sorted_end(sc.act, is, ci)
@@ -227,7 +254,7 @@ fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
                 }
                 j2 = j2 + 1
             }
-            if bi >= 0 && is[bi].end > is[ci].end {
+            if bi >= 0 && is[bi].end > is[ci].end && (is[ci].xcall == 0 || preg_callee(rf, cls, is[bi].preg) == 1) {
                 is[ci].preg = is[bi].preg
                 is[bi].preg = -1
                 is[bi].slot = 1
@@ -254,11 +281,32 @@ fn compact(a: []int) -> []int {
 
 struct Scan { freeg: []int, freef: []int, act: []int }
 
-fn alloc_preg(sc: mut Scan, rf: ref RegFile, cls: int) -> int {
+fn preg_callee(rf: ref RegFile, cls: int, id: int) -> int {
     if cls == c_gp() {
         i := 0
         for i < len(rf.gp) {
-            if sc.freeg[i] == 1 {
+            if rf.gp[i].id == id {
+                return rf.gp[i].callee
+            }
+            i = i + 1
+        }
+        return 0
+    }
+    i2 := 0
+    for i2 < len(rf.fp) {
+        if rf.fp[i2].id == id {
+            return rf.fp[i2].callee
+        }
+        i2 = i2 + 1
+    }
+    return 0
+}
+
+fn alloc_preg(sc: mut Scan, rf: ref RegFile, cls: int, xcall: int) -> int {
+    if cls == c_gp() {
+        i := 0
+        for i < len(rf.gp) {
+            if sc.freeg[i] == 1 && (xcall == 0 || rf.gp[i].callee == 1) {
                 sc.freeg[i] = 0
                 return rf.gp[i].id
             }
@@ -268,7 +316,7 @@ fn alloc_preg(sc: mut Scan, rf: ref RegFile, cls: int) -> int {
     }
     i2 := 0
     for i2 < len(rf.fp) {
-        if sc.freef[i2] == 1 {
+        if sc.freef[i2] == 1 && (xcall == 0 || rf.fp[i2].callee == 1) {
             sc.freef[i2] = 0
             return rf.fp[i2].id
         }
@@ -607,9 +655,24 @@ fn slot_bytes(f: ref LirFn, i: int) -> int {
 }
 
 // slot id -> frame offset: each lowering slot starts 8-aligned,
-// spills tile at 8B in the tail region
+// spills tile at 8B in the tail region. Spill aux ids are sparse
+// (nslot+vreg), so the table must cover the max referenced id, not
+// just nslot+nspill entries.
 fn frame_layout(f: ref LirFn, nspill: int) -> []int {
     n := f.nslot + nspill
+    bi := 0
+    for bi < len(f.blocks) {
+        ops := f.blocks[bi].ops
+        j := 0
+        for j < len(ops) {
+            o := ops[j]
+            if (o.k == k_spill() || o.k == k_reload()) && o.aux + 1 > n {
+                n = o.aux + 1
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
     off := mkslice(int, n)
     cur := 0
     i := 0
@@ -627,7 +690,28 @@ fn frame_layout(f: ref LirFn, nspill: int) -> []int {
 // ---------- verify_alloc ----------
 // Rebuilds intervals on the final op stream and checks: every vreg
 // has a location; no two overlapping-live vregs share a preg.
-fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, d: []str) -> []str {
+fn preg_callee_id(rf: ref RegFile, id: int) -> int {
+    if rf == nil {
+        return 1 // no regfile context — treat as callee (don't flag)
+    }
+    i := 0
+    for i < len(rf.gp) {
+        if rf.gp[i].id == id {
+            return rf.gp[i].callee
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < len(rf.fp) {
+        if rf.fp[i].id == id {
+            return rf.fp[i].callee
+        }
+        i = i + 1
+    }
+    return 1
+}
+
+fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, d: []str, rf: ref RegFile) -> []str {
     if a == nil {
         return d
     }
@@ -664,6 +748,21 @@ fn verify_alloc(ops: []LirBlock, nvreg: int, a: ref Alloc, d: []str) -> []str {
                     }
                 }
                 j = j + 1
+            }
+        }
+        i22 = i22 + 1
+    }
+    // call-clobber: no interval bound to a caller-saved preg may
+    // strictly span a call op — the call destroys it (ADR-0031).
+    i22 = 0
+    for i22 < len(is) {
+        if is[i22].xcall == 1 {
+            v3 := is[i22].v
+            if v3 < len(a.locs) {
+                p3 := a.locs[v3]
+                if p3 >= 0 && preg_callee_id(rf, p3) == 0 {
+                    d = push(d, "call-clobber: %v" + itoa(v3) + " bound to caller-saved p" + itoa(p3) + " spans a call")
+                }
             }
         }
         i22 = i22 + 1

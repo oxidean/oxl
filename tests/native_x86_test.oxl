@@ -1,0 +1,166 @@
+package main
+
+// WI-0045 phase-2 native backend: x86-64 encoder + ELF writer over
+// the testdata fixtures. Assertions are byte-shape invariants —
+// prologue/epilogue forms, rep-movsb aggregate landings, spill-slot
+// traffic — plus ELF header/symtab fields and emit determinism.
+import "std/testing"
+
+import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/codegen/native"
+
+import "oxl/bootstrap/codegen/native/x86"
+
+// check a fixture program; the checker must accept it cleanly
+// (relative to the repo root — `oxl test` runs from the workdir).
+fn ckfx(path: str) -> own check.CkRes {
+    r := check.check_file("bootstrap/codegen/native/testdata/" + path, 1)
+    testing.expect(r != nil, "check " + path + ": nil result")
+    if r != nil {
+        testing.expect(len(r.ck.diags) == 0, "check " + path + ": " + itoa(len(r.ck.diags)) + " diags")
+    }
+    return r
+}
+
+fn encfx(path: str) -> own native.ObjImage {
+    p := native.lower(ckfx(path), 0, "")
+    testing.expect(len(p.diags) == 0, path + ": lowering diags")
+    return x86.encode_prog(p, x86.x86_regfile())
+}
+
+// append v as one byte — needle builder for byte-shape asserts
+fn bb(b: []byte, v: int) -> []byte {
+    return push(b, v as byte)
+}
+
+// first offset of needle in hay, -1 when absent
+fn findb(hay: []byte, needle: []byte) -> int {
+    i := 0
+    for i + len(needle) <= len(hay) {
+        j := 0
+        ok := 1
+        for j < len(needle) {
+            if hay[i + j] != needle[j] {
+                ok = 0
+            }
+            j = j + 1
+        }
+        if ok == 1 {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn test_x86_add() {
+    img := encfx("add.oxl")
+    testing.expect(len(img.text) > 8, "add: text emitted")
+    // every fn opens with push rbp; mov rbp,rsp = 55 48 89 e5
+    pro := bb(bb(bb(bb(mkslice(byte, 0), 85), 72), 137), 229)
+    testing.expect(findb(img.text, pro) == 0, "add: prologue bytes")
+    testing.expect(findb(img.text, bb(mkslice(byte, 0), 195)) >= 0, "add: ret present")
+    testing.expect(len(img.syms) == 2, "add: two fn syms")
+    testing.expect(len(img.relocs) >= 1, "add: println reloc")
+    found := 0
+    i := 0
+    for i < len(img.relocs) {
+        if img.relocs[i].typ == native.r_pc32() && img.relocs[i].addend == -4 {
+            found = 1
+        }
+        i = i + 1
+    }
+    testing.expect(found == 1, "add: PC32 reloc addend -4")
+}
+
+fn test_x86_dead_dst() {
+    // ctrl.oxl's main carries an allocator-dead imm dst — the op must
+    // skip materializing rather than trap (regression: dstdead gate)
+    img := encfx("ctrl.oxl")
+    testing.expect(len(img.text) > 0, "ctrl: encoded despite dead dst")
+    testing.expect(len(img.syms) == 4, "ctrl: four fn syms")
+}
+
+fn test_x86_aggparam() {
+    // sum(xs: []int): the aggregate param lands via rep movsb from
+    // the caller's slot pointer into the callee's bound slot
+    p := native.lower(ckfx("ctrl.oxl"), 0, "sum")
+    img := x86.encode_prog(p, x86.x86_regfile())
+    testing.expect(len(img.syms) == 1, "sum: one fn")
+    movsb := bb(bb(mkslice(byte, 0), 243), 164)
+    testing.expect(findb(img.text, movsb) >= 0, "sum: rep movsb landing")
+    // lea rdi, [rbp - off] = 48 8d 7d <disp8>
+    lea := bb(bb(bb(mkslice(byte, 0), 72), 141), 125)
+    testing.expect(findb(img.text, lea) >= 0, "sum: slot addr lea")
+}
+
+fn test_x86_spill() {
+    // spill.oxl's many(): entry spills must read the params' incoming
+    // arg locations — caller-stack words for ords >= 6 — then store
+    // to frame slots. Shapes: mov r10,[rbp+off] = 4c 8b 55 <disp8>;
+    // mov [rbp-off],r10 = 4c 89 95 <disp32>.
+    img := encfx("spill.oxl")
+    ldarg := bb(bb(bb(mkslice(byte, 0), 76), 139), 85)
+    stslot := bb(bb(bb(mkslice(byte, 0), 76), 137), 149)
+    testing.expect(findb(img.text, ldarg) >= 0, "spill: caller-stack arg read")
+    testing.expect(findb(img.text, stslot) >= 0, "spill: frame slot store")
+    // reload side: mov r10,[rbp-off] = 4c 8b 95 <disp32>
+    ldrel := bb(bb(bb(mkslice(byte, 0), 76), 139), 149)
+    testing.expect(findb(img.text, ldrel) >= 0, "spill: slot reload")
+}
+
+fn test_x86_ctrl_flow() {
+    // fib lowers bra/brc — jmp E9 rel32 and jcc 0F 8x rel32 forms
+    p := native.lower(ckfx("ctrl.oxl"), 0, "fib")
+    img := x86.encode_prog(p, x86.x86_regfile())
+    testing.expect(findb(img.text, bb(mkslice(byte, 0), 233)) >= 0, "fib: jmp rel32")
+    jcc := bb(bb(mkslice(byte, 0), 15), 133)
+    testing.expect(findb(img.text, jcc) >= 0, "fib: jnz rel32")
+}
+
+fn test_x86_elf() {
+    img := encfx("add.oxl")
+    obj := native.elf_write(img)
+    testing.expect(len(obj) > 64, "elf: header+body")
+    // ehdr: magic + class/data/version + ET_REL + EM_X86_64
+    testing.expect(obj[0] == 127 as byte && obj[1] == 'E' && obj[2] == 'L' && obj[3] == 'F', "elf: magic")
+    testing.expect(obj[4] == 2 as byte, "elf: ELFCLASS64")
+    testing.expect(obj[5] == 1 as byte, "elf: LSB")
+    testing.expect(obj[16] == 1 as byte && obj[17] == 0 as byte, "elf: ET_REL")
+    testing.expect(obj[18] == 62 as byte && obj[19] == 0 as byte, "elf: EM_X86_64")
+    // shentsize=64 shnum=7 shstrndx=6
+    testing.expect(obj[58] == 64 as byte, "elf: shentsize 64")
+    testing.expect(obj[60] == 7 as byte, "elf: shnum 7")
+    testing.expect(obj[62] == 6 as byte, "elf: shstrndx 6")
+    // deterministic: second write byte-identical
+    obj2 := native.elf_write(encfx("add.oxl"))
+    testing.expect(len(obj2) == len(obj), "elf: rerun size")
+    same := 1
+    i := 0
+    for i < len(obj) {
+        if obj[i] != obj2[i] {
+            same = 0
+        }
+        i = i + 1
+    }
+    testing.expect(same == 1, "elf: byte-identical rerun")
+}
+
+fn test_x86_sym_order() {
+    // emission order: null + section syms, then fn globals in fn
+    // order — the writer's contract with the reloc table
+    img := encfx("ctrl.oxl")
+    testing.expect(len(img.syms) == 4, "ctrl: sym count")
+    testing.expect(img.syms[0].sec == native.sec_text(), "ctrl: sym sec")
+    testing.expect(img.syms[0].off == 0, "ctrl: first fn at 0")
+    i := 1
+    asc := 1
+    for i < len(img.syms) {
+        if img.syms[i].off <= img.syms[i - 1].off {
+            asc = 0
+        }
+        i = i + 1
+    }
+    testing.expect(asc == 1, "ctrl: sym offsets ascending")
+}

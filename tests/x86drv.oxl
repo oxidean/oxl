@@ -1,0 +1,38 @@
+package main
+
+// WI-0045 native-lane driver: lower + encode the spill fixture, emit
+// a real .o through the ELF writer, and write it to argv[1]. run.sh
+// execs this under readelf/objdump where the tools exist — the
+// byte-shape assertions live in native_x86_test.oxl.
+import "oxl/bootstrap/check"
+import "oxl/bootstrap/codegen/native"
+import "oxl/bootstrap/codegen/native/x86"
+import "std/os"
+
+fn main() {
+    out := "/tmp/add.o"
+    if os.nargs() > 1 {
+        out = os.args(1)
+    }
+    r := check.check_file("bootstrap/codegen/native/testdata/spill.oxl", 1)
+    p := native.lower(r, 0, "")
+    rf := x86.x86_regfile()
+    img := x86.encode_prog(p, rf)
+    println("text=" + itoa(len(img.text)) + " rodata=" + itoa(len(img.rodata)) + " relocs=" + itoa(len(img.relocs)) + " syms=" + itoa(len(img.syms)) + " exts=" + itoa(len(img.exts)))
+    obj := native.elf_write(img)
+    [f, e] = os.create(out)
+    if e != nil {
+        println("create failed")
+        return
+    }
+    [n, we] = f.write(obj)
+    if we != nil || n != len(obj) {
+        println("write failed")
+        return
+    }
+    ce := f.close()
+    if ce != nil {
+        println("close failed")
+    }
+    println("wrote " + itoa(len(obj)) + " bytes")
+}

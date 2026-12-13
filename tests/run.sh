@@ -357,6 +357,31 @@ for f in add ctrl match spill logic defer; do
     done
 done
 
+sect "oxl test: native x86 encode + ELF"
+out=$("$TB/tests__native_x86_test$EXE")
+for t in test_x86_add test_x86_dead_dst test_x86_aggparam test_x86_spill test_x86_ctrl_flow test_x86_elf test_x86_sym_order; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-x86: $out"; exit 1; }
+done
+# end-to-end object emission: encode+write the fixtures through the
+# same path the driver's native lane uses, then let readelf/objdump
+# (where present) prove the .o is well-formed — golden bytes live in
+# the unit test; this section is the tool-corroborated check
+if command -v readelf >/dev/null 2>&1; then
+    "$OXL" build tests/x86drv.oxl -o "$scratch/x86drv$EXE" || { echo "FAIL native-x86 drv build"; exit 1; }
+    "$scratch/x86drv$EXE" "$scratch/x86drv.o" > "$scratch/x86drv.out" || { echo "FAIL native-x86 drv run"; exit 1; }
+    grep -q 'wrote ' "$scratch/x86drv.out" || { echo "FAIL native-x86 drv emit: $(cat "$scratch/x86drv.out")"; exit 1; }
+    readelf -h "$scratch/x86drv.o" | grep -q 'Class:.*ELF64' || { echo "FAIL native-x86 elf class"; exit 1; }
+    readelf -h "$scratch/x86drv.o" | grep -q 'Type:.*REL' || { echo "FAIL native-x86 elf type"; exit 1; }
+    readelf -h "$scratch/x86drv.o" | grep -q 'Machine:.*X86-64' || { echo "FAIL native-x86 elf machine"; exit 1; }
+    # P2.2 objects carry no relocs yet (call/susp emission is P2.3+) —
+    # assert the symbol table resolves and .text disassembles; the
+    # PC32 relocation assert arrives with the call emitter.
+    readelf -s "$scratch/x86drv.o" | grep -q 'FUNC' || { echo "FAIL native-x86 symtab"; exit 1; }
+    if command -v objdump >/dev/null 2>&1; then
+        objdump -d "$scratch/x86drv.o" | grep -q 'ret' || { echo "FAIL native-x86 disasm"; exit 1; }
+    fi
+fi
+
 sect "oxl test: io (s2)"
 out=$("$TB/tests__io_test$EXE")
 printf '%s

@@ -228,7 +228,7 @@ fn elf_write(img: ref ObjImage) -> []byte {
     wb_le16(w, 64)  // ehsize
     wb_le16(w, 0)   // phentsize
     wb_le16(w, 0)   // phnum
-    wb_le16(w, 56)  // shentsize
+    wb_le16(w, 64)  // shentsize
     wb_le16(w, 7)   // shnum
     wb_le16(w, 6)   // shstrndx
 
@@ -253,8 +253,8 @@ fn elf_write(img: ref ObjImage) -> []byte {
     wb_align(w, 8)
     shoff := len(w.b)
 
-    // section headers — 7 × 56 bytes
-    wb_pad(w, 56) // null shdr
+    // section headers — 7 × 64 bytes
+    wb_pad(w, 64) // null shdr
     // name offsets into shstrtab: computed from the literal layout
     // ".text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0"
     n_text := 1

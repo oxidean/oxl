@@ -2399,15 +2399,19 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
             // receiver first (methods), then declared params
             pl := params
             if recv != nil {
-                pv := lnewv(lx, w64())
-                lx.f.params = push(lx.f.params, pv)
-                lx.f.pw = push(lx.f.pw, w64())
                 rt2 := lty_ty(lx, recv)
                 w := lw(lx.ck, rt2)
                 if w == 0 {
+                    // aggregate receiver: caller passes a slot pointer;
+                    // params record the bound slot, never a vreg
                     s := lnewslot(lx, lsize(lx.ck, rt2))
                     lbind(lx, "self", rt2, s, 1)
+                    lx.f.params = push(lx.f.params, 0 - s - 2)
+                    lx.f.pw = push(lx.f.pw, 0)
                 } else {
+                    pv := lnewv(lx, w64())
+                    lx.f.params = push(lx.f.params, pv)
+                    lx.f.pw = push(lx.f.pw, w64())
                     lbind(lx, "self", rt2, pv, 0)
                 }
             }
@@ -2420,7 +2424,10 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
                         if w2 == 0 {
                             s2 := lnewslot(lx, lsize(lx.ck, pt))
                             lbind(lx, name, pt, s2, 1)
-                            lx.f.params = push(lx.f.params, -1)
+                            // slot-bound param: encode the slot as
+                            // -(slot+2), same convention as operand
+                            // lists — the encoder copies [argptr]
+                            lx.f.params = push(lx.f.params, 0 - s2 - 2)
                             lx.f.pw = push(lx.f.pw, 0)
                         } else {
                             pv2 := lnewv(lx, w2)

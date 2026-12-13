@@ -3511,10 +3511,10 @@ out=$("$SEEDOXL" run cmd/oxl -- run examples/hello.oxl)
 sect "toolchain driver fmt + doc (t3)"
 # `fmt --check` under the self driver across the same corpus the
 # seed covers below — every tracked .oxl is canonically formatted,
-# so both drivers must agree the tree is clean
-if ! "$SELFOXL" fmt --check $(find std bootstrap tests examples cmd -name '*.oxl' | sort); then
-    echo "FAIL self driver fmt --check: corpus not canonical"; exit 1
-fi
+# so both drivers must agree the tree is clean. Chunked: one
+# invocation retains ~44MB per file (#363) and OOMs the hosted
+# runner; 100-file batches stay far under the cgroup limit.
+find std bootstrap tests examples cmd -name '*.oxl' | sort | xargs -n 100 "$SELFOXL" fmt --check || { echo "FAIL self driver fmt --check: corpus not canonical"; exit 1; }
 # a valid but unformatted file must fail --check with exit 1 and the
 # `not formatted` diagnostic — a crash or parse reject would also exit
 # nonzero, so assert both the code and the message

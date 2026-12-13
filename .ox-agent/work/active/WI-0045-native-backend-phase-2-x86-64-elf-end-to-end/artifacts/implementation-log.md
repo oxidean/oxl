@@ -265,3 +265,29 @@ have trapped ANY program with a dropped call result.
   * chore(stage0) c7c44e1: snapshot regen — P2.6 driver wiring pulled
     native/x86 into the cmd/oxl emit, so enc.oxl changes now DO drift
     the snapshot (earlier DCE note superseded).
+- Verification stage: code-review run collected pass_with_notes —
+  two independent subagent reviews (codegen core, driver/test/CI)
+  found 2 high / 4 med / 6 low; all actioned in a8d2bb6:
+  * enc: post-split width table for call marshal (e.vw = a.vw) —
+    split f64 vregs had been marshalled via rax not xmm0
+  * enc: sretoff now includes 8*ncs, computed after saves sizing,
+    stash written after sub rsp (was: wild rep movsb on sret+push
+    overlaps)
+  * enc: diag-laden programs get a susp-op-kind scan instead of
+    alloc+encode — dead vregs from failed lowering had trapped the
+    compiler (rt_trap 10 SIGABRT); fork-6 carve tags preserved so the
+    lane gate holds. db_sql + extra_aws proved real carve users
+    (crash had masked them) — tagged, list now 103
+  * enc: rtret += rt_ftoa/rt_ftoa_p; lower: ftoa 16B sret marshal;
+    lbuiltin_known + lty_builtin += ftoi/itof/ftoa
+  * reg: bound_saves class-gates fp preg ids (no more spurious xmm
+    pushes)
+  * link: LANG_LDFLAGS whitespace-split; driver: --emit-obj+--emit-only
+    conflict diag, --triple linux-x64-only, scratch dirs after diag
+    check; stage0 sqlite attempt unconditional w/ fallback
+  * run.sh: native sections host-gated linux/x86_64 (crt_probe can't
+    run on macOS despite ld+archive); nat_trip fails on rc>128
+- verify run collected pass → WI-0045 advanced to shipping.
+- tests/run.sh ALL TESTS PASSED post-fixes; ubuntu:24.04 docker repro
+  green on every case; db_sql busy-exec is a known load flake.
+- Pending: CI on a8d2bb6 → merge #362 → main CI → ship.

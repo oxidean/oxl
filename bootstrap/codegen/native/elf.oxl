@@ -5,6 +5,8 @@ package native
 // .o byte stream. Byte-deterministic by construction: sections in
 // fixed order, symbols in emission order (externs sorted by name),
 // no hash iteration anywhere.
+import "std/collections"
+
 import "std/encoding/binary"
 
 // ---------- object image (encoder <-> writer boundary) ----------
@@ -42,6 +44,10 @@ fn sec_rodata() -> int {
 fn r_pc32() -> int {
     return 2
 } // R_X86_64_PC32
+
+fn r_plt32() -> int {
+    return 4
+} // R_X86_64_PLT32
 
 fn r_32s() -> int {
     return 10
@@ -202,16 +208,34 @@ fn elf_write(img: ref ObjImage) -> []byte {
         i = i + 1
     }
 
-    // symbol index lookup for relocs: name -> symtab index via a
-    // linear scan — counts are small enough that a map isn't worth
-    // it here.
+    // symbol index lookup for relocs: build the name->index map once
+    // — N fns calling late symbols would make the linear scan O(N^2)
+    six := collections.map_new()
+    i = 0
+    for i < len(img.syms) {
+        if !collections.map_has(six, img.syms[i].name) {
+            collections.map_set(six, img.syms[i].name, 3 + i)
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < len(img.exts) {
+        if !collections.map_has(six, img.exts[i]) {
+            collections.map_set(six, img.exts[i], 3 + len(img.syms) + i)
+        }
+        i = i + 1
+    }
+    collections.map_set(six, ".text", 1)
+    collections.map_set(six, ".rodata", 2)
 
     // ---- rela.text ----
     rela := mkslice(byte, 0)
     i = 0
     for i < len(img.relocs) {
         r := img.relocs[i]
-        si := sym_index(img, r.sym)
+        si := 0
+        [si2, ok2] = collections.map_get(six, r.sym)
+        si = si2
         rela = app_rela(rela, r.off, si, r.typ, r.addend)
         i = i + 1
     }

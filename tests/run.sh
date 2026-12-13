@@ -349,7 +349,7 @@ done
 # exercise the real CLI path: every fixture must emit through both LIR
 # modes, produce a well-formed dump, and repeated dumps must be
 # byte-identical (WI-0044 determinism contract)
-for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic; do
+for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic fixarith fixfmod mixargs sretfwd; do
     for m in lir lir-alloc; do
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.1" || { echo "FAIL native-lir cli $m $f"; exit 1; }
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.2" || { echo "FAIL native-lir cli $m $f rerun"; exit 1; }
@@ -412,7 +412,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     "$scratch/x86drv$EXE" "$scratch/iface-link.o" bootstrap/codegen/native/testdata/iface.oxl link > "$scratch/linkdrv.out" || { echo "FAIL native-link drv: $(cat "$scratch/linkdrv.out")"; exit 1; }
     grep -q 'linked ' "$scratch/linkdrv.out" || { echo "FAIL native-link: $(cat "$scratch/linkdrv.out")"; exit 1; }
     out=$("$scratch/iface-link.o.bin") || { echo "FAIL native-link exec"; exit 1; }
-    want=$(printf '12\n30\n42\n23\n11\n6')
+    want=$(printf '12\n30\n42\n43\n23\n11\n6')
     [ "$out" = "$want" ] || { echo "FAIL native-link output: $out"; exit 1; }
 fi
 
@@ -430,8 +430,7 @@ fi
 #      `run --target native` execs
 # slice_oob/slice_range stay out: they're trap-expectation files and
 # the native lane has no bounds/range checks yet (phase-2 gap — the
-# C lane rt-traps, the native binary walks off the slice). testdata
-# iface is out: pair-return iface dispatch crashes mid-run.
+# C lane rt-traps, the native binary walks off the slice).
 # Host-gated like the link section above — ld+archive exist on
 # macOS/MinGW but the crt probe can never satisfy crtset() there.
 if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
@@ -451,7 +450,11 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/add.oxl:td-add" \
         "bootstrap/codegen/native/testdata/logic.oxl:td-logic" \
         "bootstrap/codegen/native/testdata/match.oxl:td-match" \
-        "bootstrap/codegen/native/testdata/spill.oxl:td-spill"; do
+        "bootstrap/codegen/native/testdata/spill.oxl:td-spill" \
+        "bootstrap/codegen/native/testdata/iface.oxl:td-iface" \
+        "bootstrap/codegen/native/testdata/fixarith.oxl:td-fixarith" \
+        "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
+        "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1

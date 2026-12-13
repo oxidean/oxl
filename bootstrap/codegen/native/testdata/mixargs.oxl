@@ -1,0 +1,12 @@
+package main
+
+// f9 is the 9th fp arg (stack slot 0 for the caller's shared
+// counter); i7 is the 7th gp arg (stack slot 1). A per-class callee
+// ordinal would read slot 0 for i7 — f9's f64 bits.
+fn mix(f1: float, f2: float, f3: float, f4: float, f5: float, f6: float, f7: float, f8: float, f9: float, i1: int, i2: int, i3: int, i4: int, i5: int, i6: int, i7: int) -> int {
+    return ftoi(f9) + i7
+}
+
+fn main() {
+    println(mix(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10, 20, 30, 40, 50, 60, 70)) // 79
+}

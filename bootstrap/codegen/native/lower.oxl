@@ -133,14 +133,49 @@ fn lsplitv(lx: mut L, dst: []int, addr: int, sz: int) -> []int {
 // collect an extern aggregate return into a caller slot: <=16B
 // arrives in rax[:rdx] (aux=2 marshals both regs), >16B is handled
 // by the generic sret path upstream
-fn lret_agg(lx: mut L, o: LirOp, sz: int) -> int {
+fn lret_agg(lx: mut L, o: LirOp, sz: int, rt: int) -> int {
+    // SysV return classification per eightbyte: all-INTEGER returns
+    // in rax[:rdx], all-SSE in xmm0[:xmm1], mixed splits the pair.
+    // Nested aggregates and partial-fp chunks are MEMORY class —
+    // the callee returns via hidden ptr, not the regs we read.
+    c0 := 0
+    c1 := 0
+    fl3 := lsfields(lx.ck, rt)
+    off := 0
+    for fl3 != nil {
+        fw3 := lw(lx.ck, fl3.v.t)
+        fsz := lsize(lx.ck, fl3.v.t)
+        if fsz < 8 {
+            fsz = 8
+        }
+        if fw3 == 0 {
+            ldiag(lx, "extern aggregate return: nested field `" + fl3.v.n + "` makes a MEMORY-class layout — unsupported")
+        } else if fw3 == wf64() && fsz != 8 {
+            ldiag(lx, "extern aggregate return: fp field `" + fl3.v.n + "` crosses an eightbyte — unsupported")
+        } else if fw3 == wf64() {
+            if off / 8 == 0 {
+                c0 = 1
+            }
+            if off / 8 == 1 {
+                c1 = 1
+            }
+        }
+        off = off + fsz
+        fl3 = fl3.next
+    }
     sl := lnewslot(lx, sz)
     a := lslotaddr(lx, sl)
     o.aux = 1
     o.dst = lnewv(lx, w64())
+    if c0 == 1 {
+        o.dst = lnewv(lx, wf64())
+    }
     if sz > 8 {
         o.aux = 2
         o.b = lnewv(lx, w64())
+        if c1 == 1 {
+            o.b = lnewv(lx, wf64())
+        }
     }
     lemit(lx, o)
     lstore(lx, a, 0, o.dst, w64())
@@ -360,6 +395,40 @@ fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     if lbuiltin_known(name) == 1 {
         return lty_builtin(lx, name, args)
     }
+    // method call: resolve through the receiver's static type —
+    // `obj.m()` fails every name lookup above (callee_name yields
+    // `obj.m`, not `T.m`), so without this the result types t_unk
+    // and `let2` misclassifies the first binding as an aggregate.
+    match f {
+        parser.Node.Field{obj, name} => {
+            ot := ldt(lx.ck, lsub(lx, lty(lx, obj)))
+            if ot >= 0 && ot < len(lx.ck.tyv) {
+                if lx.ck.tyv[ot].k == check.k_iface() {
+                    ii := check.iface_ent(lx.ck, lx.ck.tyv[ot].name)
+                    if ii >= 0 {
+                        ml := lx.ck.ifacesv[ii].methods
+                        for ml != nil && ml.v.n != name {
+                            ml = ml.next
+                        }
+                        if ml != nil && ml.v.retk > 0 {
+                            return lsub(lx, ml.v.ret1)
+                        }
+                    }
+                }
+                mn := lx.ck.tyv[ot].name + "." + name
+                if collections.map_has(lx.ck.fns, mn) {
+                    [fi3, e3] = collections.map_get(lx.ck.fns, mn)
+                    sig3 := lx.ck.fnsv[fi3]
+                    if sig3.retk == 0 {
+                        return check.t_void(lx.ck)
+                    }
+                    return lsub(lx, sig3.ret1)
+                }
+            }
+        }
+        _ => {
+        }
+    }
     return check.t_unk(lx.ck)
 }
 
@@ -459,12 +528,10 @@ fn lty_lit(lx: mut L, obj: ref parser.Node) -> int {
 }
 
 fn lty_as(lx: mut L, ty: ref parser.Node) -> int {
-    name := check.callee_name(ty)
-    if len(name) == 0 {
-        return check.t_unk(lx.ck)
-    }
-    q := check.resolve_named(lx.ck, name)
-    t := check.ty_parse(lx.ck, q)
+    // render the type node and parse — callee_name only yields named
+    // callees, so `x as byte` used to type t_unk and lets copied 16B
+    // out of a scalar vreg
+    t := check.ty_parse(lx.ck, check.ty_str(ty))
     if t < 0 {
         return check.t_unk(lx.ck)
     }
@@ -688,13 +755,18 @@ fn lsym(s: str) -> str {
     for i < len(bs) {
         c := bs[i]
         ok := 0
-        if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95 || c == 46 {
+        if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 46 {
             ok = 1
         }
         if ok == 1 {
             out = out + substr(s, i, i + 1)
+        } else if c == 95 {
+            // `_` doubles — `a-b` -> a_2Db vs `a_2Db` -> a__2Db stay
+            // distinct, so sanitized (w,impl) pairs can't alias
+            out = out + "__"
         } else {
-            out = out + "_"
+            hd := "0123456789ABCDEF"
+            out = out + "_" + substr(hd, c / 16, c / 16 + 1) + substr(hd, c % 16, c % 16 + 1)
         }
         i = i + 1
     }
@@ -2220,7 +2292,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
             // SysV <=16B aggregate return: rax[:rdx] into a slot —
             // the generic path below is sret (>16B) and stays wrong
             // for externs, so this must intercept first
-            return lret_agg(lx, o233, lsize(lx.ck, rt2))
+            return lret_agg(lx, o233, lsize(lx.ck, rt2), rt2)
         }
     }
     w2 := lw(lx.ck, rt2)
@@ -2474,6 +2546,7 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                 }
                 off = 8 + lfioff(lx.ck, vfields, pi)
             }
+            v = lconv_if(lx, valn, v, ft2)
             fw2 := lw(lx.ck, ft2)
             if fw2 == 0 {
                 fa2 := a
@@ -2514,6 +2587,7 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                 if ftv < 0 {
                     ftv = lty(lx, val)
                 }
+                v2 = lconv_if(lx, val, v2, ftv)
                 fw := lw(lx.ck, ftv)
                 if fw == 0 {
                     // aggregate field — copy bytes at the field offset
@@ -3568,7 +3642,7 @@ fn lstmt_let2(lx: mut L, names: str, call: ref parser.Node) {
     b := -1
     if bi >= 0 {
         lo := lx.f.blocks[lx.cur].ops[bi]
-        if lo.k == k_call() {
+        if lo.k == k_call() || lo.k == k_callv() {
             b = lo.b
         }
     }
@@ -4167,7 +4241,9 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
                             i = i + 1
                             continue
                         }
-                        if len(only) > 0 && qn != only {
+                        if len(only) > 0 && qn != only && lx.testm == 0 {
+                            // exact-name single-fn LIR inspect — test
+                            // mode pkg-filters runner calls instead
                             i = i + 1
                             continue
                         }
@@ -4286,7 +4362,13 @@ fn lbuild_vtab(lx: mut L, k: str) {
             w2 := substr(impl, 6, len(impl))
             j2 := limidx(lx.ck, w2, m.n)
             if j2 >= 0 {
-                ent = "f:" + w2 + ":" + itoa(j2)
+                // sret methods shift the boxed pair right: rdi is the
+                // hidden result ptr, so the forwarder unwraps via rsi
+                sf := 0
+                if m.retk == 1 && lw(lx.ck, lsub(lx, m.ret1)) == 0 {
+                    sf = 1
+                }
+                ent = "f:" + w2 + ":" + itoa(j2) + ":" + itoa(sf)
             }
         } else {
             // decl key: impl may carry [args] — the fn map keys on

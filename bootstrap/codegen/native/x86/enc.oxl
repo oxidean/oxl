@@ -273,7 +273,7 @@ fn f2_0f(e: mut Enc, rf: int, op: int, base: int, disp: int) {
 // ld: dst <- [base + disp], width-aware (w8/w16 zero-extend)
 fn ld_mem(e: mut Enc, dst: int, base: int, disp: int, w: int) {
     if w == 8 {
-        if dst / 8 > 0 || base / 8 > 0 {
+        if dst >= 4 || base / 8 > 0 {
             eb(e, rex(0, dst / 8, 0, base / 8))
         }
         eb(e, 15)
@@ -306,8 +306,8 @@ fn ld_mem(e: mut Enc, dst: int, base: int, disp: int, w: int) {
 // st: [base + disp] <- src, width-aware
 fn st_mem(e: mut Enc, base: int, disp: int, src: int, w: int) {
     if w == 8 {
-        // byte store needs a REX prefix for r8+ source regs
-        if src / 8 > 0 || base / 8 > 0 {
+        // byte store needs a REX prefix for spl/bpl/sil/dil and r8+
+        if src >= 4 || base / 8 > 0 {
             eb(e, rex(0, src / 8, 0, base / 8))
         }
         eb(e, 136)
@@ -339,7 +339,7 @@ fn st_mem(e: mut Enc, base: int, disp: int, src: int, w: int) {
 // imm -> hw reg, width-aware
 fn mov_imm(e: mut Enc, dst: int, v: int, w: int) {
     if w == 8 {
-        if dst / 8 > 0 {
+        if dst >= 4 {
             eb(e, rex(0, 0, 0, dst / 8))
         }
         eb(e, 176 + dst % 8)
@@ -414,10 +414,10 @@ fn alu0f(e: mut Enc, opc: int, dst: int, v: int, w: int) {
     if w >= 64 {
         rw = 1
     }
-    eb(e, rex(rw, dst / 8, 0, 0))
-    eb(e, 15)
-    eb(e, opc)
     if s >= 0 {
+        eb(e, rex(rw, dst / 8, 0, 5 / 8))
+        eb(e, 15)
+        eb(e, opc)
         erbp(e, dst, slotoff(e, s))
         return
     }
@@ -425,6 +425,11 @@ fn alu0f(e: mut Enc, opc: int, dst: int, v: int, w: int) {
     if p < 0 {
         p = 0
     }
+    // REX.B carries the source's high bit — r8-r15 sources silently
+    // alias r0-r7 without it
+    eb(e, rex(rw, dst / 8, 0, p / 8))
+    eb(e, 15)
+    eb(e, opc)
     eb(e, modrm(3, dst % 8, p % 8))
 }
 
@@ -527,6 +532,14 @@ fn f64bytes(s: str) -> []byte {
 // real mov dispatch (kept separate: dst may be preg or slot; src the
 // same — slot->slot goes through r10)
 fn x_mov2(e: mut Enc, dst: int, src: int) {
+    if vwidth(e, dst) == native.wf64() || vwidth(e, src) == native.wf64() {
+        // fp vregs ride the xmm file — a gp mov_rr would encode the
+        // fp preg's id as an r8-r15 alias; go through movsd paths.
+        // vwidth recovers the vreg id from slot-encoded operands
+        fld_vreg(e, 15, src)
+        fst_vreg(e, dst, 15)
+        return
+    }
     pd := vpreg(e, dst)
     ps := vpreg(e, src)
     if pd >= 0 && ps >= 0 {
@@ -559,6 +572,9 @@ fn x_bin(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
     }
     if name == "mul" {
         alu0f(e, 175, 11, b, w)
+        if w == 8 {
+            movzx8(e, 11, 11)
+        }
         st_vreg(e, dst, 11)
         return
     }
@@ -572,14 +588,21 @@ fn x_bin(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
         opc = 51
     }
     alu(e, opc, 11, b, w)
+    if w == 8 {
+        // byte ops compute wide — mask the result or a w8 vreg
+        // persists out-of-range bits (255+1 must read 0, not 256)
+        movzx8(e, 11, 11)
+    }
     st_vreg(e, dst, 11)
 }
 
 fn x_div(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
     push_r(e, 0) // rax
     push_r(e, 2) // rdx
-    ld_vreg(e, 0, a)
+    // divisor first: b may be homed in rax — loading a first would
+    // clobber it before the r10 read
     ld_vreg(e, 10, b)
+    ld_vreg(e, 0, a)
     if name == "div" || name == "mod" {
         eb(e, rex(1, 0, 0, 0))
         eb(e, 153) // cqo
@@ -601,13 +624,17 @@ fn x_div(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
     }
     pop_r(e, 2)
     pop_r(e, 0)
+    if w == 8 {
+        movzx8(e, 11, 11)
+    }
     st_vreg(e, dst, 11)
 }
 
 fn x_shift(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
     push_r(e, 1) // rcx
-    ld_vreg(e, 1, b)
+    // a first: it may be homed in rcx — the b load would overwrite it
     ld_vreg(e, 11, a)
+    ld_vreg(e, 1, b)
     ext := 4
     if name == "ushr" {
         ext = 5
@@ -619,11 +646,29 @@ fn x_shift(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
     eb(e, 211)
     eb(e, modrm(3, ext, 11 % 8))
     pop_r(e, 1)
+    if w == 8 {
+        movzx8(e, 11, 11)
+    }
     st_vreg(e, dst, 11)
 }
 
 // fbin: xmm15 = a OP b; dst <- xmm15
 fn x_fbin(e: mut Enc, name: str, dst: int, a: int, b: int) {
+    if name == "fmod" || name == "mod" {
+        // no SSE remainder — libcall fmod(xmm0, xmm1); stage a in
+        // xmm15 so the b load can't clobber an xmm0/xmm1-bound source
+        fld_vreg(e, 15, a)
+        fld_vreg(e, 1, b)
+        movsd_rr(e, 0, 15)
+        eb(e, 232)
+        rp := len(e.b)
+        e32s(e, 0)
+        // PLT32: fmod lives in shared libm — PC32 against a preemptible
+        // sym fails under -pie; rt_* calls keep PC32 (archive-local)
+        e.relocs = push(e.relocs, native.Reloc{off: rp, sym: "fmod", typ: native.r_plt32(), addend: 0 - 4})
+        fst_vreg(e, dst, 0)
+        return
+    }
     fld_vreg(e, 15, a)
     opc := 88
     if name == "fsub" || name == "sub" {
@@ -694,9 +739,9 @@ fn x_un(e: mut Enc, name: str, dst: int, a: int, w: int) {
 // cv: width/class conversion — int widening via movzx/32-bit mov,
 // int<->f64 through SSE. Source width from vw[a].
 fn x_cv(e: mut Enc, dst: int, a: int, dw: int) {
-    sw := 64
-    if a >= 0 && a < len(e.vw) {
-        sw = e.vw[a]
+    sw := vwidth(e, a)
+    if sw == 0 {
+        sw = 64
     }
     if dw == native.wf64() {
         // int -> f64: cvtsi2sd xmm, r/m64
@@ -727,19 +772,32 @@ fn x_cv(e: mut Enc, dst: int, a: int, dw: int) {
         }
         return
     }
-    // int -> int widening/narrowing
-    if sw == 8 || sw == 16 {
-        ld_vreg(e, 10, a)
-        st_vreg(e, dst, 10)
-        return
+    // int -> int: mask at the narrower width — a narrowing dst
+    // truncates, a widening dst zero-extends the small source
+    mw := sw
+    if dw < mw {
+        mw = dw
     }
     ld_vreg(e, 10, a)
+    if mw == 8 {
+        movzx8(e, 10, 10)
+    }
+    if mw == 16 {
+        movzx16(e, 10, 10)
+    }
+    if mw == 32 {
+        // 32-bit mov zero-extends the top — a byte/dword vreg's upper
+        // bits are undefined otherwise
+        eb(e, rex(0, 0, 0, 10 / 8))
+        eb(e, 137)
+        eb(e, modrm(3, 10 % 8, 10 % 8))
+    }
     st_vreg(e, dst, 10)
 }
 
 // setcc r/m8 — cond byte cc onto hw reg's low byte (reg id r)
 fn setcc(e: mut Enc, r: int, cc: int) {
-    if r / 8 > 0 {
+    if r >= 4 {
         eb(e, rex(0, 0, 0, r / 8))
     }
     eb(e, 15)
@@ -747,13 +805,24 @@ fn setcc(e: mut Enc, r: int, cc: int) {
     eb(e, modrm(3, 0, r % 8))
 }
 
-// movzx r64 <- r/m8
+// movzx r64 <- r/m8 — byte regs >= 4 need a REX byte even below r8:
+// without it fields 4-7 decode as AH/CH/DH/BH, not SPL/BPL/SIL/DIL
 fn movzx8(e: mut Enc, dst: int, src: int) {
-    if dst / 8 > 0 || src / 8 > 0 {
+    if dst >= 4 || src >= 4 {
         eb(e, rex(0, dst / 8, 0, src / 8))
     }
     eb(e, 15)
     eb(e, 182)
+    eb(e, modrm(3, dst % 8, src % 8))
+}
+
+// movzx r64 <- r/m16
+fn movzx16(e: mut Enc, dst: int, src: int) {
+    if dst / 8 > 0 || src / 8 > 0 {
+        eb(e, rex(0, dst / 8, 0, src / 8))
+    }
+    eb(e, 15)
+    eb(e, 183)
     eb(e, modrm(3, dst % 8, src % 8))
 }
 
@@ -835,21 +904,49 @@ fn x_fcmp(e: mut Enc, name: str, dst: int, a: int, b: int) {
         eb(e, 46)
         eb(e, modrm(3, 15 % 8, p % 8))
     }
-    cc := 148
+    // ucomisd unordered (NaN) sets ZF=PF=CF=1. IEEE: feq/flt/fle are
+    // false on NaN, fne is true — gate the plain cc with parity so the
+    // unordered mask can't alias into a real answer. fgt/fge's cc
+    // already reads false on unordered.
+    if name == "feq" {
+        // r11b = np AND e
+        setcc(e, 11, 155) // setnp
+        setcc(e, 10, 148) // sete
+        eb(e, 69) // REX.RB (r10b src, r11b dst)
+        eb(e, 32)
+        eb(e, modrm(3, 2, 3)) // and r11b, r10b
+        movzx8(e, 11, 11)
+        st_vreg(e, dst, 11)
+        return
+    }
     if name == "fne" {
-        cc = 149
+        // r11b = p OR ne
+        setcc(e, 11, 154) // setp
+        setcc(e, 10, 149) // setne
+        eb(e, 69)
+        eb(e, 8)
+        eb(e, modrm(3, 2, 3)) // or r11b, r10b
+        movzx8(e, 11, 11)
+        st_vreg(e, dst, 11)
+        return
     }
-    if name == "flt" {
-        cc = 146
+    if name == "flt" || name == "fle" {
+        // r11b = (b|be) AND np — unordered reports CF=1
+        setcc(e, 11, 146)
+        if name == "fle" {
+            setcc(e, 11, 150)
+        }
+        setcc(e, 10, 155) // setnp
+        eb(e, 69)
+        eb(e, 32)
+        eb(e, modrm(3, 2, 3)) // and r11b, r10b
+        movzx8(e, 11, 11)
+        st_vreg(e, dst, 11)
+        return
     }
-    if name == "fle" {
-        cc = 150
-    }
-    if name == "fgt" {
-        cc = 151
-    }
+    cc := 151 // fgt: seta — false on unordered (CF=1)
     if name == "fge" {
-        cc = 147
+        cc = 147 // setae — false on unordered (CF=1)
     }
     setcc(e, 11, cc)
     movzx8(e, 11, 11)
@@ -956,6 +1053,10 @@ fn x_leag(e: mut Enc, dst: int, s: str) {
     if len(nb) > 2 && nb[1] == 58 {
         nm = substr(s, 2, len(s))
     }
+    if len(nb) > 3 && nb[0] == 102 && nb[1] == 110 && nb[2] == 58 {
+        // `fn:` — fn-ptr leag refs carry the kind tag; defs emit bare
+        nm = substr(s, 3, len(s))
+    }
     r := native.Reloc{off: pos, sym: nm, typ: native.r_pc32(), addend: 0 - 4}
     e.relocs = push(e.relocs, r)
     if p < 0 {
@@ -1028,7 +1129,9 @@ fn x_ret(e: mut Enc, o: native.LirOp, saves: []int) {
         pop_r(e, 6)
         pop_r(e, 7)
         ld_mem(e, 0, 5, 0 - e.sretoff, 64)
-        if len(o.v) >= 2 && o.v[1] >= 0 {
+        // a spilled err arrives slot-encoded (<= -2) — only -1 is
+        // the unset marker; ld_vreg decodes slot operands already
+        if len(o.v) >= 2 && o.v[1] != -1 {
             ld_vreg(e, 2, o.v[1])
         }
         x_epilogue(e, saves)
@@ -1150,20 +1253,54 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
         push_r(e, saves[i])
         i = i + 1
     }
-    // push gp args (first min(ng,6) param positions are gp — param
-    // order interleaves; we count gp/fp ordinals separately)
+    if e.sret == 1 {
+        // the hidden dst ptr rides rdi — snapshot it before the
+        // pop-binding pass can pop a param bound to rdi over it
+        mov_rr(e, 11, 7)
+    }
+    // entry-spilled params land their incoming arg in the spill slot
+    // up front — the arg reg still holds the incoming value and the
+    // transient push region is virgin, so the store can't clobber a
+    // pending arg word (inspp params skip the push/pop passes below;
+    // stack-arg inspp params keep the second pass's caller-frame load)
     gi := 0
     fi := 0
     i = 0
     for i < npar {
         w := f.pw[i]
-        if w != native.wf64() && gi + e.sret < 6 {
-            push_r(e, arg_preg(gi + e.sret))
+        dst0 := f.params[i]
+        if inspp(e, dst0) == 1 {
+            if w == native.wf64() && fi < 8 {
+                movq_gr(e, 10, fi)
+                st_mem(e, 5, 0 - slotoff(e, e.nslot + dst0), 10, 64)
+            }
+            if w != native.wf64() && gi + e.sret < 6 {
+                st_mem(e, 5, 0 - slotoff(e, e.nslot + dst0), arg_preg(gi + e.sret), 64)
+            }
         }
-        if w == native.wf64() && fi < 8 {
-            // movq r10, xmm<fi>; push r10
-            movq_gr(e, 10, fi)
-            push_r(e, 10)
+        if w != native.wf64() {
+            gi = gi + 1
+        } else {
+            fi = fi + 1
+        }
+        i = i + 1
+    }
+    // push gp args (first min(ng,6) param positions are gp — param
+    // order interleaves; we count gp/fp ordinals separately)
+    gi = 0
+    fi = 0
+    i = 0
+    for i < npar {
+        w := f.pw[i]
+        if inspp(e, f.params[i]) == 0 {
+            if w != native.wf64() && gi + e.sret < 6 {
+                push_r(e, arg_preg(gi + e.sret))
+            }
+            if w == native.wf64() && fi < 8 {
+                // movq r10, xmm<fi>; push r10
+                movq_gr(e, 10, fi)
+                push_r(e, 10)
+            }
         }
         if w != native.wf64() {
             gi = gi + 1
@@ -1198,7 +1335,7 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
         if w == native.wf64() {
             lim = 8
         }
-        if pos >= lim {
+        if pos >= lim || inspp(e, f.params[i]) == 1 {
             i = i - 1
             continue
         }
@@ -1212,7 +1349,7 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
             } else if operandslot(e, dst) >= 0 {
                 st_vreg(e, dst, 10)
             } else if inspp(e, dst) == 1 {
-                st_mem(e, 5, 0 - slotoff(e, e.nslot + dst), 10, 64)
+                // handled by the entry pre-pass before pushes
             }
         } else {
             p := vpreg(e, dst)
@@ -1223,11 +1360,7 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
                 if operandslot(e, dst) >= 0 {
                     st_vreg(e, dst, 10)
                 } else if inspp(e, dst) == 1 {
-                    // spilled-at-entry: arg regs get clobbered by later
-                    // binds, so land the incoming value in its spill
-                    // slot now; the spill op re-reads that slot
-                    // (self-copy, harmless)
-                    st_mem(e, 5, 0 - slotoff(e, e.nslot + dst), 10, 64)
+                    // handled by the entry pre-pass before pushes
                 }
             }
         }
@@ -1257,8 +1390,9 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
     if e.sret == 1 {
         // stash the caller's dst ptr only now — written after the
         // push/pop block and the frame sub so transient pushes can't
-        // reach it, and deeper than every real slot (8*ncs term)
-        st_mem(e, 5, 0 - e.sretoff, 7, 64)
+        // reach it, and deeper than every real slot (8*ncs term).
+        // Read the r11 snapshot: rdi itself may hold a popped param
+        st_mem(e, 5, 0 - e.sretoff, 11, 64)
     }
     // stack args, second pass — MUST run after the arg-save pushes are
     // fully popped: spill slots share the rbp-offset region the pushes
@@ -1289,13 +1423,40 @@ fn x_prologue(e: mut Enc, f: native.LirFn, saves: []int) {
             i = i + 1
             continue
         }
+        // stack offset uses a SHARED ordinal across classes — the
+        // caller's nstk counts every stack-passed arg in param order,
+        // so a 9th fp arg after a 7th gp arg must take the next slot
+        so := 0
+        j = 0
+        for j < i {
+            wo := 0
+            k := 0
+            for k < j {
+                if f.pw[k] == native.wf64() == (f.pw[j] == native.wf64()) {
+                    wo = wo + 1
+                }
+                k = k + 1
+            }
+            pl := 6
+            if f.pw[j] == native.wf64() {
+                pl = 8
+            }
+            po := wo
+            if f.pw[j] != native.wf64() {
+                po = wo + e.sret
+            }
+            if po >= pl {
+                so = so + 1
+            }
+            j = j + 1
+        }
         dst := f.params[i]
-        // stack arg: [rbp + 16 + 8*(pos-lim)] — after saved rbp + ret
+        // stack arg: [rbp + 16 + 8*so] — after saved rbp + ret
         if operandslot(e, dst) < 0 && vpreg(e, dst) < 0 && inspp(e, dst) == 0 {
             i = i + 1
             continue
         }
-        ld_mem(e, 10, 5, 16 + (pos - lim) * 8, 64)
+        ld_mem(e, 10, 5, 16 + so * 8, 64)
         if w == native.wf64() {
             if operandslot(e, dst) < 0 && vpreg(e, dst) < 0 {
                 // entry-spilled fp param: raw 8B into the slot
@@ -1558,6 +1719,11 @@ fn x_op(e: mut Enc, o: native.LirOp, saves: []int) {
 // ---------- calls ----------
 // fp vreg? wf64/wf32 ride xmm regs under SysV
 fn isfpv(e: ref Enc, v: int) -> int {
+    // post-alloc operands may be slot-encoded -(nslot+v)-2 — recover
+    // the vreg id or a spilled fp operand silently classes GP
+    if v <= -2 {
+        v = 0 - v - 2 - e.nslot
+    }
     if v < 0 || v >= len(e.vw) {
         return 0
     }
@@ -1694,6 +1860,24 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
     nstk := 0
     i = 0
     for i < n {
+        // a 16B aggregate arg arrives as consecutive off==1/off==9
+        // halves — SysV places ALL its eightbytes in regs or NONE;
+        // splitting one across reg/stack reads the callee's slots
+        // shifted
+        if fp[i] == 0 && ev[i] % 64 == 1 && i + 1 < n && fp[i + 1] == 0 && ev[i + 1] % 64 == 9 {
+            if gi + 1 < 6 {
+                tgt[i] = arg_preg(gi)
+                tgt[i + 1] = arg_preg(gi + 1)
+                gi = gi + 2
+            } else {
+                tgt[i] = 0 - nstk - 2
+                nstk = nstk + 1
+                tgt[i + 1] = 0 - nstk - 2
+                nstk = nstk + 1
+            }
+            i = i + 2
+            continue
+        }
         if fp[i] == 1 {
             if fi < 8 {
                 tgt[i] = 100 + fi
@@ -1731,6 +1915,7 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
                 e_push(e, 10)
             } else if off == 0 {
                 ld_vreg(e, 10, v)
+                mask_w(e, 10, vwidth(e, v))
                 e_push(e, 10)
             } else {
                 ld_vreg(e, 10, v)
@@ -1751,6 +1936,7 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
                 e_push(e, 10)
             } else if off == 0 {
                 ld_vreg(e, 10, v)
+                mask_w(e, 10, vwidth(e, v))
                 e_push(e, 10)
             } else {
                 ld_vreg(e, 10, v)
@@ -1773,6 +1959,36 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
     return (nstk + pad) * 8
 }
 
+// width code of an operand — slot-encoded operands recover their
+// vreg id the same way isfpv does
+fn vwidth(e: ref Enc, v: int) -> int {
+    if v <= -2 {
+        v = 0 - v - 2 - e.nslot
+    }
+    if v < 0 || v >= len(e.vw) {
+        return 0
+    }
+    return e.vw[v]
+}
+
+// mask a staged arg to its declared width — a w8/w16/w32 vreg's preg
+// may carry stale upper bits from a previous binding
+fn mask_w(e: mut Enc, r: int, w: int) {
+    if w == native.w8() {
+        movzx8(e, r, r)
+        return
+    }
+    if w == native.w16() {
+        movzx16(e, r, r)
+        return
+    }
+    if w == native.w32() {
+        eb(e, rex(0, 0, 0, r / 8))
+        eb(e, 137)
+        eb(e, modrm(3, r % 8, r % 8))
+    }
+}
+
 // post-call result store: rax -> dst, rdx -> b on pair returns
 // vreg has a real home (preg or slot)? dead dsts (unused call
 // results) have locs==-1 — storing into them is a nop, not a trap
@@ -1787,6 +2003,12 @@ fn vhome(e: ref Enc, v: int) -> int {
 }
 
 fn x_call_ret(e: mut Enc, o: native.LirOp) {
+    // rdx -> r10 first: a dst bound to rdx would have its store
+    // clobber the second-result register before o.b reads it.
+    // SSE-class second eightbytes return in xmm1, not rdx (fp b).
+    if o.aux == 2 && o.b >= 0 && vhome(e, o.b) == 1 && isfpv(e, o.b) == 0 {
+        mov_rr(e, 10, 2)
+    }
     if o.aux >= 1 && o.dst >= 0 && vhome(e, o.dst) == 1 {
         if isfpv(e, o.dst) == 1 {
             fst_vreg(e, o.dst, 0)
@@ -1795,7 +2017,11 @@ fn x_call_ret(e: mut Enc, o: native.LirOp) {
         }
     }
     if o.aux == 2 && o.b >= 0 && vhome(e, o.b) == 1 {
-        st_vreg(e, o.b, 2)
+        if isfpv(e, o.b) == 1 {
+            fst_vreg(e, o.b, 1)
+        } else {
+            st_vreg(e, o.b, 10)
+        }
     }
 }
 
@@ -1813,14 +2039,34 @@ fn rtret(s: str) -> int {
 }
 
 fn x_call(e: mut Enc, o: native.LirOp) {
+    if o.k == native.k_calli() {
+        // the target may be bound to an arg reg the marshal pass
+        // overwrites — stage it in marshal-immune xmm14 first
+        ld_vreg(e, 10, o.a)
+        movq_rg(e, 14, 10)
+    }
     v0 := -1
-    if o.k == native.k_call() && rtret(o.s) == 1 {
+    // the slot-leads-v[0] convention marks dst-unset internal calls;
+    // extern `rt_*` calls (lret_agg) set dst and keep real args in
+    // v[0] — gating on the sym name would strip a real arg
+    if o.k == native.k_call() && rtret(o.s) == 1 && o.dst < 0 {
         v0 = o.v[0]
         o.v = o.v[1:]
     }
+    if v0 >= 0 {
+        // park the slot addr in a 16B save area below the marshal
+        // tail — post-call ld_vreg would read v0's home after the
+        // call clobbered it
+        ld_vreg(e, 10, v0)
+        eb(e, 72)
+        eb(e, 129)
+        eb(e, 236)
+        e32s(e, 16)
+        st_mem(e, 4, 0, 10, 64)
+    }
     cl := x_marshal_args(e, o)
     if o.k == native.k_calli() {
-        ld_vreg(e, 10, o.a)
+        movq_gx(e, 10, 14)
         eb(e, 65)
         eb(e, 255)
         eb(e, modrm(3, 2, 2))
@@ -1832,8 +2078,10 @@ fn x_call(e: mut Enc, o: native.LirOp) {
     }
     e_rspadd(e, cl)
     if v0 >= 0 {
-        // OxlStr register pair -> the caller's header slot
-        ld_vreg(e, 10, v0)
+        // OxlStr register pair -> the caller's header slot; the addr
+        // comes back from the parked save area, not v0's dead home
+        ld_mem(e, 10, 4, 0, 64)
+        e_rspadd(e, 16)
         st_mem(e, 10, 0, 0, 64)
         st_mem(e, 10, 8, 2, 64)
     }
@@ -1844,8 +2092,11 @@ fn x_call(e: mut Enc, o: native.LirOp) {
 // 5B jmp thunks so slot w sits at r10 + w*5. data + args marshal as a
 // normal call — the impl sees data in the receiver slot
 fn x_callv(e: mut Enc, o: native.LirOp) {
-    cl := x_marshal_args(e, o)
+    // vtab ptr rides marshal-immune xmm14 — its home may be an arg reg
     ld_vreg(e, 10, o.a)
+    movq_rg(e, 14, 10)
+    cl := x_marshal_args(e, o)
+    movq_gx(e, 10, 14)
     // lea r10, [r10 + w*5] — 5B jmp-thunk slots; disp32 keeps slot
     // indexes uniform at any method count
     eb(e, 77)
@@ -2037,16 +2288,29 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
                 //   mov rdi,[rdi]    ; inner.data
                 //   lea r11,[r11+j2*5]
                 //   jmp r11
+                // f:<w2>:<j2>[:<sret>] — sret methods carry the
+                // hidden result ptr in rdi, so the boxed inner pair
+                // sits one arg slot right (rsi); scalar methods keep
+                // rdi. Same hop, different base reg.
                 rest := substr(ent, 2, len(ent))
                 c2 := find(rest, ":")
-                j2 := atoi(substr(rest, c2 + 1, len(rest)))
+                rest2 := substr(rest, c2 + 1, len(rest))
+                j2 := atoi(rest2)
+                breg := 7
+                c3 := find(rest2, ":")
+                if c3 >= 0 {
+                    j2 = atoi(substr(rest2, 0, c3))
+                    if atoi(substr(rest2, c3 + 1, len(rest2))) == 1 {
+                        breg = 6
+                    }
+                }
                 eb(e, 76)
                 eb(e, 139)
-                eb(e, modrm(1, 3, 7))
+                eb(e, modrm(1, 3, breg))
                 eb(e, 8)
                 eb(e, 72)
                 eb(e, 139)
-                eb(e, modrm(0, 7, 7))
+                eb(e, modrm(0, breg, breg))
                 eb(e, 77)
                 eb(e, 141)
                 eb(e, modrm(2, 3, 3))

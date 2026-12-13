@@ -58,9 +58,13 @@ fn main() {
     println(via(s))
     println(via(Pt{x: 5, y: 6}))
     c := Seq{i: 41}
-    [v, e] = bump(c)
+    [v, e] = c.next()
     if e == nil {
         println(v)
+    }
+    [v2, e2] = bump(c)
+    if e2 == nil {
+        println(v2)
     }
     let r: Reader = R2{n: 10}
     println(take(r))

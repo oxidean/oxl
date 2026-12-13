@@ -107,8 +107,8 @@ fn positions(f: ref LirFn) -> []VPos {
             if b_operand_use(o.k) == 1 {
                 mark_use(ps, o.b, pos)
             }
-            // call (retk2) carries its second result def in b
-            if o.k == k_call() && o.b >= 0 && o.b < f.nvreg {
+            // call family (retk2) carries its second result def in b
+            if (o.k == k_call() || o.k == k_callv()) && o.b >= 0 && o.b < f.nvreg {
                 if ps[o.b].def < 0 {
                     ps[o.b].def = pos
                 }
@@ -383,7 +383,7 @@ fn lv_scanop(use: []int, def: []int, base: int, nv: int, o: LirOp) {
         lv_use(use, def, base, nv, o.v[k])
         k = k + 1
     }
-    if o.k == k_call() {
+    if o.k == k_call() || o.k == k_callv() {
         lv_def(def, base, nv, o.b)
     }
     lv_def(def, base, nv, o.dst)
@@ -856,7 +856,7 @@ fn split_spills(f: mut LirFn, is: []Interval) -> int {
                 sd = o2.dst
                 o2.dst = fresh_v(f, f.vw[sd])
             }
-            if o2.k == k_call() && o2.b >= 0 && is_spilled(spillof, o2.b) == 1 {
+            if (o2.k == k_call() || o2.k == k_callv()) && o2.b >= 0 && is_spilled(spillof, o2.b) == 1 {
                 sb = o2.b
                 o2.b = fresh_v(f, f.vw[sb])
             }

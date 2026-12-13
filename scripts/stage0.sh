@@ -111,7 +111,7 @@ rt() {
 }
 
 case "${1:-build}" in
-    build) build && rt ;;
+    build) build; rt ;;
     rt) rt ;;
     emit) emit ;;
     *) echo "usage: scripts/stage0.sh [build|emit|rt]" >&2; exit 2 ;;

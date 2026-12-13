@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "WI-0045",
   "title": "native backend phase 2: x86_64 + ELF end-to-end",
-  "state": "implementing",
+  "state": "verifying",
   "profile": "normal",
-  "current_stage": "implementation",
+  "current_stage": "verification",
   "created_at": "2026-12-11T14:13:34Z",
-  "updated_at": "2026-12-11T15:59:31Z"
+  "updated_at": "2026-12-13T19:38:12Z"
 }

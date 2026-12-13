@@ -235,3 +235,24 @@ have trapped ANY program with a dropped call result.
 - Tool note: the file-edit tool reports "Parse error" on .oxl but
   the replacement lands anyway — caused one run.sh duplication +
   one no-op python rewrite; verified by grep after each edit.
+
+## Review/ship phase (2026-12-13)
+
+- Merged main into wi-0045-elf-e2e at 4e549bf — pulled WI-0044 squash
+  (e7ec4a9), archive state (636a004), ci-retry fix (#355), check-lane
+  fix (#356), ship-gate record (#358), docs bumps. Post-merge
+  adaptations: main dropped char literals and interface-decl `fn` —
+  updated native sources/testdata/tests; re-swept native_carve.txt
+  (101 entries against grown tests/ corpus); oxfmt pass; stage-0
+  snapshot regenerated. Full tests/run.sh target/oxl: ALL TESTS PASSED.
+- PR #362 open: feat(codegen): native backend phase 2 — x86_64 + ELF
+  end-to-end (#335 WI-0045). 32 files +28421/−13284 (reviewable
+  surface 31 files +5675/−49 excl. generated stage0/oxl.c).
+- fix(stage0): portable ar flags (rcsD||rcs) — BSD ar on macOS
+  rejects -D; b2963ad. xhost legs + native-obj-compare GREEN.
+- ox-agent: tdd run collected pass_with_notes → implementation run
+  collected pass → state verifying (code-review skill dispatched;
+  covered by two independent review subagents + PR review loop).
+- Pending: build-test legs (ubuntu/macOS/windows), CodeRabbit
+  verdict on b2963ad (check-run QUEUED — may be quota-blocked),
+  reviewer findings → fix → merge → main-CI watch → shipping.

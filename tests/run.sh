@@ -359,7 +359,7 @@ done
 
 sect "oxl test: native x86 encode + ELF"
 out=$("$TB/tests__native_x86_test$EXE")
-for t in test_x86_add test_x86_dead_dst test_x86_aggparam test_x86_spill test_x86_ctrl_flow test_x86_elf test_x86_sym_order; do
+for t in test_x86_add test_x86_dead_dst test_x86_aggparam test_x86_spill test_x86_ctrl_flow test_x86_elf test_x86_sym_order test_x86_call; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-x86: $out"; exit 1; }
 done
 # end-to-end object emission: encode+write the fixtures through the
@@ -373,12 +373,13 @@ if command -v readelf >/dev/null 2>&1; then
     readelf -h "$scratch/x86drv.o" | grep -q 'Class:.*ELF64' || { echo "FAIL native-x86 elf class"; exit 1; }
     readelf -h "$scratch/x86drv.o" | grep -q 'Type:.*REL' || { echo "FAIL native-x86 elf type"; exit 1; }
     readelf -h "$scratch/x86drv.o" | grep -q 'Machine:.*X86-64' || { echo "FAIL native-x86 elf machine"; exit 1; }
-    # P2.2 objects carry no relocs yet (call/susp emission is P2.3+) —
-    # assert the symbol table resolves and .text disassembles; the
-    # PC32 relocation assert arrives with the call emitter.
+    # P2.3 call emission lands R_X86_64_PC32 relocs against both the
+    # in-object fn syms and the extern rt_* names
+    readelf -r "$scratch/x86drv.o" | grep -q 'R_X86_64_PC32' || { echo "FAIL native-x86 rela PC32"; exit 1; }
     readelf -s "$scratch/x86drv.o" | grep -q 'FUNC' || { echo "FAIL native-x86 symtab"; exit 1; }
     if command -v objdump >/dev/null 2>&1; then
         objdump -d "$scratch/x86drv.o" | grep -q 'ret' || { echo "FAIL native-x86 disasm"; exit 1; }
+        objdump -d "$scratch/x86drv.o" | grep -q 'call' || { echo "FAIL native-x86 call insn"; exit 1; }
     fi
 fi
 

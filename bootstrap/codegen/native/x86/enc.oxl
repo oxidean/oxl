@@ -1440,7 +1440,8 @@ fn dstdead(e: ref Enc, o: native.LirOp) -> int {
 // one op — the P2.2 scalar straight-line set. Call/susp/defer ops
 // are P2.3/P2.4; dbg is a no-op marker.
 fn x_op(e: mut Enc, o: native.LirOp, saves: []int) {
-    if dstdead(e, o) == 1 {
+    // dead-dst skip must not swallow calls — they run for effects
+    if dstdead(e, o) == 1 && o.k != native.k_call() && o.k != native.k_calli() && o.k != native.k_callv() {
         return
     }
     k := o.k
@@ -1532,7 +1533,165 @@ fn x_op(e: mut Enc, o: native.LirOp, saves: []int) {
         }
         return
     }
-    // call/susp/defer/swt — P2.3/P2.4
+    if k == native.k_call() || k == native.k_calli() {
+        x_call(e, o)
+        return
+    }
+    // callv/susp/defer/swt — P2.3 tail / P2.4. Emit a loud ud2
+    // instead of silently dropping the op: a wrong byte stream is
+    // worse than a deterministic trap at the site.
+    eb(e, 15)
+    eb(e, 11)
+}
+
+// ---------- calls ----------
+// fp vreg? wf64/wf32 ride xmm regs under SysV
+fn isfpv(e: ref Enc, v: int) -> int {
+    if v < 0 || v >= len(e.vw) {
+        return 0
+    }
+    if e.vw[v] == native.wf64() {
+        return 1
+    }
+    return 0
+}
+
+// push/pop a hw reg — r8+ need REX.B
+fn e_push(e: mut Enc, r: int) {
+    if r >= 8 {
+        eb(e, 65)
+    }
+    eb(e, 80 + r % 8)
+}
+fn e_pop(e: mut Enc, r: int) {
+    if r >= 8 {
+        eb(e, 65)
+    }
+    eb(e, 88 + r % 8)
+}
+
+// add rsp, imm32 — stack-tail cleanup after the call
+fn e_rspadd(e: mut Enc, n: int) {
+    if n <= 0 {
+        return
+    }
+    eb(e, 72)
+    eb(e, 129)
+    eb(e, 196)
+    e32s(e, n)
+}
+
+// movq xmm, r64 — 66 REX.W 0F 6E /r (modrm.reg = xmm)
+fn movq_xg(e: mut Enc, x: int, g: int) {
+    eb(e, 102)
+    eb(e, rex(1, x / 8, 0, g / 8))
+    eb(e, 15)
+    eb(e, 110)
+    eb(e, modrm(3, x % 8, g % 8))
+}
+// movq r64, xmm — 66 REX.W 0F 7E /r (modrm.reg = xmm)
+fn movq_gx(e: mut Enc, g: int, x: int) {
+    eb(e, 102)
+    eb(e, rex(1, x / 8, 0, g / 8))
+    eb(e, 15)
+    eb(e, 126)
+    eb(e, modrm(3, x % 8, g % 8))
+}
+
+// SysV call sequence: args assign to gp regs (rdi..r9), xmm regs,
+// or the stack tail by two independent counters. All register-bound
+// sources push first (a source may itself live in an arg reg —
+// parallel-move hazard) then pop into place; the stack tail pushes
+// right-to-left so the lowest slot is arg6. rsp stays 16-aligned:
+// an odd tail gets one dead push.
+fn x_call(e: mut Enc, o: native.LirOp) {
+    tgt := mkslice(int, len(o.v))
+    gi := 0
+    fi := 0
+    nstk := 0
+    i := 0
+    for i < len(o.v) {
+        if isfpv(e, o.v[i]) == 1 {
+            if fi < 8 {
+                tgt[i] = 100 + fi
+            } else {
+                tgt[i] = 0 - nstk - 2
+                nstk = nstk + 1
+            }
+            fi = fi + 1
+        } else {
+            if gi < 6 {
+                tgt[i] = arg_preg(gi)
+            } else {
+                tgt[i] = 0 - nstk - 2
+                nstk = nstk + 1
+            }
+            gi = gi + 1
+        }
+        i = i + 1
+    }
+    pad := 0
+    if nstk % 2 == 1 {
+        pad = 1
+        e_push(e, 10)
+    }
+    i = len(o.v) - 1
+    for i >= 0 {
+        if tgt[i] <= -2 {
+            if isfpv(e, o.v[i]) == 1 {
+                fld_vreg(e, 15, o.v[i])
+                movq_gx(e, 10, 15)
+            } else {
+                ld_vreg(e, 10, o.v[i])
+            }
+            e_push(e, 10)
+        }
+        i = i - 1
+    }
+    i = len(o.v) - 1
+    for i >= 0 {
+        if tgt[i] >= 0 {
+            if tgt[i] >= 100 {
+                fld_vreg(e, 15, o.v[i])
+                movq_gx(e, 10, 15)
+            } else {
+                ld_vreg(e, 10, o.v[i])
+            }
+            e_push(e, 10)
+        }
+        i = i - 1
+    }
+    i = 0
+    for i < len(o.v) {
+        if tgt[i] >= 100 {
+            e_pop(e, 10)
+            movq_xg(e, tgt[i] - 100, 10)
+        } else {
+            if tgt[i] >= 0 {
+                e_pop(e, tgt[i])
+            }
+        }
+        i = i + 1
+    }
+    if o.k == native.k_calli() {
+        ld_vreg(e, 10, o.a)
+        eb(e, 65)
+        eb(e, 255)
+        eb(e, modrm(3, 2, 2))
+    } else {
+        eb(e, 232)
+        rp := len(e.b)
+        e32s(e, 0)
+        e.relocs = push(e.relocs, native.Reloc{off: e.fnbase + rp, sym: o.s, typ: native.r_pc32(), addend: 0 - 4})
+    }
+    e_rspadd(e, (nstk + pad) * 8)
+    if o.aux == 1 && o.dst >= 0 {
+        if isfpv(e, o.dst) == 1 {
+            fst_vreg(e, o.dst, 0)
+        } else {
+            st_vreg(e, o.dst, 0)
+        }
+    }
 }
 
 // ---------- prog driver ----------

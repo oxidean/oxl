@@ -175,11 +175,22 @@ struct LirFn {
     slotw: []int, // per-slot byte size (ids 0..nslot-1; spill slots extend past nslot at 8B each)
 }
 
+// one materialized (iface, impl) vtab — entries are tag strings:
+// "m:<qn>" = jump to impl method, "f:<w2>:<j>" = forward into the
+// inner iface's vtab slot j, "u" = uncallable (susp methods until
+// the susp lane lands — a deterministic trap, not a silent drop)
+struct LVTab {
+    w: str,
+    impl: str,
+    entries: []str,
+}
+
 struct LirProg {
     fns: []LirFn,
     rodata: []str, // string literals, .Lstr<i> order
     romap: own collections.Map,
     diags: []str,
+    vtabs: []LVTab, // (iface, impl) jump arrays, .text-resident
 }
 
 // ---------- lowering state ----------
@@ -209,6 +220,11 @@ struct L {
     evi: int, // levar variant index
     cw_seen: own collections.Map, // closure-capture dedup
     cw_out: []str, // closure-capture accumulator
+    cc_m: int, // lcallee: resolved callee is a method (recv marshals)
+    fret1: int, // current fn's ret1 tyid (sret/iface conversions)
+    fretp: int, // sret: caller's dst-slot ptr vreg (-1 when none)
+    vts: own collections.Map, // "w|impl" -> 1 vtab pair dedup
+    vtl: []str, // materialized vtab pairs in discovery order
 }
 
 // ---------- vreg/emit helpers ----------
@@ -424,9 +440,16 @@ fn dump_op(o: LirOp) -> str {
         return r2
     }
     if k == k_callv() {
-        r3 := "callv " + o.s + "(" + vlist(o.v) + ")"
+        r3 := "callv " + o.s + "[" + itoa(o.w) + "]"
+        if o.a >= 0 {
+            r3 = r3 + " vt=%v" + itoa(o.a)
+        }
+        r3 = r3 + "(" + vlist(o.v) + ")"
         if o.dst >= 0 {
             r3 = r3 + " -> %v" + itoa(o.dst)
+        }
+        if o.b >= 0 {
+            r3 = r3 + ", %v" + itoa(o.b)
         }
         return r3
     }

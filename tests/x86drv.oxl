@@ -10,12 +10,26 @@ import "oxl/bootstrap/codegen/native/x86"
 import "std/os"
 
 fn main() {
+    src := "bootstrap/codegen/native/testdata/ctrl.oxl"
+    if os.nargs() > 2 {
+        src = os.args(2)
+    }
     out := "/tmp/add.o"
     if os.nargs() > 1 {
         out = os.args(1)
     }
-    r := check.check_file("bootstrap/codegen/native/testdata/spill.oxl", 1)
+    r := check.check_file(src, 1)
+    di := 0
+    for di < len(r.ck.diags) {
+        println("check: " + r.ck.diags[di].msg)
+        di = di + 1
+    }
     p := native.lower(r, 0, "")
+    di = 0
+    for di < len(p.diags) {
+        println("lower: " + p.diags[di])
+        di = di + 1
+    }
     rf := x86.x86_regfile()
     img := x86.encode_prog(p, rf)
     println("text=" + itoa(len(img.text)) + " rodata=" + itoa(len(img.rodata)) + " relocs=" + itoa(len(img.relocs)) + " syms=" + itoa(len(img.syms)) + " exts=" + itoa(len(img.exts)))

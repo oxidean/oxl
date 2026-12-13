@@ -25,6 +25,7 @@ struct Enc {
     relocs: []native.Reloc,
     rod: []byte,               // rodata blob under construction
     rodoff: []int,             // .Lstr<i> -> rodata offset
+    f64off: []int,             // .Lf64<i> -> rodata offset (nextf order)
     fnbase: int,               // img.text offset where this fn starts
     nextf: int,                // next .Lf64<i> rodata label index
     parmreg: []int,            // dead param vreg -> entry arg hw id (0 else)
@@ -469,13 +470,12 @@ fn x_imm(e: mut Enc, dst: int, aux: int, w: int) {
 
 // fimm: f64 const -> rodata, movsd rip-rel
 fn x_fimm(e: mut Enc, dst: int, s: str) {
-    // encode the literal's f64 bits via atof + cvttsd path? The LIR
-    // carries the literal text — intern raw f64 bytes through a
-    // decimal parse is phase-3 work; v0 stores the text and relocs
-    // against a .Lf64 label whose bytes are a zero double until the
-    // f64 const pool lands. Encode as movsd rip-rel -> .Lf64<i>.
+    // intern the literal's IEEE-754 bytes into rodata at .Lf64<i>
+    // and load movsd rip-rel — f64bytes resolves the exact bit
+    // pattern through the runtime's strtod-grade parser
     lb := ".Lf64" + itoa(e.nextf)
     e.nextf = e.nextf + 1
+    e.f64off = push(e.f64off, len(e.rod))
     off := rod_add(e, f64bytes(s))
     p := vpreg(e, dst)
     dst2 := p
@@ -487,7 +487,7 @@ fn x_fimm(e: mut Enc, dst: int, s: str) {
     eb(e, 15)
     eb(e, 16)
     pos := erip(e, dst2)
-    r := native.Reloc{off: e.fnbase + pos, sym: lb, typ: native.r_pc32(), addend: 0 - 4}
+    r := native.Reloc{off: pos, sym: lb, typ: native.r_pc32(), addend: 0 - 4}
     r.off = r.off + 0
     e.relocs = push(e.relocs, r)
     // record the label's rodata offset via a defined ObjSym so the
@@ -497,134 +497,23 @@ fn x_fimm(e: mut Enc, dst: int, s: str) {
     }
 }
 
-// f64 bit pattern of a decimal literal — parses sign/exp/mantissa
-// into IEEE-754 bits. Phase-2 needs only well-formed literals the
-// checker already validated; precision follows strtod-grade rules
-// for integers and simple decimals via successive squaring.
+// f64 bit pattern of a decimal literal — the runtime owns the
+// decimal->IEEE-754 parse (rt_atof is strtod-grade) and the bit pun,
+// so fractional/exponent literals land exact, not zero-bits.
+extern fn rt_desc_alloc(td: int) -> int
+extern fn rt_field_set_f64(a: int, v: float)
+extern fn rt_field_u8(a: int) -> int
+
 fn f64bytes(s: str) -> []byte {
-    // v0: support integer-valued literals exactly; fractionals fall
-    // back to zero-bits (marked for P2.3 f64 const pool hardening)
-    neg := 0
-    bs := s as []byte
-    i := 0
-    for i < len(bs) && bs[i] == '-' {
-        neg = 1
-        i = i + 1
-    }
-    ip := 0
-    fp := 0
-    ep := 0
-    mant := 0
-    frac := 0
-    fscale := 0
-    ex := 0
-    esign := 1
-    st := 0
-    for i < len(bs) {
-        c := bs[i]
-        if c == '.' {
-            st = 1
-            i = i + 1
-            continue
-        }
-        if c == 'e' || c == 'E' {
-            st = 2
-            i = i + 1
-            continue
-        }
-        if c == '-' {
-            esign = 0 - 1
-            i = i + 1
-            continue
-        }
-        if c == '+' {
-            i = i + 1
-            continue
-        }
-        d := c - '0'
-        if st == 0 {
-            mant = mant * 10 + d
-        }
-        if st == 1 {
-            frac = frac * 10 + d
-            fscale = fscale + 1
-        }
-        if st == 2 {
-            ex = ex * 10 + d
-        }
-        i = i + 1
-    }
-    if esign < 0 {
-        ex = 0 - ex
-    }
-    // IEEE-754 build: value = (mant + frac/10^fscale) * 10^ex —
-    // done in long-double-free integer math only when frac==0&&ex==0
-    // (exact). Otherwise emit via repeated *10//10 on a scratch pair
-    // — v0 falls back: store mantissa-only bits when it can't exact.
-    bits := f64_of_parts(neg, mant, frac, fscale, ex)
+    a := rt_desc_alloc(tdesc(float))
+    rt_field_set_f64(a, atof(s))
     out := mkslice(byte, 8)
     j := 0
-    v := bits
     for j < 8 {
-        out[j] = ((v % 256 + 256) % 256) as byte
-        v = v / 256
+        out[j] = rt_field_u8(a + j) as byte
         j = j + 1
     }
     return out
-}
-
-// IEEE-754 f64 bit pattern for (mant + frac/10^fscale) * 10^ex when
-// the value is an exactly representable integer — the common case
-// (indices, counts, small magnitudes). Non-exact -> 0 bits; the
-// differential oracle catches the gap until the const pool hardens.
-fn f64_of_parts(neg: int, mant: int, frac: int, fscale: int, ex: int) -> int {
-    if frac != 0 || ex != 0 {
-        return 0
-    }
-    v := mant
-    if v == 0 {
-        if neg == 1 {
-            return i64min()
-        }
-        return 0
-    }
-    // find top set bit
-    e := 0
-    t := v
-    for t > 1 {
-        t = t / 2
-        e = e + 1
-    }
-    exp := 1023 + e
-    // mantissa bits: v's low 52 bits below the top bit
-    fracbits := v - pow2(e)
-    sc := 0
-    if e > 52 {
-        sc = e - 52
-        fracbits = fracbits / pow2(sc)
-    } else {
-        fracbits = fracbits * pow2(52 - e)
-    }
-    out := exp * pow2(52) + fracbits
-    if neg == 1 {
-        out = out + i64min()
-    }
-    return out
-}
-
-// -(2^63) — the min-int literal can't parse directly
-fn i64min() -> int {
-    return (0 - 9223372036854775807) - 1
-}
-
-fn pow2(n: int) -> int {
-    r := 1
-    i := 0
-    for i < n {
-        r = r * 2
-        i = i + 1
-    }
-    return r
 }
 
 // real mov dispatch (kept separate: dst may be preg or slot; src the
@@ -1059,7 +948,7 @@ fn x_leag(e: mut Enc, dst: int, s: str) {
     if len(nb) > 2 && nb[1] == ':' {
         nm = substr(s, 2, len(s))
     }
-    r := native.Reloc{off: e.fnbase + pos, sym: nm, typ: native.r_pc32(), addend: 0 - 4}
+    r := native.Reloc{off: pos, sym: nm, typ: native.r_pc32(), addend: 0 - 4}
     e.relocs = push(e.relocs, r)
     if p < 0 {
         st_vreg(e, dst, 11)
@@ -1142,8 +1031,32 @@ fn x_copy(e: mut Enc, dst: int, src: int, aux: int) {
 
 // ret: values -> rax (,rdx), epilogue, ret
 fn x_ret(e: mut Enc, o: native.LirOp, saves: []int) {
+    n := len(o.v)
+    if n > 2 {
+        n = 2
+    }
+    if n == 2 && isfpv(e, o.v[0]) == 0 && isfpv(e, o.v[1]) == 0 {
+        // rax<-v[0], rdx<-v[1] — order the loads by source home:
+        // v[1] living in rax must move out first; a pure rax<->rdx
+        // swap detours through r11
+        h0 := vpreg(e, o.v[0])
+        h1 := vpreg(e, o.v[1])
+        if h1 == 0 && h0 == 2 {
+            ld_vreg(e, 11, o.v[0])
+            ld_vreg(e, 2, o.v[1])
+            mov_rr(e, 0, 11)
+            x_epilogue(e, saves)
+            return
+        }
+        if h1 == 0 {
+            ld_vreg(e, 2, o.v[1])
+            ld_vreg(e, 0, o.v[0])
+            x_epilogue(e, saves)
+            return
+        }
+    }
     i := 0
-    for i < len(o.v) && i < 2 {
+    for i < n {
         dst := 0
         if i == 1 {
             dst = 2
@@ -1165,8 +1078,9 @@ fn x_epilogue(e: mut Enc, saves: []int) {
         eb(e, 195)
         return
     }
-    // lea rsp, [rbp - 8*ncs]
-    eb(e, rex(1, 4, 0, 0))
+    // lea rsp, [rbp - 8*ncs] — dest rsp(4) needs REX.W only; the
+    // reg number isn't a REX bit (a stray REX.R decodes as `pop`)
+    eb(e, rex(1, 0, 0, 0))
     eb(e, 141)
     erbp(e, 4, len(saves) * 8)
     i := len(saves) - 1
@@ -1537,9 +1451,13 @@ fn x_op(e: mut Enc, o: native.LirOp, saves: []int) {
         x_call(e, o)
         return
     }
-    // callv/susp/defer/swt — P2.3 tail / P2.4. Emit a loud ud2
-    // instead of silently dropping the op: a wrong byte stream is
-    // worse than a deterministic trap at the site.
+    if k == native.k_callv() {
+        x_callv(e, o)
+        return
+    }
+    // susp/defer/swt — P2.4. Emit a loud ud2 instead of silently
+    // dropping the op: a wrong byte stream is worse than a
+    // deterministic trap at the site.
     eb(e, 15)
     eb(e, 11)
 }
@@ -1604,7 +1522,11 @@ fn movq_gx(e: mut Enc, g: int, x: int) {
 // parallel-move hazard) then pop into place; the stack tail pushes
 // right-to-left so the lowest slot is arg6. rsp stays 16-aligned:
 // an odd tail gets one dead push.
-fn x_call(e: mut Enc, o: native.LirOp) {
+// marshal o.v into SysV arg slots (6 int preg + 8 xmm + stack). The
+// push/pop dance resolves same-slot shuffles: values bound for the
+// stack go down first, preg-bound values push then pop into place.
+// Returns the stack cleanup size in bytes.
+fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
     tgt := mkslice(int, len(o.v))
     gi := 0
     fi := 0
@@ -1673,6 +1595,25 @@ fn x_call(e: mut Enc, o: native.LirOp) {
         }
         i = i + 1
     }
+    return (nstk + pad) * 8
+}
+
+// post-call result store: rax -> dst, rdx -> b on pair returns
+fn x_call_ret(e: mut Enc, o: native.LirOp) {
+    if o.aux >= 1 && o.dst >= 0 {
+        if isfpv(e, o.dst) == 1 {
+            fst_vreg(e, o.dst, 0)
+        } else {
+            st_vreg(e, o.dst, 0)
+        }
+    }
+    if o.aux == 2 && o.b >= 0 {
+        st_vreg(e, o.b, 2)
+    }
+}
+
+fn x_call(e: mut Enc, o: native.LirOp) {
+    cl := x_marshal_args(e, o)
     if o.k == native.k_calli() {
         ld_vreg(e, 10, o.a)
         eb(e, 65)
@@ -1682,16 +1623,29 @@ fn x_call(e: mut Enc, o: native.LirOp) {
         eb(e, 232)
         rp := len(e.b)
         e32s(e, 0)
-        e.relocs = push(e.relocs, native.Reloc{off: e.fnbase + rp, sym: o.s, typ: native.r_pc32(), addend: 0 - 4})
+        e.relocs = push(e.relocs, native.Reloc{off: rp, sym: o.s, typ: native.r_pc32(), addend: 0 - 4})
     }
-    e_rspadd(e, (nstk + pad) * 8)
-    if o.aux == 1 && o.dst >= 0 {
-        if isfpv(e, o.dst) == 1 {
-            fst_vreg(e, o.dst, 0)
-        } else {
-            st_vreg(e, o.dst, 0)
-        }
-    }
+    e_rspadd(e, cl)
+    x_call_ret(e, o)
+}
+
+// interface dispatch: the pair's vtab ptr leads into r10; entries are
+// 5B jmp thunks so slot w sits at r10 + w*5. data + args marshal as a
+// normal call — the impl sees data in the receiver slot
+fn x_callv(e: mut Enc, o: native.LirOp) {
+    cl := x_marshal_args(e, o)
+    ld_vreg(e, 10, o.a)
+    // lea r10, [r10 + w*5] — 5B jmp-thunk slots; disp32 keeps slot
+    // indexes uniform at any method count
+    eb(e, 77)
+    eb(e, 141)
+    eb(e, modrm(2, 2, 2))
+    e32s(e, o.w * 5)
+    eb(e, 65)
+    eb(e, 255)
+    eb(e, modrm(3, 2, 2))
+    e_rspadd(e, cl)
+    x_call_ret(e, o)
 }
 
 // ---------- prog driver ----------
@@ -1706,6 +1660,7 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
     e.fixtgt = mkslice(int, 0)
     e.rod = mkslice(byte, 0)
     e.rodoff = mkslice(int, 0)
+    e.f64off = mkslice(int, 0)
     e.blkoff = mkslice(int, 0)
     e.fnbase = 0
     e.nextf = 0
@@ -1729,11 +1684,125 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         e.fixtgt = mkslice(int, 0)
         x_encode_fn(e, f, a)
         img.text = e.b
-        sym := native.ObjSym{name: f.qn, off: fnbase, sec: 1, size: len(img.text) - fnbase}
+        sn := f.qn
+        if sn == "main" {
+            sn = "oxl_main" // rt.c's C main entry calls oxl_main
+        }
+        sym := native.ObjSym{name: sn, off: fnbase, sec: 1, size: len(img.text) - fnbase}
         img.syms = push(img.syms, sym)
         i = i + 1
     }
     img.rodata = e.rod
+    // rodata label syms: relocs name .Lstr<i>/.Lf64<i> directly, so
+    // each needs a defined ObjSym pinned to its section offset
+    i = 0
+    for i < len(e.rodoff) {
+        sz := len(e.rod) - e.rodoff[i]
+        if i + 1 < len(e.rodoff) {
+            sz = e.rodoff[i + 1] - e.rodoff[i]
+        }
+        img.syms = push(img.syms, native.ObjSym{name: ".Lstr" + itoa(i), off: e.rodoff[i], sec: native.sec_rodata(), size: sz})
+        i = i + 1
+    }
+    i = 0
+    for i < len(e.f64off) {
+        img.syms = push(img.syms, native.ObjSym{name: ".Lf64" + itoa(i), off: e.f64off[i], sec: native.sec_rodata(), size: 8})
+        i = i + 1
+    }
+    // vtab jump arrays: ".Lvt<i>" syms in .text — uniform 5B slots,
+    // so callv dispatches via lea r10,[r10+w*5]. Method entries are
+    // E9 rel32 (PC32 reloc to the impl fn). "f:" entries forward
+    // through the boxed inner pair — they jmp to a per-entry
+    // forwarder block laid just past the array; the hop target is
+    // intra-object so the rel32 patches directly, no reloc. "u"
+    // entries (susp methods) trap deterministically.
+    i = 0
+    for i < len(p.vtabs) {
+        t := p.vtabs[i]
+        vtbase := len(img.text)
+        e.b = img.text
+        n := len(t.entries)
+        j := 0
+        for j < n {
+            ent := t.entries[j]
+            eb2 := ent as []byte
+            if eb2[0] == 'm' {
+                eb(e, 233)
+                rp := len(e.b)
+                e32s(e, 0)
+                e.relocs = push(e.relocs, native.Reloc{off: vtbase + j*5 + 1, sym: substr(ent, 2, len(ent)), typ: native.r_pc32(), addend: 0 - 4})
+            } else if eb2[0] == 'f' {
+                // jumps to the forwarder block emitted below the array
+                eb(e, 233)
+                rp := len(e.b)
+                e32s(e, 0)
+                e.relocs = push(e.relocs, native.Reloc{off: vtbase + j*5 + 1, sym: ".Lfw" + itoa(i) + "_" + itoa(j), typ: native.r_pc32(), addend: 0 - 4})
+            } else {
+                eb(e, 15)
+                eb(e, 11)
+                eb(e, 144)
+                eb(e, 144)
+                eb(e, 144)
+            }
+            j = j + 1
+        }
+        j = 0
+        for j < n {
+            ent := t.entries[j]
+            eb2 := ent as []byte
+            if eb2[0] == 'f' {
+                fb := len(e.b)
+                img.syms = push(img.syms, native.ObjSym{name: ".Lfw" + itoa(i) + "_" + itoa(j), off: fb, sec: 1, size: 17})
+                // pair.data is a boxed inner pair: hop through
+                //   mov r11,[rdi+8]  ; inner.vtab
+                //   mov rdi,[rdi]    ; inner.data
+                //   lea r11,[r11+j2*5]
+                //   jmp r11
+                rest := substr(ent, 2, len(ent))
+                c2 := find(rest, ":")
+                j2 := atoi(substr(rest, c2 + 1, len(rest)))
+                eb(e, 76)
+                eb(e, 139)
+                eb(e, modrm(1, 3, 7))
+                eb(e, 8)
+                eb(e, 72)
+                eb(e, 139)
+                eb(e, modrm(0, 7, 7))
+                eb(e, 77)
+                eb(e, 141)
+                eb(e, modrm(2, 3, 3))
+                e32s(e, j2 * 5)
+                eb(e, 65)
+                eb(e, 255)
+                eb(e, modrm(3, 4, 3))
+            }
+            j = j + 1
+        }
+        img.text = e.b
+        img.syms = push(img.syms, native.ObjSym{name: native.lvt_name(t.w, t.impl), off: vtbase, sec: 1, size: n * 5})
+        i = i + 1
+    }
+    // ELF symtab wants every local ahead of sh_info — .L* label syms
+    // emitted after the fn globals would trip ld's "local symbol at
+    // index >= sh_info" check. Stable-partition: locals first.
+    loc := mkslice(native.ObjSym, 0)
+    glb := mkslice(native.ObjSym, 0)
+    i = 0
+    for i < len(img.syms) {
+        nb3 := img.syms[i].name as []byte
+        if len(nb3) > 0 && nb3[0] == '.' {
+            loc = push(loc, img.syms[i])
+        } else {
+            glb = push(glb, img.syms[i])
+        }
+        i = i + 1
+    }
+    img.syms = loc
+    i = 0
+    for i < len(glb) {
+        img.syms = push(img.syms, glb[i])
+        i = i + 1
+    }
     img.relocs = e.relocs
     // externs = every reloc sym not defined in img.syms — dedup+sort
     img.exts = collect_exts(img)

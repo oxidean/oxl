@@ -359,7 +359,7 @@ done
 
 sect "oxl test: native x86 encode + ELF"
 out=$("$TB/tests__native_x86_test$EXE")
-for t in test_x86_add test_x86_dead_dst test_x86_aggparam test_x86_spill test_x86_ctrl_flow test_x86_elf test_x86_sym_order test_x86_call; do
+for t in test_x86_add test_x86_dead_dst test_x86_aggparam test_x86_spill test_x86_ctrl_flow test_x86_elf test_x86_sym_order test_x86_call test_x86_callv test_x86_ret2 test_x86_f64; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-x86: $out"; exit 1; }
 done
 # end-to-end object emission: encode+write the fixtures through the

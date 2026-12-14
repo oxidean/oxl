@@ -5649,6 +5649,10 @@ OxlStr o_f_fdin_str(struct o_s_Fmt2* f, OxlStr s, int64_t lo, int64_t ind, int64
     struct o_s_FBuf* buf = ({ struct o_s_FBuf *_nb = rt_alloc_own(sizeof(struct o_s_FBuf)); __builtin_memset(_nb, 0, sizeof(struct o_s_FBuf)); _nb; });
     ({ struct o_s_FBuf* _ba6 = buf; rt_borrow_mut(_ba6); o_f_facc_seed(_ba6, s); rt_unborrow(_ba6); });
     ({ struct o_s_FBuf* _ba7 = buf; rt_borrow_mut(_ba7); o_f_fdin(f, _ba7, lo, ind, first); rt_unborrow(_ba7); });
+    if (((buf->f_parts).len == 1LL)) {
+    rt_defer_drain_to(_dmark);
+    return s;
+    }
     rt_defer_drain_to(_dmark);
     return o_f_fjoin(buf->f_parts);
     rt_defer_drain_to(_dmark);

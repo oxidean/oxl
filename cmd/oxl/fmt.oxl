@@ -2603,6 +2603,9 @@ fn fdin_str(f: mut Fmt2, s: str, lo: int, ind: int, first: int) -> str {
     buf := new(FBuf)
     facc_seed(buf, s)
     fdin(f, buf, lo, ind, first)
+    if len(buf.parts) == 1 {
+        return s
+    }
     return fjoin(buf.parts)
 }
 

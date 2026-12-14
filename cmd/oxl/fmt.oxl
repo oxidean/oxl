@@ -2422,22 +2422,79 @@ fn collect_comments(f: mut Fmt2) {
 }
 
 // ---------- the emitter ----------
+// output is accumulated as a parts list, not `out + s` concat: a
+// growing-string rebuild is O(n^2) in bytes copied and it all sits
+// live in the scope arena — check.oxl peaked ~5.9GB that way
+// (oxidean/oxl#363)
 struct Fmt2 {
     src: str,
     toks: []FTok,
     comments: []FCmt,
     ci: int,
     lstarts: []int,
-    out: str,
+    acc: own FBuf, // output accumulator — parts list, never `s + piece`
     first: int,
 }
 
-struct FBuf { s: str }
+// chunked output accumulator: `s + piece` concat is O(n^2) in bytes
+// copied, which made a single large file transiently hold ~5.9GB
+// inside one scope (oxidean/oxl#363)
+struct FBuf { parts: []str, outlen: int, lastb: int, prevb: int }
 
 struct FMem { lo: int, txt: str }
 
+fn facc_put(b: mut FBuf, s: str) {
+    n := len(s)
+    if n == 0 {
+        return
+    }
+    if n >= 2 {
+        b.prevb = byteat(s, n - 2)
+    } else {
+        b.prevb = b.lastb
+    }
+    b.lastb = byteat(s, n - 1)
+    b.outlen = b.outlen + n
+    b.parts = push(b.parts, s)
+}
+
+fn facc_seed(b: mut FBuf, s: str) {
+    b.parts = mkslice(str, 0)
+    b.outlen = 0
+    b.lastb = -1
+    b.prevb = -1
+    facc_put(b, s)
+}
+
 fn fput(f: mut Fmt2, s: str) {
-    f.out = f.out + s
+    facc_put(f.acc, s)
+}
+
+// single O(total) assembly of the accumulated parts — `out + v`
+// concat would reintroduce the quadratic copy this replaces
+fn fjoin(parts: []str) -> str {
+    total := 0
+    i := 0
+    for i < len(parts) {
+        total = total + len(parts[i])
+        i = i + 1
+    }
+    buf := mkbuf(total + 1)
+    off := 0
+    i = 0
+    for i < len(parts) {
+        s := parts[i]
+        j := 0
+        for j < len(s) {
+            poke8(buf, off + j, byteat(s, j))
+            j = j + 1
+        }
+        off = off + len(s)
+        i = i + 1
+    }
+    out := bufstr(buf, total)
+    rt_free(buf)
+    return out
 }
 
 // which line (0-based) a byte offset sits on — binary search lstarts
@@ -2479,18 +2536,18 @@ fn fnl(f: mut Fmt2, ind: int) {
     if f.first == 1 {
         f.first = 0
     } else {
-        f.out = f.out + "\n"
+        fput(f, "\n")
     }
     i := 0
     for i < ind {
-        f.out = f.out + "    "
+        fput(f, "    ")
         i = i + 1
     }
 }
 
 fn fblank(f: mut Fmt2) {
-    if !strings.endswith(f.out, "\n\n") && f.first == 0 {
-        f.out = f.out + "\n"
+    if !(f.acc.lastb == 10 && f.acc.prevb == 10) && f.first == 0 {
+        fput(f, "\n")
     }
 }
 
@@ -2519,24 +2576,24 @@ fn fdin(f: mut Fmt2, buf: mut FBuf, lo: int, ind: int, first: int) {
             }
         }
         if trail == 1 {
-            buf.s = buf.s + " " + substr(f.src, c.lo, c.hi)
+            facc_put(buf, " " + substr(f.src, c.lo, c.hi))
         } else {
             pe2 := fprev_end(f, c.lo)
             if pe2 > 0 {
                 pe2 = pe2 - 1
             }
-            if len(buf.s) > 0 && byteat(buf.s, len(buf.s) - 1) != 10 && fline(f, c.lo) > fline(f, pe2) + 1 {
-                buf.s = buf.s + "\n"
+            if buf.outlen > 0 && buf.lastb != 10 && fline(f, c.lo) > fline(f, pe2) + 1 {
+                facc_put(buf, "\n")
             }
-            if len(buf.s) > 0 {
-                buf.s = buf.s + "\n"
+            if buf.outlen > 0 {
+                facc_put(buf, "\n")
             }
             i := 0
             for i < ind {
-                buf.s = buf.s + "    "
+                facc_put(buf, "    ")
                 i = i + 1
             }
-            buf.s = buf.s + substr(f.src, c.lo, c.hi)
+            facc_put(buf, substr(f.src, c.lo, c.hi))
         }
         f.ci = f.ci + 1
     }
@@ -2544,14 +2601,14 @@ fn fdin(f: mut Fmt2, buf: mut FBuf, lo: int, ind: int, first: int) {
 
 fn fdin_str(f: mut Fmt2, s: str, lo: int, ind: int, first: int) -> str {
     buf := new(FBuf)
-    buf.s = s
+    facc_seed(buf, s)
     fdin(f, buf, lo, ind, first)
-    return buf.s
+    return fjoin(buf.parts)
 }
 
 fn fdrain(f: mut Fmt2, lo: int, ind: int) {
-    f.out = fdin_str(f, f.out, lo, ind, f.first)
-    if len(f.out) > 0 {
+    fdin(f, f.acc, lo, ind, f.first)
+    if f.acc.outlen > 0 {
         f.first = 0
     }
 }
@@ -2650,7 +2707,7 @@ fn fkrate(f: mut Fmt2, k: own FRoot) {
         i = i + 1
     }
     fdrain(f, 2000000000, 0)
-    if len(f.out) > 0 && byteat(f.out, len(f.out) - 1) != 10 {
+    if f.acc.outlen > 0 && f.acc.lastb != 10 {
         fput(f, "\n")
     }
 }
@@ -2900,7 +2957,8 @@ fn fsub(f: mut Fmt2) -> own Fmt2 {
     sub.comments = f.comments
     sub.ci = f.ci
     sub.lstarts = f.lstarts
-    sub.out = ""
+    sub.acc = new(FBuf)
+    facc_seed(sub.acc, "")
     sub.first = 1
     return sub
 }
@@ -3444,7 +3502,7 @@ fn fexpr(f: mut Fmt2, e: own FX, ind: int) -> str {
                         sub := fsub(f)
                         fstmt(sub, st, ind + 2)
                         f.ci = sub.ci
-                        t = t + sub.out
+                        t = t + fjoin(sub.acc.parts)
                         sl = sl.next
                     }
                     t = fdin_str(f, t, fprev_tok_end(f, a.b.hi), ind + 2, 0)
@@ -3489,7 +3547,7 @@ fn fexpr(f: mut Fmt2, e: own FX, ind: int) -> str {
                 sub := fsub(f)
                 fstmt(sub, body.stmts.v, 0)
                 f.ci = sub.ci
-                return head + " " + sub.out + " }"
+                return head + " " + fjoin(sub.acc.parts) + " }"
             }
             s := head
             l2 := body.stmts
@@ -3500,7 +3558,7 @@ fn fexpr(f: mut Fmt2, e: own FX, ind: int) -> str {
                 sub := fsub(f)
                 fstmt(sub, st, ind + 1)
                 f.ci = sub.ci
-                s = s + sub.out
+                s = s + fjoin(sub.acc.parts)
                 l2 = l2.next
             }
             s = fdin_str(f, s, fclose_brace(f, e.lo), ind + 1, 0)
@@ -3581,10 +3639,11 @@ fn format_file(path: str, src: str) -> own FRes {
         }
         i = i + 1
     }
-    f.out = ""
+    f.acc = new(FBuf)
+    facc_seed(f.acc, "")
     f.first = 1
     fkrate(f, root)
-    r.out = f.out
+    r.out = fjoin(f.acc.parts)
     r.ok = 1
     return r
 }
@@ -3683,100 +3742,114 @@ fn cmd_fmt() {
             fmt_read_err(file)
             bad = 1
         } else if w == 1 && ck == 0 {
-            // -w holds the source's descriptor open across the
-            // read and the staged replace: clone_attrs fstats THAT
-            // descriptor for the stage's owner + mode, so a swapped
-            // source path can't lend the stage a different file's
-            // attrs — reading then re-statting by name would leave a
-            // check-to-use window (check/print paths don't stage and
-            // can let read_src close immediately)
-            [sf, oe] = os.open(file)
-            if oe != nil {
-                eprintln(errors.msg(oe))
-                bad = 1
-            } else {
-                [src, re] = io.readall(sf)
-                if re != nil {
-                    eprintln(errors.msg(re))
-                    ce := sf.close()
-                    if ce != nil {
-                        eprintln(errors.msg(ce))
+            // same per-file scope as the check/print path: arena-bound
+            // format state is bulk-freed on scope exit (own-alloc AST
+            // nodes still leak, ~0.3MB/file — see the check path below)
+            scope {
+                // -w holds the source's descriptor open across the
+                // read and the staged replace: clone_attrs fstats THAT
+                // descriptor for the stage's owner + mode, so a swapped
+                // source path can't lend the stage a different file's
+                // attrs — reading then re-statting by name would leave a
+                // check-to-use window (check/print paths don't stage and
+                // can let read_src close immediately)
+                [sf, oe] = os.open(file)
+                if oe != nil {
+                    eprintln(errors.msg(oe))
+                    bad = 1
+                } else {
+                    [src, re] = io.readall(sf)
+                    if re != nil {
+                        eprintln(errors.msg(re))
+                        ce := sf.close()
+                        if ce != nil {
+                            eprintln(errors.msg(ce))
+                        }
+                        bad = 1
+                    } else {
+                        res := format_file(file, src)
+                        if res.ok == 0 {
+                            bad = 1
+                        } else if res.out != src {
+                            // unpredictable staging name + exclusive
+                            // create — the open itself is the
+                            // existence check, so a planted symlink or
+                            // a concurrent fmt loses the race instead
+                            // of being followed
+                            tmp := file + ".fmt-tmp-" + itoa(now_ms())
+                            // born restricted under 0600 — clone_attrs
+                            // lands the source's mode after the write,
+                            // so the stage never sits readable looser
+                            // than the file it replaces
+                            sfd := stage_write_hold(tmp, 384, file, res.out)
+                            // -EEXIST: the name was occupied — rotate
+                            // a few times before giving up
+                            tries := 0
+                            for sfd == -17 && tries < 8 {
+                                tries = tries + 1
+                                tmp = file + ".fmt-tmp-" + itoa(now_ms()) + "-" + itoa(tries)
+                                sfd = stage_write_hold(tmp, 384, file, res.out)
+                            }
+                            if sfd < 0 {
+                                eprintln(file + ": write failed")
+                                os.remove(tmp)
+                                bad = 1
+                            } else {
+                                // clone from the descriptor the
+                                // source was read on: owner+group
+                                // land before mode, so the window
+                                // between them grants nothing beyond
+                                // the source owner's access — then
+                                // the rename replaces the inode
+                                // wholesale
+                                ac := rt_clone_attrs(sf.fd, sfd)
+                                c2 := rt_fd_close(sfd)
+                                if ac != 0 || c2 < 0 {
+                                    eprintln(file + ": write failed")
+                                    os.remove(tmp)
+                                    bad = 1
+                                } else {
+                                    re2 := os.rename(tmp, file)
+                                    if re2 != nil {
+                                        eprintln(file + ": " + errors.msg(re2))
+                                        os.remove(tmp)
+                                        bad = 1
+                                    }
+                                }
+                            }
+                        }
+                        ce := sf.close()
+                        if ce != nil {
+                            eprintln(errors.msg(ce))
+                        }
                     }
+                }
+            }
+        } else {
+            // one scope per file: lex/parse/format allocations are
+            // arena-bound, so leaving the scope bulk-frees the bulk of
+            // the working set instead of accumulating ~44MB per file
+            // across the corpus. own-alloc AST nodes (new()) bypass the
+            // arena and still leak ~0.3MB/file — bounded, but a real fix
+            // at arbitrary scale means migrating the fmt AST off own
+            // (see oxidean/oxl#363)
+            scope {
+                [src, serr] = read_src(file)
+                if serr != nil {
+                    eprintln(errors.msg(serr))
                     bad = 1
                 } else {
                     res := format_file(file, src)
                     if res.ok == 0 {
                         bad = 1
-                    } else if res.out != src {
-                        // unpredictable staging name + exclusive
-                        // create — the open itself is the
-                        // existence check, so a planted symlink or
-                        // a concurrent fmt loses the race instead
-                        // of being followed
-                        tmp := file + ".fmt-tmp-" + itoa(now_ms())
-                        // born restricted under 0600 — clone_attrs
-                        // lands the source's mode after the write,
-                        // so the stage never sits readable looser
-                        // than the file it replaces
-                        sfd := stage_write_hold(tmp, 384, file, res.out)
-                        // -EEXIST: the name was occupied — rotate
-                        // a few times before giving up
-                        tries := 0
-                        for sfd == -17 && tries < 8 {
-                            tries = tries + 1
-                            tmp = file + ".fmt-tmp-" + itoa(now_ms()) + "-" + itoa(tries)
-                            sfd = stage_write_hold(tmp, 384, file, res.out)
-                        }
-                        if sfd < 0 {
-                            eprintln(file + ": write failed")
-                            os.remove(tmp)
+                    } else if ck == 1 {
+                        if res.out != src {
+                            eprintln(file + ": not formatted")
                             bad = 1
-                        } else {
-                            // clone from the descriptor the
-                            // source was read on: owner+group
-                            // land before mode, so the window
-                            // between them grants nothing beyond
-                            // the source owner's access — then
-                            // the rename replaces the inode
-                            // wholesale
-                            ac := rt_clone_attrs(sf.fd, sfd)
-                            c2 := rt_fd_close(sfd)
-                            if ac != 0 || c2 < 0 {
-                                eprintln(file + ": write failed")
-                                os.remove(tmp)
-                                bad = 1
-                            } else {
-                                re2 := os.rename(tmp, file)
-                                if re2 != nil {
-                                    eprintln(file + ": " + errors.msg(re2))
-                                    os.remove(tmp)
-                                    bad = 1
-                                }
-                            }
                         }
+                    } else {
+                        print(res.out)
                     }
-                    ce := sf.close()
-                    if ce != nil {
-                        eprintln(errors.msg(ce))
-                    }
-                }
-            }
-        } else {
-            [src, serr] = read_src(file)
-            if serr != nil {
-                eprintln(errors.msg(serr))
-                bad = 1
-            } else {
-                res := format_file(file, src)
-                if res.ok == 0 {
-                    bad = 1
-                } else if ck == 1 {
-                    if res.out != src {
-                        eprintln(file + ": not formatted")
-                        bad = 1
-                    }
-                } else {
-                    print(res.out)
                 }
             }
         }

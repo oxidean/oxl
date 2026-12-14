@@ -291,3 +291,36 @@ have trapped ANY program with a dropped call result.
 - tests/run.sh ALL TESTS PASSED post-fixes; ubuntu:24.04 docker repro
   green on every case; db_sql busy-exec is a known load flake.
 - Pending: CI on a8d2bb6 → merge #362 → main CI → ship.
+
+## Review round on 3ea935d (CodeRabbit CHANGES_REQUESTED, 10+2 findings)
+
+All findings verified real and fixed in one batch:
+
+- reg.oxl: xmm14 removed from the allocatable fp file — it was the
+  calli/callv staging target and could clobber a live fp arg
+- lower: lvt_name length-prefixes component 1 (lsym `__`/`_HH` output
+  made `("a_","b")` vs `("a","_b")` collide); lret_agg stores use the
+  per-eightbyte class width (a w64 st of an SSE vreg wrote the reg
+  NUMBER's bits); lexpr_call marks extern k_call ops o.w=1 so rtabi
+  can't re-expand lsplitv-split args (explicit rt_streq was
+  double-expanded); testm+only skips unselected test_* bodies so
+  their carved code never reaches the encoder; fmod lowers to a real
+  k_call (was an fbin with an encoder-level call — invisible to the
+  call-clobber interval rules; every xmm is caller-saved)
+- enc: prologue reserves the frame BEFORE inspp stores/arg pushes
+  (deep spill slots sat inside the transient push region); x_ret sret
+  loads the err operand into rdx before the rax ptr write;
+  x_call_ret picks second-result regs per class ({int,float} and
+  {float,int} both read rax+xmm0); x_marshal_args keeps operand+offset
+  in parallel tables (the v*64+off packing corrupted slot-encoded
+  operands); x_call gates the header writeback on v0 != -1 so a
+  spilled dst-addr still copies; fmod reloc is PLT32; x_fbin fmod
+  path replaced by a loud diag
+- testdata/strcat5.oxl: 5-param + concat spill-pressure fixture with
+  a 4-param control (parity table); fixfmod runs E2E native-only;
+  test probe requires an in-body marker and rejects BAD
+- Verified: native_x86 12/12, native_lir 16/16, all 19 emit fixtures
+  clean, explicit-extern rt_streq probe returns 1/0, iface/mixargs/
+  sretfwd/fixarith/strcat5/fixfmod all run correct, full run.sh
+  ALL TESTS PASSED
+- Pending: CI on this head → dispositions + resolve → merge #362

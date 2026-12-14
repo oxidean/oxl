@@ -1956,6 +1956,7 @@ static int64_t o_fnv_wrap_native_k_frame(void* _e) { return o_f_native_k_frame()
 static int64_t o_fnv_wrap_native_k_deferr(void* _e) { return o_f_native_k_deferr(); }
 static int64_t o_fnv_wrap_native_k_deferp(void* _e) { return o_f_native_k_deferp(); }
 static struct o_s_native_ObjImage* o_fnv_wrap_native_newimage(void* _e) { return o_f_native_newimage(); }
+static int64_t o_fnv_wrap_native_r_plt32(void* _e) { return o_f_native_r_plt32(); }
 static int64_t o_fnv_wrap_native_w32(void* _e) { return o_f_native_w32(); }
 static int64_t o_fnv_wrap_native_w16(void* _e) { return o_f_native_w16(); }
 static int64_t o_fnv_wrap_native_w8(void* _e) { return o_f_native_w8(); }
@@ -1981,7 +1982,6 @@ static int64_t o_fnv_wrap_native_k_callv(void* _e) { return o_f_native_k_callv()
 static int64_t o_fnv_wrap_native_k_calli(void* _e) { return o_f_native_k_calli(); }
 static int64_t o_fnv_wrap_native_k_call(void* _e) { return o_f_native_k_call(); }
 static int64_t o_fnv_wrap_native_k_spill(void* _e) { return o_f_native_k_spill(); }
-static int64_t o_fnv_wrap_native_r_plt32(void* _e) { return o_f_native_r_plt32(); }
 static int64_t o_fnv_wrap_native_wf64(void* _e) { return o_f_native_wf64(); }
 static int64_t o_fnv_wrap_native_r_pc32(void* _e) { return o_f_native_r_pc32(); }
 static OxlStr o_fnv_wrap_base64_encode(void* _e, RtSlice a0) { return o_f_base64_encode(a0); }
@@ -28042,21 +28042,25 @@ int64_t o_f_native_lret_agg(struct o_s_native_L* lx, struct o_s_native_LirOp o, 
     int64_t sl = o_f_native_lnewslot(lx, sz);
     int64_t a = o_f_native_lslotaddr(lx, sl);
     o.f_aux = 1LL;
+    int64_t w0 = o_f_native_w64();
     o.f_dst = o_f_native_lnewv(lx, o_f_native_w64());
     if ((c0 == 1LL)) {
     o.f_dst = o_f_native_lnewv(lx, o_f_native_wf64());
+    w0 = o_f_native_wf64();
     }
+    int64_t w1 = o_f_native_w64();
     if ((sz > 8LL)) {
     o.f_aux = 2LL;
     o.f_b = o_f_native_lnewv(lx, o_f_native_w64());
     if ((c1 == 1LL)) {
     o.f_b = o_f_native_lnewv(lx, o_f_native_wf64());
+    w1 = o_f_native_wf64();
     }
     }
     o_f_native_lemit(lx, o);
-    o_f_native_lstore(lx, a, 0LL, o.f_dst, o_f_native_w64());
+    o_f_native_lstore(lx, a, 0LL, o.f_dst, w0);
     if ((sz > 8LL)) {
-    o_f_native_lstore(lx, a, 8LL, o.f_b, o_f_native_w64());
+    o_f_native_lstore(lx, a, 8LL, o.f_b, w1);
     }
     rt_defer_drain_to(_dmark);
     return a;
@@ -28692,8 +28696,9 @@ OxlStr o_f_native_lsym(OxlStr s) {
 
 OxlStr o_f_native_lvt_name(OxlStr w, OxlStr impl) {
     RtDefer *_dmark = rt_defer_mark();
+    OxlStr w2 = o_f_native_lsym(w);
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_strcat(rt_str_lit(".Lvt_"), o_f_native_lsym(w)), rt_str_lit("_")), o_f_native_lsym(impl));
+    return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit(".Lvt_"), rt_itoa(rt_len(w2))), rt_str_lit("_")), w2), rt_str_lit("_")), o_f_native_lsym(impl));
     rt_defer_drain_to(_dmark);
 }
 
@@ -29659,6 +29664,18 @@ int64_t o_f_native_lexpr_bin(struct o_s_native_L* lx, OxlStr op, struct o_en_par
     }
     int64_t d2 = o_f_native_lnewv(lx, w);
     if ((w == o_f_native_wf64())) {
+    if ((rt_streq(bn, rt_str_lit("mod")))) {
+    struct o_s_native_LirOp o2 = o_f_native_lop(o_f_native_k_call());
+    o2.f_s = rt_str_lit("fmod");
+    o2.f_v = rt_mkslice(0LL, sizeof(int64_t));
+    o2.f_v = ({ int64_t _pv = a; rt_slice_push(o2.f_v, sizeof(int64_t), &_pv); });
+    o2.f_v = ({ int64_t _pv = b; rt_slice_push(o2.f_v, sizeof(int64_t), &_pv); });
+    o2.f_aux = 1LL;
+    o2.f_dst = d2;
+    o_f_native_lemit(lx, o2);
+    rt_defer_drain_to(_dmark);
+    return d2;
+    }
     struct o_s_native_LirOp o2 = o_f_native_lop(o_f_native_k_fbin());
     o2.f_s = rt_strcat(rt_str_lit("f"), bn);
     o2.f_dst = d2;
@@ -30248,6 +30265,9 @@ int64_t o_f_native_lexpr_call(struct o_s_native_L* lx, struct o_en_parser_Node* 
     }
     o233.f_v = argv;
     o233.f_aux = retk;
+    if ((xtern == 1LL)) {
+    o233.f_w = 1LL;
+    }
     if (((xtern == 1LL) && (retk == 1LL))) {
     int64_t w2x = ({ int64_t __rc; struct o_s_check_Ck* _ba1484 = lx->f_ck; rt_borrow_read(_ba1484); __rc = o_f_native_lw(_ba1484, rt2); rt_unborrow(_ba1484); __rc; });
     if ((((w2x == 0LL) && (rt2 >= 0LL)) && (({ int64_t __rc; struct o_s_check_Ck* _ba1485 = lx->f_ck; rt_borrow_read(_ba1485); __rc = o_f_native_lsize(_ba1485, rt2); rt_unborrow(_ba1485); __rc; }) <= 16LL))) {
@@ -31885,6 +31905,16 @@ struct o_s_native_LirProg* o_f_native_lower(struct o_s_check_CkRes* r, int64_t t
     if ((((rt_len(only) > 0LL) && (!rt_streq(qn, only))) && (lx->f_testm == 0LL))) {
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     continue;
+    }
+    if (((((((lx->f_testm == 1LL) && (rt_len(only) > 0LL)) && (recv == 0)) && (typarams == 0)) && (rt_len(name) > 5LL)) && (rt_streq(rt_substr(name, 0LL, 5LL), rt_str_lit("test_"))))) {
+    OxlStr pk2 = it.f_mod;
+    if ((rt_len(pk2) == 0LL)) {
+    pk2 = lx->f_ck->f_root_pkg;
+    }
+    if ((!rt_streq(pk2, only))) {
+    i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
+    continue;
+    }
     }
     struct o_s_native_LirFn f = ({ struct o_s_native_LirFn __rc; struct o_s_native_L* _ba1667 = lx; rt_borrow_mut(_ba1667); __rc = o_f_native_lfn(_ba1667, it, qn, 0); rt_unborrow(_ba1667); __rc; });
     lx->f_prog->f_fns = ({ struct o_s_native_LirFn _pv = f; rt_slice_push(lx->f_prog->f_fns, sizeof(struct o_s_native_LirFn), &_pv); });
@@ -51907,14 +51937,7 @@ void o_f_x86_x_shift(struct o_s_x86_Enc* e, OxlStr name, int64_t dst, int64_t a,
 void o_f_x86_x_fbin(struct o_s_x86_Enc* e, OxlStr name, int64_t dst, int64_t a, int64_t b) {
     RtDefer *_dmark = rt_defer_mark();
     if (((rt_streq(name, rt_str_lit("fmod"))) || (rt_streq(name, rt_str_lit("mod"))))) {
-    o_f_x86_fld_vreg(e, 15LL, a);
-    o_f_x86_fld_vreg(e, 1LL, b);
-    o_f_x86_movsd_rr(e, 0LL, 15LL);
-    o_f_x86_eb(e, 232LL);
-    int64_t rp = (e->f_b).len;
-    o_f_x86_e32s(e, 0LL);
-    e->f_relocs = ({ struct o_s_native_Reloc _pv = (struct o_s_native_Reloc){ .f_off = rp, .f_sym = rt_str_lit("fmod"), .f_typ = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_r_plt32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_addend = ((int64_t)((uint64_t)(0LL) - (uint64_t)(4LL))) }; rt_slice_push(e->f_relocs, sizeof(struct o_s_native_Reloc), &_pv); });
-    o_f_x86_fst_vreg(e, dst, 0LL);
+    e->f_diags = ({ OxlStr _pv = rt_strcat(e->f_curfn, rt_str_lit(": fbin fmod reached the encoder — lower to k_call")); rt_slice_push(e->f_diags, sizeof(OxlStr), &_pv); });
     rt_defer_drain_to(_dmark);
     return;
     }
@@ -52380,10 +52403,10 @@ void o_f_x86_x_ret(struct o_s_x86_Enc* e, struct o_s_native_LirOp o, RtSlice sav
     o_f_x86_pop_r(e, 1LL);
     o_f_x86_pop_r(e, 6LL);
     o_f_x86_pop_r(e, 7LL);
-    o_f_x86_ld_mem(e, 0LL, 5LL, ((int64_t)((uint64_t)(0LL) - (uint64_t)(e->f_sretoff))), 64LL);
     if ((((o.f_v).len >= 2LL) && ((*({ RtSlice _ms = o.f_v; int64_t _mi = 1LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) != (-1LL)))) {
     o_f_x86_ld_vreg(e, 2LL, (*({ RtSlice _ms = o.f_v; int64_t _mi = 1LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })));
     }
+    o_f_x86_ld_mem(e, 0LL, 5LL, ((int64_t)((uint64_t)(0LL) - (uint64_t)(e->f_sretoff))), 64LL);
     o_f_x86_x_epilogue(e, saves);
     rt_defer_drain_to(_dmark);
     return;
@@ -52502,6 +52525,23 @@ void o_f_x86_x_prologue(struct o_s_x86_Enc* e, struct o_s_native_LirFn f, RtSlic
     if ((e->f_sret == 1LL)) {
     o_f_x86_mov_rr(e, 11LL, 7LL);
     }
+    int64_t tot = o_f_x86_a_frame(e);
+    if (((((int64_t)((uint64_t)(tot) + (uint64_t)(((int64_t)((uint64_t)((saves).len) * (uint64_t)(8LL)))))) % 16LL) != 0LL)) {
+    tot = ((int64_t)((uint64_t)(tot) + (uint64_t)(8LL)));
+    }
+    if ((tot > 0LL)) {
+    if ((tot <= 127LL)) {
+    o_f_x86_eb(e, o_f_x86_rex(1LL, 0LL, 0LL, 0LL));
+    o_f_x86_eb(e, 131LL);
+    o_f_x86_eb(e, o_f_x86_modrm(3LL, 5LL, 4LL));
+    o_f_x86_eb(e, tot);
+    } else {
+    o_f_x86_eb(e, o_f_x86_rex(1LL, 0LL, 0LL, 0LL));
+    o_f_x86_eb(e, 129LL);
+    o_f_x86_eb(e, o_f_x86_modrm(3LL, 5LL, 4LL));
+    o_f_x86_e32s(e, tot);
+    }
+    }
     int64_t gi = 0LL;
     int64_t fi = 0LL;
     i = 0LL;
@@ -52591,23 +52631,6 @@ void o_f_x86_x_prologue(struct o_s_x86_Enc* e, struct o_s_native_LirFn f, RtSlic
     }
     }
     i = ((int64_t)((uint64_t)(i) - (uint64_t)(1LL)));
-    }
-    int64_t tot = o_f_x86_a_frame(e);
-    if (((((int64_t)((uint64_t)(tot) + (uint64_t)(((int64_t)((uint64_t)((saves).len) * (uint64_t)(8LL)))))) % 16LL) != 0LL)) {
-    tot = ((int64_t)((uint64_t)(tot) + (uint64_t)(8LL)));
-    }
-    if ((tot > 0LL)) {
-    if ((tot <= 127LL)) {
-    o_f_x86_eb(e, o_f_x86_rex(1LL, 0LL, 0LL, 0LL));
-    o_f_x86_eb(e, 131LL);
-    o_f_x86_eb(e, o_f_x86_modrm(3LL, 5LL, 4LL));
-    o_f_x86_eb(e, tot);
-    } else {
-    o_f_x86_eb(e, o_f_x86_rex(1LL, 0LL, 0LL, 0LL));
-    o_f_x86_eb(e, 129LL);
-    o_f_x86_eb(e, o_f_x86_modrm(3LL, 5LL, 4LL));
-    o_f_x86_e32s(e, tot);
-    }
     }
     if ((e->f_sret == 1LL)) {
     o_f_x86_st_mem(e, 5LL, ((int64_t)((uint64_t)(0LL) - (uint64_t)(e->f_sretoff))), 11LL, 64LL);
@@ -53036,10 +53059,11 @@ RtSlice o_f_x86_rtabi(OxlStr s) {
 
 int64_t o_f_x86_x_marshal_args(struct o_s_x86_Enc* e, struct o_s_native_LirOp o) {
     RtDefer *_dmark = rt_defer_mark();
-    RtSlice ev = rt_mkslice(0LL, sizeof(int64_t));
+    RtSlice evv = rt_mkslice(0LL, sizeof(int64_t));
+    RtSlice evo = rt_mkslice(0LL, sizeof(int64_t));
     RtSlice fp = rt_mkslice(0LL, sizeof(int64_t));
     RtSlice sz = rt_mkslice(0LL, sizeof(int64_t));
-    if ((o.f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_k_call }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
+    if (((o.f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_k_call }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) && (o.f_w == 0LL))) {
     sz = o_f_x86_rtabi(o.f_s);
     }
     int64_t i = 0LL;
@@ -53049,27 +53073,30 @@ int64_t o_f_x86_x_marshal_args(struct o_s_x86_Enc* e, struct o_s_native_LirOp o)
     a = (*({ RtSlice _ms = sz; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
     }
     if ((a == 16LL)) {
-    ev = ({ int64_t _pv = ((int64_t)((uint64_t)(((int64_t)((uint64_t)((*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))) * (uint64_t)(64LL)))) + (uint64_t)(1LL))); rt_slice_push(ev, sizeof(int64_t), &_pv); });
-    ev = ({ int64_t _pv = ((int64_t)((uint64_t)(((int64_t)((uint64_t)((*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))) * (uint64_t)(64LL)))) + (uint64_t)(9LL))); rt_slice_push(ev, sizeof(int64_t), &_pv); });
+    evv = ({ int64_t _pv = (*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })); rt_slice_push(evv, sizeof(int64_t), &_pv); });
+    evv = ({ int64_t _pv = (*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })); rt_slice_push(evv, sizeof(int64_t), &_pv); });
+    evo = ({ int64_t _pv = 0LL; rt_slice_push(evo, sizeof(int64_t), &_pv); });
+    evo = ({ int64_t _pv = 8LL; rt_slice_push(evo, sizeof(int64_t), &_pv); });
     fp = ({ int64_t _pv = 0LL; rt_slice_push(fp, sizeof(int64_t), &_pv); });
     fp = ({ int64_t _pv = 0LL; rt_slice_push(fp, sizeof(int64_t), &_pv); });
     } else {
     if ((a > 16LL)) {
     e->f_diags = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(e->f_curfn, rt_str_lit(": ")), o.f_s), rt_str_lit(" arg ")), rt_itoa(i)), rt_str_lit(" is ")), rt_itoa(a)), rt_str_lit("B by value — MEMORY class not encodable, passing address")); rt_slice_push(e->f_diags, sizeof(OxlStr), &_pv); });
     }
-    ev = ({ int64_t _pv = ((int64_t)((uint64_t)((*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))) * (uint64_t)(64LL))); rt_slice_push(ev, sizeof(int64_t), &_pv); });
+    evv = ({ int64_t _pv = (*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })); rt_slice_push(evv, sizeof(int64_t), &_pv); });
+    evo = ({ int64_t _pv = (-1LL); rt_slice_push(evo, sizeof(int64_t), &_pv); });
     fp = ({ int64_t _pv = o_f_x86_isfpv(e, (*({ RtSlice _ms = o.f_v; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_slice_push(fp, sizeof(int64_t), &_pv); });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
-    int64_t n = (ev).len;
+    int64_t n = (evv).len;
     RtSlice tgt = rt_mkslice(n, sizeof(int64_t));
     int64_t gi = 0LL;
     int64_t fi = 0LL;
     int64_t nstk = 0LL;
     i = 0LL;
     while ((i < n)) {
-    if (((((((*({ RtSlice _ms = fp; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 0LL) && (((*({ RtSlice _ms = ev; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) % 64LL) == 1LL)) && (((int64_t)((uint64_t)(i) + (uint64_t)(1LL))) < n)) && ((*({ RtSlice _ms = fp; int64_t _mi = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 0LL)) && (((*({ RtSlice _ms = ev; int64_t _mi = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) % 64LL) == 9LL))) {
+    if ((((((((*({ RtSlice _ms = fp; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 0LL) && ((*({ RtSlice _ms = evo; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 0LL)) && (((int64_t)((uint64_t)(i) + (uint64_t)(1LL))) < n)) && ((*({ RtSlice _ms = fp; int64_t _mi = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 0LL)) && ((*({ RtSlice _ms = evo; int64_t _mi = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 8LL)) && ((*({ RtSlice _ms = evv; int64_t _mi = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == (*({ RtSlice _ms = evv; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))))) {
     if ((((int64_t)((uint64_t)(gi) + (uint64_t)(1LL))) < 6LL)) {
     (*({ RtSlice _ms = tgt; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) = o_f_x86_arg_preg(gi);
     (*({ RtSlice _ms = tgt; int64_t _mi = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) = o_f_x86_arg_preg(((int64_t)((uint64_t)(gi) + (uint64_t)(1LL))));
@@ -53110,19 +53137,18 @@ int64_t o_f_x86_x_marshal_args(struct o_s_x86_Enc* e, struct o_s_native_LirOp o)
     i = ((int64_t)((uint64_t)(n) - (uint64_t)(1LL)));
     while ((i >= 0LL)) {
     if (((*({ RtSlice _ms = tgt; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) <= (-2LL))) {
-    int64_t v = ((*({ RtSlice _ms = ev; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) / 64LL);
-    int64_t off = ((*({ RtSlice _ms = ev; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) % 64LL);
+    int64_t v = (*({ RtSlice _ms = evv; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
     if (((*({ RtSlice _ms = fp; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 1LL)) {
     o_f_x86_fld_vreg(e, 15LL, v);
     o_f_x86_movq_gx(e, 10LL, 15LL);
     o_f_x86_e_push(e, 10LL);
-    } else     if ((off == 0LL)) {
+    } else     if (((*({ RtSlice _ms = evo; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) < 0LL)) {
     o_f_x86_ld_vreg(e, 10LL, v);
     o_f_x86_mask_w(e, 10LL, o_f_x86_vwidth(e, v));
     o_f_x86_e_push(e, 10LL);
     } else {
     o_f_x86_ld_vreg(e, 10LL, v);
-    o_f_x86_ld_mem(e, 11LL, 10LL, ((int64_t)((uint64_t)(off) - (uint64_t)(1LL))), 64LL);
+    o_f_x86_ld_mem(e, 11LL, 10LL, (*({ RtSlice _ms = evo; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })), 64LL);
     o_f_x86_e_push(e, 11LL);
     }
     }
@@ -53131,19 +53157,18 @@ int64_t o_f_x86_x_marshal_args(struct o_s_x86_Enc* e, struct o_s_native_LirOp o)
     i = ((int64_t)((uint64_t)(n) - (uint64_t)(1LL)));
     while ((i >= 0LL)) {
     if (((*({ RtSlice _ms = tgt; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) >= 0LL)) {
-    int64_t v = ((*({ RtSlice _ms = ev; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) / 64LL);
-    int64_t off = ((*({ RtSlice _ms = ev; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) % 64LL);
+    int64_t v = (*({ RtSlice _ms = evv; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
     if (((*({ RtSlice _ms = tgt; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) >= 100LL)) {
     o_f_x86_fld_vreg(e, 15LL, v);
     o_f_x86_movq_gx(e, 10LL, 15LL);
     o_f_x86_e_push(e, 10LL);
-    } else     if ((off == 0LL)) {
+    } else     if (((*({ RtSlice _ms = evo; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) < 0LL)) {
     o_f_x86_ld_vreg(e, 10LL, v);
     o_f_x86_mask_w(e, 10LL, o_f_x86_vwidth(e, v));
     o_f_x86_e_push(e, 10LL);
     } else {
     o_f_x86_ld_vreg(e, 10LL, v);
-    o_f_x86_ld_mem(e, 11LL, 10LL, ((int64_t)((uint64_t)(off) - (uint64_t)(1LL))), 64LL);
+    o_f_x86_ld_mem(e, 11LL, 10LL, (*({ RtSlice _ms = evo; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })), 64LL);
     o_f_x86_e_push(e, 11LL);
     }
     }
@@ -53215,19 +53240,35 @@ int64_t o_f_x86_vhome(struct o_s_x86_Enc* e, int64_t v) {
 
 void o_f_x86_x_call_ret(struct o_s_x86_Enc* e, struct o_s_native_LirOp o) {
     RtDefer *_dmark = rt_defer_mark();
-    if (((((o.f_aux == 2LL) && (o.f_b >= 0LL)) && (o_f_x86_vhome(e, o.f_b) == 1LL)) && (o_f_x86_isfpv(e, o.f_b) == 0LL))) {
-    o_f_x86_mov_rr(e, 10LL, 2LL);
+    int64_t dfp = 0LL;
+    if (((o.f_aux >= 1LL) && (o.f_dst >= 0LL))) {
+    dfp = o_f_x86_isfpv(e, o.f_dst);
+    }
+    int64_t bfp = 0LL;
+    if (((o.f_aux == 2LL) && (o.f_b >= 0LL))) {
+    bfp = o_f_x86_isfpv(e, o.f_b);
+    }
+    if (((((o.f_aux == 2LL) && (o.f_b >= 0LL)) && (o_f_x86_vhome(e, o.f_b) == 1LL)) && (bfp == 0LL))) {
+    int64_t src = 2LL;
+    if ((dfp == 1LL)) {
+    src = 0LL;
+    }
+    o_f_x86_mov_rr(e, 10LL, src);
     }
     if ((((o.f_aux >= 1LL) && (o.f_dst >= 0LL)) && (o_f_x86_vhome(e, o.f_dst) == 1LL))) {
-    if ((o_f_x86_isfpv(e, o.f_dst) == 1LL)) {
+    if ((dfp == 1LL)) {
     o_f_x86_fst_vreg(e, o.f_dst, 0LL);
     } else {
     o_f_x86_st_vreg(e, o.f_dst, 0LL);
     }
     }
     if ((((o.f_aux == 2LL) && (o.f_b >= 0LL)) && (o_f_x86_vhome(e, o.f_b) == 1LL))) {
-    if ((o_f_x86_isfpv(e, o.f_b) == 1LL)) {
-    o_f_x86_fst_vreg(e, o.f_b, 1LL);
+    if ((bfp == 1LL)) {
+    int64_t src = 0LL;
+    if ((dfp == 1LL)) {
+    src = 1LL;
+    }
+    o_f_x86_fst_vreg(e, o.f_b, src);
     } else {
     o_f_x86_st_vreg(e, o.f_b, 10LL);
     }
@@ -53257,7 +53298,7 @@ void o_f_x86_x_call(struct o_s_x86_Enc* e, struct o_s_native_LirOp o) {
     v0 = (*({ RtSlice _ms = o.f_v; int64_t _mi = 0LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
     o.f_v = ({ RtSlice _ms = o.f_v; int64_t _ma = 1LL; int64_t _mb = _ms.len; if (_ma < 0 || _mb < _ma || _mb > _ms.len) rt_trap(10); (RtSlice){ (int64_t*)_ms.ptr + _ma, _mb - _ma, _ms.cap - _ma, _ms.heap }; });
     }
-    if ((v0 >= 0LL)) {
+    if ((v0 != (-1LL))) {
     o_f_x86_ld_vreg(e, 10LL, v0);
     o_f_x86_eb(e, 72LL);
     o_f_x86_eb(e, 129LL);
@@ -53275,10 +53316,14 @@ void o_f_x86_x_call(struct o_s_x86_Enc* e, struct o_s_native_LirOp o) {
     o_f_x86_eb(e, 232LL);
     int64_t rp = (e->f_b).len;
     o_f_x86_e32s(e, 0LL);
-    e->f_relocs = ({ struct o_s_native_Reloc _pv = (struct o_s_native_Reloc){ .f_off = rp, .f_sym = o.f_s, .f_typ = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_r_pc32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_addend = ((int64_t)((uint64_t)(0LL) - (uint64_t)(4LL))) }; rt_slice_push(e->f_relocs, sizeof(struct o_s_native_Reloc), &_pv); });
+    int64_t rt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_r_pc32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); });
+    if ((rt_streq(o.f_s, rt_str_lit("fmod")))) {
+    rt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_r_plt32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); });
+    }
+    e->f_relocs = ({ struct o_s_native_Reloc _pv = (struct o_s_native_Reloc){ .f_off = rp, .f_sym = o.f_s, .f_typ = rt, .f_addend = ((int64_t)((uint64_t)(0LL) - (uint64_t)(4LL))) }; rt_slice_push(e->f_relocs, sizeof(struct o_s_native_Reloc), &_pv); });
     }
     o_f_x86_e_rspadd(e, cl);
-    if ((v0 >= 0LL)) {
+    if ((v0 != (-1LL))) {
     o_f_x86_ld_mem(e, 10LL, 4LL, 0LL, 64LL);
     o_f_x86_e_rspadd(e, 16LL);
     o_f_x86_st_mem(e, 10LL, 0LL, 0LL, 64LL);
@@ -53585,7 +53630,7 @@ struct o_s_native_RegFile* o_f_x86_x86_regfile(void) {
     rf->f_gp = ({ struct o_s_native_RegSpec _pv = (struct o_s_native_RegSpec){ .f_id = 14LL, .f_name = rt_str_lit("r14"), .f_cls = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_c_gp }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_w = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_w64 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_callee = 1LL }; rt_slice_push(rf->f_gp, sizeof(struct o_s_native_RegSpec), &_pv); });
     rf->f_gp = ({ struct o_s_native_RegSpec _pv = (struct o_s_native_RegSpec){ .f_id = 15LL, .f_name = rt_str_lit("r15"), .f_cls = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_c_gp }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_w = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_w64 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_callee = 1LL }; rt_slice_push(rf->f_gp, sizeof(struct o_s_native_RegSpec), &_pv); });
     int64_t i = 0LL;
-    while ((i < 15LL)) {
+    while ((i < 14LL)) {
     rf->f_fp = ({ struct o_s_native_RegSpec _pv = (struct o_s_native_RegSpec){ .f_id = i, .f_name = rt_strcat(rt_str_lit("xmm"), rt_itoa(i)), .f_cls = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_c_fp }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_w = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_wf64 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_callee = 0LL }; rt_slice_push(rf->f_fp, sizeof(struct o_s_native_RegSpec), &_pv); });
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }

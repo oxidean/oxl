@@ -166,21 +166,28 @@ fn lret_agg(lx: mut L, o: LirOp, sz: int, rt: int) -> int {
     sl := lnewslot(lx, sz)
     a := lslotaddr(lx, sl)
     o.aux = 1
+    w0 := w64()
     o.dst = lnewv(lx, w64())
     if c0 == 1 {
         o.dst = lnewv(lx, wf64())
+        w0 = wf64()
     }
+    w1 := w64()
     if sz > 8 {
         o.aux = 2
         o.b = lnewv(lx, w64())
         if c1 == 1 {
             o.b = lnewv(lx, wf64())
+            w1 = wf64()
         }
     }
     lemit(lx, o)
-    lstore(lx, a, 0, o.dst, w64())
+    // the store width must carry the vreg's ABI class — a w64 store of
+    // an SSE-class vreg routes the emit down the GP path and writes
+    // the xmm reg NUMBER's bits, not the float
+    lstore(lx, a, 0, o.dst, w0)
     if sz > 8 {
-        lstore(lx, a, 8, o.b, w64())
+        lstore(lx, a, 8, o.b, w1)
     }
     return a
 }
@@ -774,7 +781,12 @@ fn lsym(s: str) -> str {
 }
 
 fn lvt_name(w: str, impl: str) -> str {
-    return ".Lvt_" + lsym(w) + "_" + lsym(impl)
+    // length-prefix the first component: lsym emits `__`/`_HH` runs,
+    // so a trailing `_` inside w's encoding would make the `_` pair
+    // separator ambiguous — ("a_","b") and ("a","_b") both concat to
+    // `.Lvt_a__b` without the length bound
+    w2 := lsym(w)
+    return ".Lvt_" + itoa(len(w2)) + "_" + w2 + "_" + lsym(impl)
 }
 
 // impl key for a concrete type: base type name behind own/ref/mut —
@@ -1708,6 +1720,21 @@ fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> in
     }
     d2 := lnewv(lx, w)
     if w == wf64() {
+        if bn == "mod" {
+            // no SSE remainder — emit a real libm fmod call so the
+            // allocator's call-clobber rules apply (every xmm is
+            // caller-saved; an fbin-shaped op would clobber live fp
+            // values invisibly)
+            o2 := lop(k_call())
+            o2.s = "fmod"
+            o2.v = mkslice(int, 0)
+            o2.v = push(o2.v, a)
+            o2.v = push(o2.v, b)
+            o2.aux = 1
+            o2.dst = d2
+            lemit(lx, o2)
+            return d2
+        }
         o2 := lop(k_fbin())
         o2.s = "f" + bn
         o2.dst = d2
@@ -2286,6 +2313,12 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     }
     o233.v = argv
     o233.aux = retk
+    if xtern == 1 {
+        // extern args were already expanded by lsplitv — mark the op
+        // so the encoder's rt_* signature table can't re-expand a
+        // split ptr/len pair as a header
+        o233.w = 1
+    }
     if xtern == 1 && retk == 1 {
         w2x := lw(lx.ck, rt2)
         if w2x == 0 && rt2 >= 0 && lsize(lx.ck, rt2) <= 16 {
@@ -4246,6 +4279,20 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
                             // mode pkg-filters runner calls instead
                             i = i + 1
                             continue
+                        }
+                        if lx.testm == 1 && len(only) > 0 && recv == nil && typarams == nil && len(name) > 5 && substr(name, 0, 5) == "test_" {
+                            // unselected test bodies never run under
+                            // the pkg filter — excluding them keeps
+                            // their (possibly carved) code out of the
+                            // encoder entirely
+                            pk2 := it.mod
+                            if len(pk2) == 0 {
+                                pk2 = lx.ck.root_pkg
+                            }
+                            if pk2 != only {
+                                i = i + 1
+                                continue
+                            }
                         }
                         f := lfn(lx, it, qn, nil)
                         lx.prog.fns = push(lx.prog.fns, f)

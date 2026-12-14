@@ -349,7 +349,7 @@ done
 # exercise the real CLI path: every fixture must emit through both LIR
 # modes, produce a well-formed dump, and repeated dumps must be
 # byte-identical (WI-0044 determinism contract)
-for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic fixarith fixfmod mixargs sretfwd; do
+for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic fixarith fixfmod mixargs sretfwd strcat5; do
     for m in lir lir-alloc; do
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.1" || { echo "FAIL native-lir cli $m $f"; exit 1; }
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.2" || { echo "FAIL native-lir cli $m $f rerun"; exit 1; }
@@ -454,7 +454,8 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/iface.oxl:td-iface" \
         "bootstrap/codegen/native/testdata/fixarith.oxl:td-fixarith" \
         "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
-        "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd"; do
+        "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
+        "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
@@ -511,14 +512,25 @@ package main
 fn test_add() {
     if 2 + 3 != 5 {
         println("BAD")
+        return
     }
+    println("ADDOK")
 }
 
 fn main() { println("never") }
 EOF
     out=$(with_timeout 60 "$OXL" test --target native "$scratch/nat-testprobe.oxl") || { echo "FAIL native-lane test"; exit 1; }
     grep -q 'test_add ... ok' <<<"$out" || { echo "FAIL native-lane test out: $out"; exit 1; }
+    # the marker comes from the test BODY — runner "ok" alone can't
+    # prove the call ran, and BAD output must fail the probe
+    grep -q 'ADDOK' <<<"$out" || { echo "FAIL native-lane test body marker: $out"; exit 1; }
+    ! grep -q 'BAD' <<<"$out" || { echo "FAIL native-lane test accepted BAD: $out"; exit 1; }
     ! grep -q 'never' <<<"$out" || { echo "FAIL native-lane test: program main ran"; exit 1; }
+    # fmod lowers to a real libm call — run it end-to-end (native-only;
+    # the C lane's % on doubles is a pre-existing emit gap)
+    out=$(with_timeout 60 "$OXL" run --target native bootstrap/codegen/native/testdata/fixfmod.oxl) || { echo "FAIL native-lane fixfmod"; exit 1; }
+    [ "$out" = "1.5
+2" ] || { echo "FAIL native-lane fixfmod out: [$out]"; exit 1; }
     echo "  native-lane emit surface ok"
 else
     echo "  (skipped native-lane gate: no ld or target/liboxlrt.a)"

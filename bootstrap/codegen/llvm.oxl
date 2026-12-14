@@ -934,6 +934,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_free" {
         d = "void @rt_free(ptr)"
     }
+    if name == "rt_slice_free" {
+        d = "void @rt_slice_free(ptr)"
+    }
     if name == "rt_borrow_read" {
         d = "void @rt_borrow_read(ptr)"
     }
@@ -2281,6 +2284,7 @@ fn lxslice(g: mut G, obj: ref parser.Node, lo: ref parser.Node, hi: ref parser.N
     sl := lexv(g, "%RtSlice", sv, 1)
     sc := lexv(g, "%RtSlice", sv, 2)
     sh := lexv(g, "%RtSlice", sv, 3)
+    sb := lexv(g, "%RtSlice", sv, 4)
     av := "0"
     if lo != nil {
         av = lfit(g, lx(g, lo), xty(g, lo), check.t_int(g.ck))
@@ -2308,7 +2312,8 @@ fn lxslice(g: mut G, obj: ref parser.Node, lo: ref parser.Node, hi: ref parser.N
     s0 := linsv(g, "%RtSlice", "zeroinitializer", "ptr", np, 0)
     s1 := linsv(g, "%RtSlice", s0, "i64", nl, 1)
     s2 := linsv(g, "%RtSlice", s1, "i64", nc, 2)
-    return linsv(g, "%RtSlice", s2, "i64", sh, 3)
+    s3 := linsv(g, "%RtSlice", s2, "i64", sh, 3)
+    return linsv(g, "%RtSlice", s3, "ptr", sb, 4)
 }
 
 // ---------- conversions ----------
@@ -4768,7 +4773,8 @@ fn lemit_drops(g: mut G) {
         lunit(g, 6, "define void @o_drop_word(i64 %v) {\n  %p = inttoptr i64 %v to ptr\n  call void @rt_free(ptr %p)\n  ret void\n}\n", "o_drop_word")
     }
     if g.drop_slice == 1 {
-        lunit(g, 6, "define void @o_drop_slice(i64 %v) {\n  %s = inttoptr i64 %v to ptr\n  %nul = icmp eq ptr %s, null\n  br i1 %nul, label %done, label %go\ngo:\n  %b = load %RtSlice, ptr %s\n  %bp = extractvalue %RtSlice %b, 0\n  call void @rt_free(ptr %bp)\n  call void @rt_free(ptr %s)\n  br label %done\ndone:\n  ret void\n}\n", "o_drop_slice")
+        lrtuse(g, "rt_slice_free")
+        lunit(g, 6, "define void @o_drop_slice(i64 %v) {\n  %s = inttoptr i64 %v to ptr\n  call void @rt_slice_free(ptr %s)\n  ret void\n}\n", "o_drop_slice")
     }
     i := 0
     for i < len(g.drop_tys) {
@@ -4792,7 +4798,8 @@ fn lemit_drops(g: mut G) {
                         if ik == check.k_struct() || ik == check.k_enum() {
                             body = body + "  %w64_" + itoa(fi) + " = ptrtoint ptr %w" + itoa(fi) + " to i64\n  call void @o_drop_" + cname(g.ck.tyv[it].name) + "(i64 %w64_" + itoa(fi) + ")\n"
                         } else if ik == check.k_slice() {
-                            body = body + "  %nz" + itoa(fi) + " = icmp ne ptr %w" + itoa(fi) + ", null\n  br i1 %nz" + itoa(fi) + ", label %sl" + itoa(fi) + ", label %sl" + itoa(fi) + "d\nsl" + itoa(fi) + ":\n  %sv" + itoa(fi) + " = load %RtSlice, ptr %w" + itoa(fi) + "\n  %sp" + itoa(fi) + " = extractvalue %RtSlice %sv" + itoa(fi) + ", 0\n  call void @rt_free(ptr %sp" + itoa(fi) + ")\n  call void @rt_free(ptr %w" + itoa(fi) + ")\n  br label %sl" + itoa(fi) + "d\nsl" + itoa(fi) + "d:\n"
+                            lrtuse(g, "rt_slice_free")
+                            body = body + "  call void @rt_slice_free(ptr %w" + itoa(fi) + ")\n"
                         } else {
                             body = body + "  call void @rt_free(ptr %w" + itoa(fi) + ")\n"
                         }
@@ -4823,12 +4830,11 @@ fn lemit_drops(g: mut G) {
                                 body = body + "  %fw64_" + itoa(vi) + "_" + itoa(fi) + " = ptrtoint ptr %fw" + itoa(vi) + "_" + itoa(fi) + " to i64\n  call void @o_drop_" + cname(g.ck.tyv[it].name) + "(i64 %fw64_" + itoa(vi) + "_" + itoa(fi) + ")\n"
                                 body = body + "  br label %c" + itoa(vi) + "_" + itoa(fi) + "d\nc" + itoa(vi) + "_" + itoa(fi) + "d:\n"
                             } else if ik == check.k_slice() {
-                                // own []T payload: the box holds an
-                                // %RtSlice whose ptr backing was
-                                // allocated separately — free both,
-                                // tolerating a null header (the
-                                // struct-field shape above)
-                                body = body + "  %nzw" + itoa(vi) + "_" + itoa(fi) + " = icmp ne ptr %fw" + itoa(vi) + "_" + itoa(fi) + ", null\n  br i1 %nzw" + itoa(vi) + "_" + itoa(fi) + ", label %cs" + itoa(vi) + "_" + itoa(fi) + ", label %c" + itoa(vi) + "_" + itoa(fi) + "d\ncs" + itoa(vi) + "_" + itoa(fi) + ":\n  %sv" + itoa(vi) + "_" + itoa(fi) + " = load %RtSlice, ptr %fw" + itoa(vi) + "_" + itoa(fi) + "\n  %sp" + itoa(vi) + "_" + itoa(fi) + " = extractvalue %RtSlice %sv" + itoa(vi) + "_" + itoa(fi) + ", 0\n  call void @rt_free(ptr %sp" + itoa(vi) + "_" + itoa(fi) + ")\n  call void @rt_free(ptr %fw" + itoa(vi) + "_" + itoa(fi) + ")\n  br label %c" + itoa(vi) + "_" + itoa(fi) + "d\nc" + itoa(vi) + "_" + itoa(fi) + "d:\n"
+                                // own []T payload: rt_slice_free
+                                // releases base+box — a resliced ptr
+                                // is interior and can't reach the hdr
+                                lrtuse(g, "rt_slice_free")
+                                body = body + "  call void @rt_slice_free(ptr %fw" + itoa(vi) + "_" + itoa(fi) + ")\n"
                             } else {
                                 body = body + "  call void @rt_free(ptr %fw" + itoa(vi) + "_" + itoa(fi) + ")\n"
                                 body = body + "  br label %c" + itoa(vi) + "_" + itoa(fi) + "d\nc" + itoa(vi) + "_" + itoa(fi) + "d:\n"
@@ -7896,7 +7902,7 @@ fn emit_llvm(r: own check.CkRes, testm: int, abiov: int, only: str) -> str {
     parts := mkslice(str, 0)
     parts = push(parts, "; oxl — llvm lane\n")
     parts = push(parts, "%OxlStr = type { ptr, i64 }\n")
-    parts = push(parts, "%RtSlice = type { ptr, i64, i64, i64 }\n")
+    parts = push(parts, "%RtSlice = type { ptr, i64, i64, i64, ptr }\n")
     parts = push(parts, "%RtFnv = type { ptr, ptr }\n")
     parts = push(parts, "%RtIface = type { ptr, ptr }\n")
     // rt.c's rt_desc_* externs reference the descriptor table — the

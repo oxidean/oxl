@@ -387,20 +387,27 @@ int64_t rt_desc_f_ptr(int64_t td, int64_t i);  /* 1: slot is a ptr */
 int64_t rt_desc_alloc(int64_t td);       /* zeroed pointee mint — rt_alloc_own */
 int64_t rt_desc_alloc_slice(int64_t std, int64_t n); /* live RtSlice header + own backing — arg is the SLICE descriptor (elem stride derives from elem_ptr) */
 
-/* --- slices: {ptr,len,cap,heap} fat header, erased element type ---
+/* --- slices: {ptr,len,cap,heap,base} fat header, erased element type ---
  * borrow-slice backing comes from rt_alloc (scope arena when inside a
  * scope) and dies with the scope; `heap` marks backings that must
  * outlive scopes (own slices) — views inherit it and growth preserves
- * it, so an own slice never follows a freed arena pointer. */
+ * it, so an own slice never follows a freed arena pointer. `base` is
+ * the rt_alloc_own block the backing began at — views keep it while
+ * ptr advances, so freeing an own slice (rt_slice_free, drop_elem)
+ * reaches the block start instead of a resliced interior pointer. It
+ * is NULL when the backing isn't an rt_own block (arena slices,
+ * xmalloc'd results) — rt_slice_free only frees rt blocks. */
 typedef struct {
     void *ptr;
     int64_t len;
     int64_t cap;
     int64_t heap;
+    void *base;
 } RtSlice;
 RtSlice rt_mkslice(int64_t n, int64_t esz);            /* len==cap==n, zeroed */
 RtSlice rt_slice_push(RtSlice s, int64_t esz, void *v); /* grow + append */
 RtSlice *rt_slice_own(RtSlice s, int64_t esz);          /* deep-copy to heap: own []T */
+void rt_slice_free(RtSlice *s);                         /* free base+box of an own []T */
 
 /* --- function values (B4): {env, fnptr} fat pair. The callee
  * signature is always (void* env, args...) — named fns get a

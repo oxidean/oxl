@@ -2711,6 +2711,7 @@ RtSlice rt_mkslice(int64_t n, int64_t esz) {
     s.cap = n;
     s.heap = 0;
     s.ptr = n > 0 ? rt_alloc(n * esz) : 0;
+    s.base = s.ptr;
     if (s.ptr) memset(s.ptr, 0, (size_t)(n * esz));
     return s;
 }
@@ -2719,10 +2720,14 @@ RtSlice rt_slice_push(RtSlice s, int64_t esz, void *v) {
     if (s.len >= s.cap) {
         int64_t ncap = s.cap > 0 ? s.cap * 2 : 4;
         /* growth keeps the backing's domain: arena stays scope-lived,
-         * heap stays escape-safe */
+         * heap stays escape-safe. The old block is abandoned, not
+         * freed: sibling views may still alias it, and own blocks are
+         * untracked — the release point is rt_slice_free/drop on the
+         * owning header (which reads `base`, not the resliced ptr) */
         void *nb = s.heap ? rt_alloc_own(ncap * esz) : rt_alloc(ncap * esz);
         if (s.ptr) memcpy(nb, s.ptr, (size_t)(s.len * esz));
         s.ptr = nb;
+        s.base = nb;
         s.cap = ncap;
     }
     memcpy((char *)s.ptr + s.len * esz, v, (size_t)esz);
@@ -2735,13 +2740,25 @@ RtSlice rt_slice_push(RtSlice s, int64_t esz, void *v) {
 RtSlice *rt_slice_own(RtSlice s, int64_t esz) {
     RtSlice *b = rt_alloc_own(sizeof *b);
     *b = s;
+    b->base = 0;
     if (s.ptr && s.cap > 0) {
         void *nb = rt_alloc_own(s.cap * esz);
         memcpy(nb, s.ptr, (size_t)(s.len * esz));
         b->ptr = nb;
+        b->base = nb;
     }
     b->heap = 1;
     return b;
+}
+
+/* release an own slice: the backing block (via base — a resliced
+ * slice's ptr is interior and can't reach the header) then the box.
+ * base==NULL means the backing isn't an rt_own block — nothing to do
+ * there; the box itself is always rt_alloc_own'd. */
+void rt_slice_free(RtSlice *s) {
+    if (!s) return;
+    if (s->base) rt_free(s->base);
+    rt_free(s);
 }
 
 const char *rt_cstr(OxlStr s) {
@@ -3739,6 +3756,7 @@ RtSlice rt_bytes_str(OxlStr s) {
     b.len = s.n;
     b.cap = s.n;
     b.heap = 0;
+    b.base = b.ptr;
     return b;
 }
 
@@ -4043,7 +4061,7 @@ RtSlice rt_lsdir(OxlStr path) {
     free(pat);
     if (h == INVALID_HANDLE_VALUE) {
         free(names);
-        return (RtSlice){ NULL, 0, 0, 1 };
+        return (RtSlice){ NULL, 0, 0, 1, NULL };
     }
     do {
         const char *nm = fd.cFileName;
@@ -4059,7 +4077,7 @@ RtSlice rt_lsdir(OxlStr path) {
     DIR *d = opendir(cp);
     if (!d) {
         free(names);
-        return (RtSlice){ NULL, 0, 0, 1 };
+        return (RtSlice){ NULL, 0, 0, 1, NULL };
     }
     struct dirent *e;
     while ((e = readdir(d))) {
@@ -4076,15 +4094,15 @@ RtSlice rt_lsdir(OxlStr path) {
     qsort(names, n, sizeof *names, name_cmp);
     if (n == 0) {
         free(names);
-        return (RtSlice){ NULL, 0, 0, 1 };
+        return (RtSlice){ NULL, 0, 0, 1, NULL };
     }
-    OxlStr *elems = xmalloc(n * sizeof *elems);
+    OxlStr *elems = rt_alloc_own(n * sizeof *elems);
     for (size_t i = 0; i < n; i++) {
         elems[i].p = names[i];
         elems[i].n = (int64_t)strlen(names[i]);
     }
     free(names);
-    return (RtSlice){ elems, (int64_t)n, (int64_t)n, 1 };
+    return (RtSlice){ elems, (int64_t)n, (int64_t)n, 1, elems };
 }
 
 #ifdef OXL_NET
@@ -5374,10 +5392,10 @@ RtSlice rt_environ(void) {
 #else
     char **base = env_base();
 #endif
-    if (!base) return (RtSlice){ NULL, 0, 0, 1 };
+    if (!base) return (RtSlice){ NULL, 0, 0, 1, NULL };
     size_t nb = 0;
     while (base[nb]) nb++;
-    OxlStr *elems = xmalloc((nb > 0 ? nb : 1) * 2 * sizeof *elems);
+    OxlStr *elems = rt_alloc_own((nb > 0 ? nb : 1) * 2 * sizeof *elems);
     size_t n = 0;
     for (size_t i = 0; i < nb; i++) {
         const char *eq = strchr(base[i], '=');
@@ -5398,7 +5416,7 @@ RtSlice rt_environ(void) {
     }
     /* no free(base): POSIX borrows environ outright; Windows keeps the
      * cached snapshot — only the elems array is the caller's to free */
-    return (RtSlice){ elems, (int64_t)n, (int64_t)n, 1 };
+    return (RtSlice){ elems, (int64_t)n, (int64_t)n, 1, elems };
 }
 
 /* release an argv_c result — every string is an os_cstr copy */
@@ -5567,8 +5585,8 @@ int64_t rt_proc_output(RtSlice argv, RtSlice env, RtSlice *out, RtSlice *errb) {
         }
     }
     int64_t st = child_status(pid);
-    out->ptr = ob;  out->len = olen;  out->cap = ocap;  out->heap = 1;
-    errb->ptr = eb; errb->len = elen; errb->cap = ecap; errb->heap = 1;
+    out->ptr = ob;  out->len = olen;  out->cap = ocap;  out->heap = 1; out->base = NULL;
+    errb->ptr = eb; errb->len = elen; errb->cap = ecap; errb->heap = 1; errb->base = NULL;
     return st;
 }
 
@@ -5765,8 +5783,8 @@ int64_t rt_proc_output(RtSlice argv, RtSlice env, RtSlice *out, RtSlice *errb) {
     CloseHandle(outR);
     CloseHandle(errR);
     free(cmd); free(cmdw); free(envw);
-    out->ptr = d1.buf;  out->len = d1.len;  out->cap = d1.cap;  out->heap = 1;
-    errb->ptr = d2.buf; errb->len = d2.len; errb->cap = d2.cap; errb->heap = 1;
+    out->ptr = d1.buf;  out->len = d1.len;  out->cap = d1.cap;  out->heap = 1; out->base = NULL;
+    errb->ptr = d2.buf; errb->len = d2.len; errb->cap = d2.cap; errb->heap = 1; errb->base = NULL;
     return (int64_t)code;
 }
 #endif /* _WIN32 */
@@ -5918,6 +5936,7 @@ int64_t rt_desc_alloc_slice(int64_t std, int64_t n) {
     h->len = n;
     h->cap = n;
     h->heap = 1;
+    h->base = h->ptr;
     return (int64_t)(uintptr_t)h;
 }
 

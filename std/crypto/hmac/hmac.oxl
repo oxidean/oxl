@@ -40,6 +40,7 @@ fn new(hf: fn() -> hash.Hash, key: []byte) -> hash.Hash {
             kb[i] = v
             i = i + 1
         }
+        rt_slice_free(dk) // own digest — dead once kb is populated
     } else {
         for i < len(key) {
             kb[i] = key[i]

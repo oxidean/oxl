@@ -91,6 +91,26 @@ fn test_hmac() {
     h4 := hmac.new(sha256.new, "Jefe" as []byte)
     [_w_h4, _e_h4] = h4.write("what do ya want for nothing?" as []byte)
     testing.expect(hx(h4.sum(nil)) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843", "hmac-sha256 c2")
+    // over-long keys hash down first (RFC 2202 c7 md5, RFC 4231 c6
+    // sha256) — exercises the key-shrinking branch, key > blocksize
+    kb3 := mkslice(byte, 80)
+    i = 0
+    for i < 80 {
+        kb3[i] = 170
+        i = i + 1
+    }
+    h5 := hmac.new(md5.new, kb3)
+    [_w_h5, _e_h5] = h5.write("Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data" as []byte)
+    testing.expect(hx(h5.sum(nil)) == "6f630fad67cda0ee1fb1f562db3aa53e", "hmac-md5 longkey")
+    kb4 := mkslice(byte, 131)
+    i = 0
+    for i < 131 {
+        kb4[i] = 170
+        i = i + 1
+    }
+    h6 := hmac.new(sha256.new, kb4)
+    [_w_h6, _e_h6] = h6.write("Test Using Larger Than Block-Size Key - Hash Key First" as []byte)
+    testing.expect(hx(h6.sum(nil)) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "hmac-sha256 longkey")
 }
 
 // retained hasher state must be heap-backed: a write inside a nested

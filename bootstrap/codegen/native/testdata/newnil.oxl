@@ -11,7 +11,7 @@ struct R { p: own int, v: int }
 
 struct W { v: int }
 
-enum Kind { A, B{n: int} }
+enum Kind { A, B { n: int }, }
 
 fn take(s: []int) -> int {
     return len(s)

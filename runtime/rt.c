@@ -2711,7 +2711,9 @@ RtSlice rt_mkslice(int64_t n, int64_t esz) {
     s.cap = n;
     s.heap = 0;
     s.ptr = n > 0 ? rt_alloc(n * esz) : 0;
-    s.base = s.ptr;
+    /* arena backing: base stays NULL — the field is strictly the
+     * rt_alloc_own block a free path may release */
+    s.base = 0;
     if (s.ptr) memset(s.ptr, 0, (size_t)(n * esz));
     return s;
 }
@@ -2727,7 +2729,7 @@ RtSlice rt_slice_push(RtSlice s, int64_t esz, void *v) {
         void *nb = s.heap ? rt_alloc_own(ncap * esz) : rt_alloc(ncap * esz);
         if (s.ptr) memcpy(nb, s.ptr, (size_t)(s.len * esz));
         s.ptr = nb;
-        s.base = nb;
+        s.base = s.heap ? nb : 0;
         s.cap = ncap;
     }
     memcpy((char *)s.ptr + s.len * esz, v, (size_t)esz);
@@ -3756,7 +3758,7 @@ RtSlice rt_bytes_str(OxlStr s) {
     b.len = s.n;
     b.cap = s.n;
     b.heap = 0;
-    b.base = b.ptr;
+    b.base = 0;
     return b;
 }
 

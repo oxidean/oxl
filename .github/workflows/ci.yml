@@ -238,3 +238,60 @@ jobs:
           # fetch only when absent, without a depth limit.
           git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null             || git fetch --no-tags origin "$PUSH_BEFORE" 2>/dev/null             || true
           scripts/commit-check.sh --range "$PUSH_BEFORE..$PUSH_AFTER"
+
+  # #375: a plain `edited` (title/body — e.g. CodeRabbit's summary
+  # rewrite) skips the matrix legs above, so the newest check suite for
+  # this SHA lacks the required contexts and the ruleset wedges the PR
+  # BLOCKED even though the same-SHA legs already passed. `edited` can
+  # only change metadata — the head SHA cannot move — so the prior
+  # suite's verdicts are still the truth here: look up the latest real
+  # check run per required name and repost its verdict verbatim. A leg
+  # still in flight is left to its own run — posting on top of it would
+  # pin a newer "latest" run that nothing ever updates; a retarget sets
+  # changes.base and takes the real matrix instead.
+  edited-bridge:
+    if: >-
+      github.event.action == 'edited' && !github.event.changes.base
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: carry prior required verdicts on this SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          for ctx in \
+            "build-test (ubuntu-latest)" \
+            "build-test (macos-latest)" \
+            "build-test (windows-latest)"; do
+            prior=$(gh api -X GET "repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs" \
+              -f check_name="$ctx" -f filter=all -f per_page=100 \
+              --jq '[.check_runs[] | select(.output.title != "edited-event bridge")] | sort_by(.id) | last') \
+              || { echo "::warning::lookup failed for '$ctx' — not bridging"; continue; }
+            st=$(jq -r .status <<<"$prior" 2>/dev/null)
+            if [ "$prior" = "null" ] || [ -z "$prior" ]; then
+              gh api "repos/${{ github.repository }}/check-runs" \
+                -f name="$ctx" -f head_sha="$HEAD_SHA" \
+                -f status=completed -f conclusion=failure \
+                -f "details_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+                -f "output[title]=edited-event bridge" \
+                -f "output[summary]=No prior verdict for '$ctx' on this SHA — refusing to green an unverified head (#375)." \
+                || echo "::warning::bridge post failed for '$ctx'"
+              continue
+            fi
+            if [ "$st" != "completed" ]; then
+              echo "'$ctx' still $st — the real run stays latest and resolves it"
+              continue
+            fi
+            con=$(jq -r .conclusion <<<"$prior")
+            gh api "repos/${{ github.repository }}/check-runs" \
+              -f name="$ctx" -f head_sha="$HEAD_SHA" \
+              -f status=completed -f conclusion="$con" \
+              -f "details_url=${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              -f "output[title]=edited-event bridge" \
+              -f "output[summary]=Metadata-only edit — carried prior verdict '$con' for '$ctx' on this SHA (#375)." \
+              || echo "::warning::bridge post failed for '$ctx'"
+          done

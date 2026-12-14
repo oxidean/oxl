@@ -1,0 +1,79 @@
+package main
+
+// WI-0045 native-lane driver: lower + encode the spill fixture, emit
+// a real .o through the ELF writer, and write it to argv[1]. run.sh
+// execs this under readelf/objdump where the tools exist — the
+// byte-shape assertions live in native_x86_test.oxl.
+import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/codegen/native"
+
+import "oxl/bootstrap/codegen/native/x86"
+
+import "std/os"
+
+fn main() {
+    src := "bootstrap/codegen/native/testdata/ctrl.oxl"
+    if os.nargs() > 2 {
+        src = os.args(2)
+    }
+    out := "/tmp/add.o"
+    if os.nargs() > 1 {
+        out = os.args(1)
+    }
+    r := check.check_file(src, 1)
+    di := 0
+    for di < len(r.ck.diags) {
+        println("check: " + r.ck.diags[di].msg)
+        di = di + 1
+    }
+    p := native.lower(r, 0, "")
+    di = 0
+    for di < len(p.diags) {
+        println("lower: " + p.diags[di])
+        di = di + 1
+    }
+    rf := x86.x86_regfile()
+    img := x86.encode_prog(p, rf)
+    di = 0
+    for di < len(img.diags) {
+        println("enc: " + img.diags[di])
+        di = di + 1
+    }
+    println("text=" + itoa(len(img.text)) + " rodata=" + itoa(len(img.rodata)) + " relocs=" + itoa(len(img.relocs)) + " syms=" + itoa(len(img.syms)) + " exts=" + itoa(len(img.exts)))
+    obj := native.elf_write(img)
+    [f, e] = os.create(out)
+    if e != nil {
+        println("create failed")
+        return
+    }
+    [n, we] = f.write(obj)
+    if we != nil || n != len(obj) {
+        println("write failed")
+        return
+    }
+    ce := f.close()
+    if ce != nil {
+        println("close failed")
+    }
+    println("wrote " + itoa(len(obj)) + " bytes")
+    // optional argv[3] == "link": run the C4 ld path (needs
+    // target/liboxlrt.a from `scripts/stage0.sh rt`)
+    if os.nargs() > 3 && os.args(3) == "link" {
+        if len(img.diags) > 0 {
+            println("link: refusing — fork-6 carve diags present (ud2 backstop only)")
+            return
+        }
+        rta := "target/liboxlrt.a"
+        if !os.exists(rta) {
+            println("link: liboxlrt.a missing — run scripts/stage0.sh rt")
+            return
+        }
+        d := native.link_obj(img, out, out + ".bin", rta, "runtime/rt.c", "/tmp")
+        if len(d) > 0 {
+            println("link: " + d)
+            return
+        }
+        println("linked " + out + ".bin")
+    }
+}

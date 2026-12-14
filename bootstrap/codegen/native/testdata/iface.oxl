@@ -1,0 +1,73 @@
+package main
+
+interface Shape { area() -> int }
+
+interface Counter { next() -> [int, err] }
+
+interface Reader { rd() -> int, rd2() -> int }
+
+struct Pt { x: int, y: int }
+
+fn (p Pt) area() -> int {
+    return p.x * p.y
+}
+
+struct Seq { i: int }
+
+fn (s mut Seq) next() -> [int, err] {
+    s.i = s.i + 1
+    return s.i, nil
+}
+
+struct R2 { n: int }
+
+fn (r R2) rd() -> int {
+    return r.n + 1
+}
+
+fn (r R2) rd2() -> int {
+    return r.n + 2
+}
+
+fn via(s: Shape) -> int {
+    return s.area()
+}
+
+fn bump(c: Counter) -> [int, err] {
+    return c.next()
+}
+
+fn take(r: Reader) -> int {
+    return r.rd2() + r.rd()
+}
+
+interface Small { rd() -> int }
+
+fn shrink(r: Reader) -> int {
+    let s: Small = r
+    return s.rd()
+}
+
+fn half() -> float {
+    return 1.5
+}
+
+fn main() {
+    p := Pt{x: 3, y: 4}
+    let s: Shape = p
+    println(via(s))
+    println(via(Pt{x: 5, y: 6}))
+    c := Seq{i: 41}
+    [v, e] = c.next()
+    if e == nil {
+        println(v)
+    }
+    [v2, e2] = bump(c)
+    if e2 == nil {
+        println(v2)
+    }
+    let r: Reader = R2{n: 10}
+    println(take(r))
+    println(shrink(r))
+    println(ftoi(half() * 4.0))
+}

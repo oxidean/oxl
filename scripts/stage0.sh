@@ -89,8 +89,30 @@ build() {
     echo "stage0: built $OUT$EXE"
 }
 
+rt() {
+    # C3: target/liboxlrt.a — runtime prebuilt for the native lane's
+    # ld path (the driver errors when absent, never compiles rt.c
+    # itself). One TU -> one member; feature -Ds mirror emit_and_cc's
+    # needle gates so rt_* wrappers exist in the archive. sqlite is
+    # deliberately NOT in the archive: the single member loads whole
+    # on any rt_* ref, so -DOXL_SQLITE here would leave every link
+    # needing sqlite3_*. link.oxl compiles an sqlite-enabled shim
+    # object per-link instead. The archive is rebuilt from scratch —
+    # `ar r` replaces same-named members but never deletes stale ones.
+    mkdir -p target
+    local obj="$OUT-rt.o" arc="target/liboxlrt.a"
+    local dflags=($THREAD_FLAG -ffunction-sections -fdata-sections -I runtime -DOXL_NET -DOXL_MATH -DOXL_CRYPTO)
+    "$CC" -c -O2 "${dflags[@]}" runtime/rt.c -o "$obj"
+    rm -f "$arc"
+    # GNU ar takes -D for deterministic archives; BSD ar (macOS) is
+    # deterministic by default and rejects the flag.
+    ar rcsD "$arc" "$obj" 2>/dev/null || ar rcs "$arc" "$obj"
+    echo "stage0: wrote $arc"
+}
+
 case "${1:-build}" in
-    build) build ;;
+    build) build; rt ;;
+    rt) rt ;;
     emit) emit ;;
-    *) echo "usage: scripts/stage0.sh [build|emit]" >&2; exit 2 ;;
+    *) echo "usage: scripts/stage0.sh [build|emit|rt]" >&2; exit 2 ;;
 esac

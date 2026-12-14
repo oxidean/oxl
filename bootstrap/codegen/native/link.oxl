@@ -1,0 +1,271 @@
+package native
+
+// link.oxl — C4 link path for the native lane: crt1/crti/crtn
+// discovery then a direct `ld` invocation (non-PIE). Never falls
+// back to cc: the runtime archive is prebuilt by scripts/stage0.sh
+// (C3) and the crt set is probed, not compiled.
+import "std/os"
+
+import "std/os/exec"
+
+import "std/strings"
+
+import "std/errors"
+
+// dir part of a path ("" when there is no slash)
+fn ldir(p: str) -> str {
+    b := p as []byte
+    i := len(p) - 1
+    for i >= 0 {
+        if b[i] == 47 {
+            return substr(p, 0, i)
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+fn ltrim(s: str) -> str {
+    b := s as []byte
+    e := len(b)
+    for e > 0 && (b[e - 1] == 10 || b[e - 1] == 13 || b[e - 1] == 32 || b[e - 1] == 9) {
+        e = e - 1
+    }
+    return substr(s, 0, e)
+}
+
+// does dir hold the full crt set we link?
+fn crtset(dir: str) -> int {
+    if os.exists(dir + "/crt1.o") && os.exists(dir + "/crti.o") && os.exists(dir + "/crtn.o") {
+        return 1
+    }
+    return 0
+}
+
+struct CrtProbe { dir: str, tried: []str }
+
+// `cc -print-file-name=crt1.o` — an existing absolute path wins; a
+// bare "crt1.o" echo means the compiler can't find it
+fn crt_via_cc(cc: str, p: mut CrtProbe) {
+    c := exec.cmd(cc, push(mkslice(str, 0), "-print-file-name=crt1.o"))
+    [o, e] = c.output()
+    if e != nil {
+        return
+    }
+    f := ltrim(o.stdout as str)
+    p.tried = push(p.tried, cc + " -print-file-name=crt1.o => " + f)
+    if len(f) > 0 && os.exists(f) {
+        d := ldir(f)
+        if crtset(d) == 1 {
+            p.dir = d
+        }
+    }
+}
+
+// C4 discovery order: cc|gcc -print-file-name, then well-known dirs
+// (incl. <triple>), then LANG_CRT_DIR. p.dir stays "" when nothing
+// answers — the caller prints p.tried as the diagnostic.
+fn crt_probe() -> own CrtProbe {
+    p := new(CrtProbe)
+    p.tried = mkslice(str, 0)
+    crt_via_cc("cc", p)
+    if len(p.dir) == 0 {
+        crt_via_cc("gcc", p)
+    }
+    if len(p.dir) > 0 {
+        return p
+    }
+    dirs := mkslice(str, 0)
+    dirs = push(dirs, "/usr/lib")
+    dirs = push(dirs, "/usr/lib64")
+    dirs = push(dirs, "/usr/lib/x86_64-linux-gnu")
+    dirs = push(dirs, "/lib64")
+    dirs = push(dirs, "/lib/x86_64-linux-gnu")
+    i := 0
+    for i < len(dirs) {
+        p.tried = push(p.tried, dirs[i])
+        if crtset(dirs[i]) == 1 {
+            p.dir = dirs[i]
+            return p
+        }
+        i = i + 1
+    }
+    env := os.getenv("LANG_CRT_DIR")
+    if len(env) > 0 {
+        p.tried = push(p.tried, env + " (LANG_CRT_DIR)")
+        if crtset(env) == 1 {
+            p.dir = env
+        }
+    }
+    return p
+}
+
+struct CondLibs { objs: []str, libs: []str, diag: str }
+
+// conditional inputs: needles over the image's undefined-extern set,
+// mirroring emit_and_cc's emitted-text scans (net needs no extra lib
+// on POSIX; crypto is in-archive with OXL_CRYPTO). rt_sqlite_* never
+// sit in liboxlrt.a — they live behind -DOXL_SQLITE in rt.c, so a
+// sqlite-enabled full-rt shim compiles here as an explicit object
+// (it satisfies every rt_* ref, so the archive member then never
+// loads). LANG_SQLITE_SRC supplies an amalgamation object; without
+// it the system -lsqlite3 serves. No rtsrc/shim-compilable host =>
+// the rt_sqlite_* undefs fail the link loudly — matching the C
+// lane's contract.
+fn cond_objs_and_libs(img: ref ObjImage, scratch: str, rtsrc: str) -> own CondLibs {
+    cl := new(CondLibs)
+    cl.objs = mkslice(str, 0)
+    cl.libs = mkslice(str, 0)
+    sqlite := 0
+    i := 0
+    for i < len(img.exts) {
+        if sqlite == 0 && strings.contains(img.exts[i], "rt_sqlite_") {
+            sqlite = 1
+        }
+        i = i + 1
+    }
+    if sqlite == 0 {
+        return cl
+    }
+    sq := os.getenv("LANG_SQLITE_SRC")
+    if len(rtsrc) == 0 {
+        cl.libs = push(cl.libs, "-lsqlite3")
+        return cl
+    }
+    so := scratch + "/rt_sqlite_shim.o"
+    // flag parity with the archive build (stage0.sh rt): -pthread for
+    // _REENTRANT + -ffunction/-fdata-sections; -I runtime is
+    // unnecessary — rt.c pulls rt.h relative to its own dir
+    sa := strs10("-O2", "-pthread", "-ffunction-sections", "-fdata-sections", "-DOXL_NET", "-DOXL_MATH", "-DOXL_CRYPTO", "-DOXL_SQLITE", "-c", rtsrc)
+    if len(sq) > 0 {
+        sa = push(sa, "-I" + ldir(sq))
+    }
+    sa = push(sa, "-o")
+    sa = push(sa, so)
+    c1 := exec.cmd("cc", sa)
+    [s1, e1] = c1.run()
+    if e1 != nil || s1 != 0 {
+        cl.diag = "sqlite shim compile failed (sqlite3.h missing?); "
+        cl.libs = push(cl.libs, "-lsqlite3")
+        return cl
+    }
+    cl.objs = push(cl.objs, so)
+    if len(sq) == 0 {
+        cl.libs = push(cl.libs, "-lsqlite3")
+        return cl
+    }
+    am := scratch + "/sqlite_amalg.o"
+    c2 := exec.cmd("cc", strs5("-c", sq, "-I" + ldir(sq), "-o", am))
+    [s2, e2] = c2.run()
+    if e2 == nil && s2 == 0 {
+        cl.objs = push(cl.objs, am)
+    } else {
+        cl.libs = push(cl.libs, "-lsqlite3")
+    }
+    return cl
+}
+
+fn strs5(a: str, b: str, c: str, d: str, e: str) -> []str {
+    s := mkslice(str, 0)
+    s = push(s, a)
+    s = push(s, b)
+    s = push(s, c)
+    s = push(s, d)
+    s = push(s, e)
+    return s
+}
+
+fn strs10(a: str, b: str, c: str, d: str, e: str, f: str, g: str, h: str, ii: str, j: str) -> []str {
+    s := mkslice(str, 0)
+    s = push(s, a)
+    s = push(s, b)
+    s = push(s, c)
+    s = push(s, d)
+    s = push(s, e)
+    s = push(s, f)
+    s = push(s, g)
+    s = push(s, h)
+    s = push(s, ii)
+    s = push(s, j)
+    return s
+}
+
+// link one native-lane .o into an executable. rta is the liboxlrt.a
+// path (the caller checked it exists — C3 says never compile rt.c
+// here) and rtsrc is runtime/rt.c's path for the sqlite shim.
+// Returns the diagnostic text on failure, "" on success.
+fn link_obj(img: ref ObjImage, obj: str, out: str, rta: str, rtsrc: str, scratch: str) -> str {
+    p := crt_probe()
+    if len(p.dir) == 0 {
+        msg := "no crt1.o/crti.o/crtn.o found — searched:\n"
+        i := 0
+        for i < len(p.tried) {
+            msg = msg + "  " + p.tried[i] + "\n"
+            i = i + 1
+        }
+        msg = msg + "set LANG_CRT_DIR to a directory containing the crt objects"
+        return msg
+    }
+    cl := cond_objs_and_libs(img, scratch, rtsrc)
+    args := mkslice(str, 0)
+    args = push(args, "-o")
+    args = push(args, out)
+    args = push(args, p.dir + "/crt1.o")
+    args = push(args, p.dir + "/crti.o")
+    args = push(args, obj)
+    i := 0
+    for i < len(cl.objs) {
+        args = push(args, cl.objs[i])
+        i = i + 1
+    }
+    args = push(args, rta)
+    i = 0
+    for i < len(cl.libs) {
+        args = push(args, cl.libs[i])
+        i = i + 1
+    }
+    // rt.o references libc/pthread/libm unconditionally (executor +
+    // base runtime, built -DOXL_MATH); --as-needed order keeps this
+    // minimal
+    args = push(args, "-lc")
+    args = push(args, "-lpthread")
+    args = push(args, "-lm")
+    args = push(args, p.dir + "/crtn.o")
+    args = push(args, "-dynamic-linker")
+    args = push(args, "/lib64/ld-linux-x86-64.so.2")
+    extra := os.getenv("LANG_LDFLAGS")
+    if len(extra) > 0 {
+        // whitespace-split like the C lane (check.split_ws) — the env
+        // contract is a shell-style flag list, not one filename
+        eb2 := extra as []byte
+        es := mkslice(str, 0)
+        i = 0
+        for i < len(eb2) {
+            for i < len(eb2) && (eb2[i] == 32 || eb2[i] == 9 || eb2[i] == 10 || eb2[i] == 13) {
+                i = i + 1
+            }
+            j := i
+            for j < len(eb2) && !(eb2[j] == 32 || eb2[j] == 9 || eb2[j] == 10 || eb2[j] == 13) {
+                j = j + 1
+            }
+            if j > i {
+                es = push(es, substr(extra, i, j))
+            }
+            i = j
+        }
+        i = 0
+        for i < len(es) {
+            args = push(args, es[i])
+            i = i + 1
+        }
+    }
+    c := exec.cmd("ld", args)
+    [st, e] = c.run()
+    if e != nil {
+        return "ld spawn failed: " + errors.msg(e)
+    }
+    if st != 0 {
+        return cl.diag + "ld exited " + itoa(st) + " linking " + obj
+    }
+    return ""
+}

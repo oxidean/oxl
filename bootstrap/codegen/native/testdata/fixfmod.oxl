@@ -1,0 +1,8 @@
+package main
+
+// float % lowers to fmod — a libm libcall, not an SSE op. Native-only:
+// the C lane emits C `%` on doubles (pre-existing emit gap).
+fn main() {
+    println(ftoa(7.5 % 2.0)) // 1.5
+    println(ftoa(10.0 % 4.0)) // 2
+}

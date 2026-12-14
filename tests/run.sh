@@ -349,7 +349,7 @@ done
 # exercise the real CLI path: every fixture must emit through both LIR
 # modes, produce a well-formed dump, and repeated dumps must be
 # byte-identical (WI-0044 determinism contract)
-for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic; do
+for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic fixarith fixfmod mixargs sretfwd strcat5; do
     for m in lir lir-alloc; do
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.1" || { echo "FAIL native-lir cli $m $f"; exit 1; }
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.2" || { echo "FAIL native-lir cli $m $f rerun"; exit 1; }
@@ -364,6 +364,176 @@ if "$CGENEXE" --emit bogus "bootstrap/codegen/native/testdata/add.oxl" >/dev/nul
 fi
 if "$CGENEXE" --emit >/dev/null 2>&1; then
     echo "FAIL native-lir cli accepted missing emit operand"; exit 1
+fi
+
+
+sect "oxl test: native x86 encode + ELF"
+out=$("$TB/tests__native_x86_test$EXE")
+for t in test_x86_add test_x86_dead_dst test_x86_aggparam test_x86_spill test_x86_ctrl_flow test_x86_elf test_x86_sym_order test_x86_call test_x86_callv test_x86_ret2 test_x86_f64 test_x86_fork6; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-x86: $out"; exit 1; }
+done
+# end-to-end object emission: encode+write the fixtures through the
+# same path the driver's native lane uses, then let readelf/objdump
+# (where present) prove the .o is well-formed — golden bytes live in
+# the unit test; this section is the tool-corroborated check
+if command -v readelf >/dev/null 2>&1; then
+    "$OXL" build tests/x86drv.oxl -o "$scratch/x86drv$EXE" || { echo "FAIL native-x86 drv build"; exit 1; }
+    "$scratch/x86drv$EXE" "$scratch/x86drv.o" > "$scratch/x86drv.out" || { echo "FAIL native-x86 drv run"; exit 1; }
+    grep -q 'wrote ' "$scratch/x86drv.out" || { echo "FAIL native-x86 drv emit: $(cat "$scratch/x86drv.out")"; exit 1; }
+    readelf -h "$scratch/x86drv.o" > "$scratch/x86drv.hdr" || { echo "FAIL native-x86 readelf -h"; exit 1; }
+    grep -q 'Class:.*ELF64' "$scratch/x86drv.hdr" || { echo "FAIL native-x86 elf class"; exit 1; }
+    grep -q 'Type:.*REL' "$scratch/x86drv.hdr" || { echo "FAIL native-x86 elf type"; exit 1; }
+    grep -q 'Machine:.*X86-64' "$scratch/x86drv.hdr" || { echo "FAIL native-x86 elf machine"; exit 1; }
+    # P2.3 call emission lands R_X86_64_PC32 relocs against both the
+    # in-object fn syms and the extern rt_* names
+    readelf -r "$scratch/x86drv.o" > "$scratch/x86drv.rel" || { echo "FAIL native-x86 readelf -r"; exit 1; }
+    grep -q 'R_X86_64_PC32' "$scratch/x86drv.rel" || { echo "FAIL native-x86 rela PC32"; exit 1; }
+    readelf -s "$scratch/x86drv.o" > "$scratch/x86drv.sym" || { echo "FAIL native-x86 readelf -s"; exit 1; }
+    grep -q 'FUNC' "$scratch/x86drv.sym" || { echo "FAIL native-x86 symtab"; exit 1; }
+    if command -v objdump >/dev/null 2>&1; then
+        # capture first — `grep -q` closes the pipe on first match and
+        # objdump's SIGPIPE then trips pipefail on longer listings
+        objdump -d "$scratch/x86drv.o" > "$scratch/x86drv.dis" || { echo "FAIL native-x86 objdump"; exit 1; }
+        grep -q 'ret' "$scratch/x86drv.dis" || { echo "FAIL native-x86 disasm"; exit 1; }
+        grep -q 'call' "$scratch/x86drv.dis" || { echo "FAIL native-x86 call insn"; exit 1; }
+    fi
+fi
+
+# P2.5 link path (C3/C4): emit the iface fixture to .o, link through
+# the crt-probe + ld + liboxlrt.a path, execute, and compare stdout —
+# the end-to-end execution evidence for the native lane. Skipped
+# cleanly on hosts without ld or a prebuilt archive; the crt-probe
+# failure diagnostic is only reachable on hosts lacking the crt set
+# (no way to simulate absent /usr/lib portably). Host-gated: macOS
+# has ld+ar (the archive builds there) but crt_probe can never find
+# glibc crt objects, and Windows/MinGW has no SysV crt set at all.
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
+    [ -x "$scratch/x86drv$EXE" ] || "$OXL" build tests/x86drv.oxl -o "$scratch/x86drv$EXE" || { echo "FAIL native-x86 drv build"; exit 1; }
+    "$scratch/x86drv$EXE" "$scratch/iface-link.o" bootstrap/codegen/native/testdata/iface.oxl link > "$scratch/linkdrv.out" || { echo "FAIL native-link drv: $(cat "$scratch/linkdrv.out")"; exit 1; }
+    grep -q 'linked ' "$scratch/linkdrv.out" || { echo "FAIL native-link: $(cat "$scratch/linkdrv.out")"; exit 1; }
+    out=$("$scratch/iface-link.o.bin") || { echo "FAIL native-link exec"; exit 1; }
+    want=$(printf '12\n30\n42\n43\n23\n11\n6')
+    [ "$out" = "$want" ] || { echo "FAIL native-link output: $out"; exit 1; }
+fi
+
+# WI-0045 P2.6: the driver's `--target native` lane end-to-end — the
+# same corpus discipline as the llvm l4 table, gated on ld + the rt
+# archive since this lane emits and links real ELF objects.
+#   1. parity — each corpus file builds on the C lane and the native
+#      lane; stdout + exit code must byte-match
+#   2. carve — every tests/native_carve.txt entry must refuse with
+#      the fork-6 diag (tagged susp users, never silently skipped)
+#   3. tripwire — no unlisted tests/*.oxl may emit fork-6; a new one
+#      is either a missing carve tag or an encoder regression
+#   4. determinism + emit surface — `--emit-only` twice must cmp
+#      equal, `--emit-obj` keeps <out>.o, `--triple` rejects non-host,
+#      `run --target native` execs
+# slice_oob/slice_range stay out: they're trap-expectation files and
+# the native lane has no bounds/range checks yet (phase-2 gap — the
+# C lane rt-traps, the native binary walks off the slice).
+# Host-gated like the link section above — ld+archive exist on
+# macOS/MinGW but the crt probe can never satisfy crtset() there.
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/dev/null 2>&1 && [ -f target/liboxlrt.a ]; then
+    sect "oxl build --target native: lane gate"
+    nat_par() {
+        local src="$1" tag="$2" cout nout crc nrc
+        "$OXL" build "$src" -o "$scratch/$tag-nc$EXE" || { echo "FAIL native-lane $tag: c-lane build"; return 1; }
+        "$OXL" build --target native "$src" -o "$scratch/$tag-nn$EXE" || { echo "FAIL native-lane $tag: native build"; return 1; }
+        cout=$(with_timeout 60 "$scratch/$tag-nc$EXE" 2>&1) && crc=0 || crc=$?
+        nout=$(with_timeout 60 "$scratch/$tag-nn$EXE" 2>&1) && nrc=0 || nrc=$?
+        [ "$crc" = "$nrc" ] || { echo "FAIL native-lane $tag rc: c=$crc native=$nrc"; return 1; }
+        [ "$cout" = "$nout" ] || { echo "FAIL native-lane $tag out: [$cout] vs [$nout]"; return 1; }
+        echo "  native-lane parity: $tag ok"
+    }
+    for spec in \
+        "examples/hello.oxl:hello" \
+        "bootstrap/codegen/native/testdata/add.oxl:td-add" \
+        "bootstrap/codegen/native/testdata/logic.oxl:td-logic" \
+        "bootstrap/codegen/native/testdata/match.oxl:td-match" \
+        "bootstrap/codegen/native/testdata/spill.oxl:td-spill" \
+        "bootstrap/codegen/native/testdata/iface.oxl:td-iface" \
+        "bootstrap/codegen/native/testdata/fixarith.oxl:td-fixarith" \
+        "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
+        "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
+        "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5"; do
+        par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
+    done
+    par_join "native-lane parity" || exit 1
+    # carve: each tagged file must refuse with the fork-6 diag — a
+    # silent pass means the tag is stale, a different diag means the
+    # carve regressed
+    nat_carve() {
+        local cf="$1" cout
+        cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
+        grep -q 'fork-6 carve' <<<"$cout" || { echo "FAIL native-lane carve $cf: $cout"; return 1; }
+        return 0
+    }
+    while IFS= read -r cf; do
+        case "$cf" in ''|'#'*) continue ;; esac
+        par "carve-$(basename "$cf" .oxl)" nat_carve "$cf"
+    done < tests/native_carve.txt
+    par_join "native-lane carve" || exit 1
+    echo "  native-lane carve: $(grep -c '^tests/' tests/native_carve.txt) tagged entries refuse"
+    # tripwire: unlisted corpus files must not emit fork-6 — either
+    # they build clean or fail on a different diag
+    nat_trip() {
+        local cf="$1" cout crc=0
+        cout=$("$OXL" build --target native "$cf" -o "$scratch/tw-$(basename "$cf" .oxl)$EXE" 2>&1) || crc=$?
+        grep -q 'fork-6' <<<"$cout" && { echo "FAIL native-lane tripwire $cf: $cout"; return 1; }
+        # a compiler crash (signal exit) is a regression, not "another
+        # diag" — refuse to pass it silently
+        [ "$crc" -gt 128 ] && { echo "FAIL native-lane tripwire $cf crashed rc=$crc: $cout"; return 1; }
+        return 0
+    }
+    for cf in tests/*.oxl; do
+        grep -qx "$cf" tests/native_carve.txt && continue
+        par "trip-$(basename "$cf" .oxl)" nat_trip "$cf"
+    done
+    par_join "native-lane tripwire" || exit 1
+    echo "  native-lane tripwire: no unlisted fork-6"
+    # emit surface: `--emit-only` writes the object at -o; two emits
+    # must be byte-identical; `--emit-obj` links and keeps <out>.o;
+    # a spelled non-host --triple must refuse
+    "$OXL" build --target native --emit-only examples/hello.oxl -o "$scratch/nat-det1.o" || { echo "FAIL native-lane emit-only"; exit 1; }
+    "$OXL" build --target native --emit-only examples/hello.oxl -o "$scratch/nat-det2.o" || { echo "FAIL native-lane emit-only rerun"; exit 1; }
+    cmp "$scratch/nat-det1.o" "$scratch/nat-det2.o" || { echo "FAIL native-lane determinism"; exit 1; }
+    "$OXL" build --target native --emit-obj examples/hello.oxl -o "$scratch/nat-obj$EXE" || { echo "FAIL native-lane emit-obj"; exit 1; }
+    [ -f "$scratch/nat-obj$EXE.o" ] || { echo "FAIL native-lane emit-obj: no <out>.o kept"; exit 1; }
+    cout=$("$OXL" build --target native --triple aarch64-apple-darwin examples/hello.oxl -o "$scratch/nat-t$EXE" 2>&1) && { echo "FAIL native-lane: non-host triple accepted"; exit 1; }
+    grep -q 'phase 2 emits x86_64-linux' <<<"$cout" || { echo "FAIL native-lane triple diag: $cout"; exit 1; }
+    out=$(with_timeout 60 "$OXL" run --target native examples/hello.oxl) || { echo "FAIL native-lane run"; exit 1; }
+    [ "$out" = "hello, world" ] || { echo "FAIL native-lane run out: $out"; exit 1; }
+    # `oxl test` harness: the synthetic main owns `main` (the program's
+    # own is suppressed — else oxl_main double-defines at link) and
+    # runs each test_ fn with the C lane's `  <name> ... ok` shape
+    cat > "$scratch/nat-testprobe.oxl" <<'EOF'
+package main
+
+fn test_add() {
+    if 2 + 3 != 5 {
+        println("BAD")
+        return
+    }
+    println("ADDOK")
+}
+
+fn main() { println("never") }
+EOF
+    out=$(with_timeout 60 "$OXL" test --target native "$scratch/nat-testprobe.oxl") || { echo "FAIL native-lane test"; exit 1; }
+    grep -q 'test_add ... ok' <<<"$out" || { echo "FAIL native-lane test out: $out"; exit 1; }
+    # the marker comes from the test BODY — runner "ok" alone can't
+    # prove the call ran, and BAD output must fail the probe
+    grep -q 'ADDOK' <<<"$out" || { echo "FAIL native-lane test body marker: $out"; exit 1; }
+    ! grep -q 'BAD' <<<"$out" || { echo "FAIL native-lane test accepted BAD: $out"; exit 1; }
+    ! grep -q 'never' <<<"$out" || { echo "FAIL native-lane test: program main ran"; exit 1; }
+    # fmod lowers to a real libm call — run it end-to-end (native-only;
+    # the C lane's % on doubles is a pre-existing emit gap)
+    out=$(with_timeout 60 "$OXL" run --target native bootstrap/codegen/native/testdata/fixfmod.oxl) || { echo "FAIL native-lane fixfmod"; exit 1; }
+    [ "$out" = "1.5
+2" ] || { echo "FAIL native-lane fixfmod out: [$out]"; exit 1; }
+    echo "  native-lane emit surface ok"
+else
+    echo "  (skipped native-lane gate: no ld or target/liboxlrt.a)"
 fi
 
 sect "oxl test: io (s2)"
@@ -3356,10 +3526,10 @@ out=$("$SEEDOXL" run cmd/oxl -- run examples/hello.oxl)
 sect "toolchain driver fmt + doc (t3)"
 # `fmt --check` under the self driver across the same corpus the
 # seed covers below — every tracked .oxl is canonically formatted,
-# so both drivers must agree the tree is clean
-if ! "$SELFOXL" fmt --check $(find std bootstrap tests examples cmd -name '*.oxl' | sort); then
-    echo "FAIL self driver fmt --check: corpus not canonical"; exit 1
-fi
+# so both drivers must agree the tree is clean. Chunked: one
+# invocation retains ~44MB per file (#363) and OOMs the hosted
+# runner; 100-file batches stay far under the cgroup limit.
+find std bootstrap tests examples cmd -name '*.oxl' | sort | xargs -n 100 "$SELFOXL" fmt --check || { echo "FAIL self driver fmt --check: corpus not canonical"; exit 1; }
 # a valid but unformatted file must fail --check with exit 1 and the
 # `not formatted` diagnostic — a crash or parse reject would also exit
 # nonzero, so assert both the code and the message

@@ -1,0 +1,21 @@
+package main
+
+// Five live int params pressure the rt_strcat header-addr operand
+// into a spill slot: the post-call OxlStr header copy must still run
+// through the parked address — a `v0 >= 0` gate skipped slot-encoded
+// operands entirely and left the dst header unwritten. cat4 is the
+// control: it never reaches the spill pressure, so a generic marshal
+// regression and the spilled-operand path are distinguished.
+fn cat4(a: int, b: int, c: int, d: int) -> str {
+    return itoa(a) + itoa(b) + itoa(c) + itoa(d)
+}
+
+fn cat5(a: int, b: int, c: int, d: int, e: int) -> str {
+    s := itoa(a) + itoa(b) + itoa(c) + itoa(d) + itoa(e)
+    return s + itoa(a + b + c + d + e)
+}
+
+fn main() {
+    println(cat4(1, 2, 3, 4)) // 1234
+    println(cat5(1, 2, 3, 4, 5)) // 1234515
+}

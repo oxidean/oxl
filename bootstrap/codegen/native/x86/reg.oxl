@@ -1,0 +1,102 @@
+package x86
+
+// reg.oxl — the real x86-64 RegFile + frame/prologue policy for the
+// native lane (ADR-0030). RegSpec.id IS the hardware encoding used
+// verbatim in REX/ModRM fields: rax=0 rcx=1 rdx=2 rbx=3 rsp=4
+// rbp=5 rsi=6 rdi=7 r8..r15=8..15. rsp and rbp never appear — rsp
+// owns the stack, rbp anchors the frame.
+import "oxl/bootstrap/codegen/native"
+
+// binding order: caller-saved first (calls clobber exactly these
+// nine), then callee-saved. r10/r11 stay OUT of the file — the
+// encoder reserves them as scratch (2-operand destructive ops,
+// slot<->slot traffic, div/shift plumbing) so no live binding is
+// ever silently clobbered mid-op.
+fn x86_regfile() -> own native.RegFile {
+    rf := new(native.RegFile)
+    rf.gp = push(rf.gp, native.RegSpec{id: 0, name: "rax", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 1, name: "rcx", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 2, name: "rdx", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 6, name: "rsi", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 7, name: "rdi", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 8, name: "r8", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 9, name: "r9", cls: native.c_gp(), w: native.w64(), callee: 0})
+    rf.gp = push(rf.gp, native.RegSpec{id: 3, name: "rbx", cls: native.c_gp(), w: native.w64(), callee: 1})
+    rf.gp = push(rf.gp, native.RegSpec{id: 12, name: "r12", cls: native.c_gp(), w: native.w64(), callee: 1})
+    rf.gp = push(rf.gp, native.RegSpec{id: 13, name: "r13", cls: native.c_gp(), w: native.w64(), callee: 1})
+    rf.gp = push(rf.gp, native.RegSpec{id: 14, name: "r14", cls: native.c_gp(), w: native.w64(), callee: 1})
+    rf.gp = push(rf.gp, native.RegSpec{id: 15, name: "r15", cls: native.c_gp(), w: native.w64(), callee: 1})
+    i := 0
+    // xmm14/15 stay OUT of the file — the encoder reserves them as fp
+    // scratch (x_fbin staging) and the marshal-immune indirect-call
+    // target stage. An allocatable xmm14 could hold a live fp arg the
+    // staging write would clobber before marshalling reads it.
+    for i < 14 {
+        rf.fp = push(rf.fp, native.RegSpec{id: i, name: "xmm" + itoa(i), cls: native.c_fp(), w: native.wf64(), callee: 0})
+        i = i + 1
+    }
+    return rf
+}
+
+// SysV arg order as hw encodings
+fn arg_preg(i: int) -> int {
+    if i == 0 {
+        return 7
+    } // rdi
+    if i == 1 {
+        return 6
+    } // rsi
+    if i == 2 {
+        return 2
+    } // rdx
+    if i == 3 {
+        return 1
+    } // rcx
+    if i == 4 {
+        return 8
+    } // r8
+    return 9 // r9
+}
+
+// bound callee-saved gp ids, in push order (deterministic — the
+// prologue/epilogue byte shape depends on it). Class-gated by the
+// post-split width table: fp vregs reuse hw ids 0-14 for xmm regs,
+// so an f64 bound to xmm3/12-15 must NOT emit a gp save/restore.
+fn bound_saves(locs: []int, vw: []int) -> []int {
+    out := mkslice(int, 0)
+    i := 0
+    for i < len(locs) {
+        id := locs[i]
+        fp := 0
+        if i < len(vw) && vw[i] == native.wf64() {
+            fp = 1
+        }
+        if fp == 0 && (id == 3 || id == 12 || id == 13 || id == 14 || id == 15) {
+            j := 0
+            seen := 0
+            for j < len(out) {
+                if out[j] == id {
+                    seen = 1
+                }
+                j = j + 1
+            }
+            if seen == 0 {
+                out = push(out, id)
+            }
+        }
+        i = i + 1
+    }
+    // insertion-sort by id for a canonical push order
+    i = 1
+    for i < len(out) {
+        j := i
+        for j > 0 && out[j] < out[j - 1] {
+            t := out[j]
+            out[j] = out[j - 1]
+            out[j - 1] = t
+            j = j - 1
+        }
+        i = i + 1
+    }
+    return out
+}

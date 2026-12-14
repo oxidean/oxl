@@ -32,7 +32,7 @@ fn lreqf(k: int, f: int) -> int {
     return 0
 }
 
-fn verify_lir(ops: []LirBlock, nvreg: int, a: own Alloc, params: []int) -> []str {
+fn verify_lir(ops: []LirBlock, nvreg: int, a: ref Alloc, params: []int) -> []str {
     d := mkslice(str, 0)
     // 1. block id sanity + edge consistency
     i := 0

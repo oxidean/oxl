@@ -1,0 +1,408 @@
+package native
+
+// elf.oxl — ELF64 relocatable object writer (ADR-0030 fork 3).
+// Consumes an ObjImage (encoder product) and returns the complete
+// .o byte stream. Byte-deterministic by construction: sections in
+// fixed order, symbols in emission order (externs sorted by name),
+// no hash iteration anywhere.
+import "std/collections"
+
+import "std/encoding/binary"
+
+// ---------- object image (encoder <-> writer boundary) ----------
+struct Reloc {
+    off: int, // byte offset into .text where the fixup applies
+    sym: str, // symbol name (fn qname, .Lstr<i>, or extern rt_*)
+    typ: int, // R_X86_64_* relocation type
+    addend: int, // rela addend (PC32 links use -4)
+}
+
+struct ObjSym {
+    name: str,
+    off: int, // offset within its section
+    sec: int, // SEC_* tag below
+    size: int, // fn byte size (0 for externs/rodata refs)
+}
+
+struct ObjImage {
+    text: []byte,
+    rodata: []byte,
+    relocs: []Reloc, // all against .text
+    syms: []ObjSym, // defined symbols in emission order
+    exts: []str, // undefined extern names (deduped, sorted)
+    diags: []str, // encode-time diagnostics (fork-6 carve etc.)
+}
+
+fn sec_text() -> int {
+    return 1
+}
+
+fn sec_rodata() -> int {
+    return 2
+}
+
+fn r_pc32() -> int {
+    return 2
+} // R_X86_64_PC32
+
+fn r_plt32() -> int {
+    return 4
+} // R_X86_64_PLT32
+
+fn r_32s() -> int {
+    return 10
+} // R_X86_64_32S
+
+fn r_64() -> int {
+    return 1
+} // R_X86_64_64
+
+fn newimage() -> own ObjImage {
+    o := new(ObjImage)
+    o.text = mkslice(byte, 0)
+    o.rodata = mkslice(byte, 0)
+    o.relocs = mkslice(Reloc, 0)
+    o.syms = mkslice(ObjSym, 0)
+    o.exts = mkslice(str, 0)
+    o.diags = mkslice(str, 0)
+    return o
+}
+
+// ---------- byte assembly ----------
+// put_le_* write in place and assert capacity via need() — so every
+// little-endian append is push-zeros-then-put (no shift ops exist in
+// oxl; multiplicative byte math or put_le_* only).
+struct WB { b: []byte }
+
+fn wb_put(w: mut WB, v: int) {
+    w.b = push(w.b, v as byte)
+}
+
+fn wb_putn(w: mut WB, s: str) {
+    bs := s as []byte
+    i := 0
+    for i < len(bs) {
+        w.b = push(w.b, bs[i])
+        i = i + 1
+    }
+}
+
+fn wb_putb(w: mut WB, bs: []byte) {
+    i := 0
+    for i < len(bs) {
+        w.b = push(w.b, bs[i])
+        i = i + 1
+    }
+}
+
+fn wb_zeros(b: []byte, n: int) -> []byte {
+    i := 0
+    for i < n {
+        b = push(b, 0 as byte)
+        i = i + 1
+    }
+    return b
+}
+
+fn app_le16(b: []byte, v: int) -> []byte {
+    off := len(b)
+    b = wb_zeros(b, 2)
+    binary.put_le_u16(b, off, v)
+    return b
+}
+
+fn app_le32(b: []byte, v: int) -> []byte {
+    off := len(b)
+    b = wb_zeros(b, 4)
+    binary.put_le_u32(b, off, v)
+    return b
+}
+
+fn app_le64(b: []byte, v: int) -> []byte {
+    off := len(b)
+    b = wb_zeros(b, 8)
+    binary.put_le_u64(b, off, v)
+    return b
+}
+
+fn wb_le16(w: mut WB, v: int) {
+    w.b = app_le16(w.b, v)
+}
+
+fn wb_le32(w: mut WB, v: int) {
+    w.b = app_le32(w.b, v)
+}
+
+fn wb_le64(w: mut WB, v: int) {
+    w.b = app_le64(w.b, v)
+}
+
+fn wb_align(w: mut WB, n: int) {
+    r := len(w.b) % n
+    if r > 0 {
+        w.b = wb_zeros(w.b, n - r)
+    }
+}
+
+fn wb_pad(w: mut WB, n: int) {
+    w.b = wb_zeros(w.b, n)
+}
+
+// ---------- symbol table construction ----------
+// symtab layout: [0]=null, section syms, .Lstr locals, fn globals,
+// extern globals (sorted). info byte = bind*16|type: 0=local,
+// 1=global; type 1=object/section=3, fn=2.
+fn elf_write(img: ref ObjImage) -> []byte {
+    // ---- strtab for symbols ----
+    str := mkslice(byte, 1) // leading NUL
+    nmoff := mkslice(int, 0) // per-sym name offset, parallel to final sym order
+    // ---- shstrtab ----
+    shs := ".text" + nul() + ".rodata" + nul() + ".rela.text" + nul() + ".symtab" + nul() + ".strtab" + nul() + ".shstrtab" + nul()
+    shn := shs as []byte
+
+    // section indexes: 0 null, 1 text, 2 rodata, 3 rela.text,
+    // 4 symtab, 5 strtab, 6 shstrtab
+    sym := mkslice(byte, 0)
+
+    // [0] null symbol — 24 zero bytes
+    sym = wb_zeros(sym, 24)
+    // section symbols (local, STT_SECTION type=3)
+    sym = app_sym(sym, 0, 3, 1, 0, 0) // .text
+    sym = app_sym(sym, 0, 3, 2, 0, 0) // .rodata
+    nmoff = push(nmoff, 0)
+    nmoff = push(nmoff, 0)
+    // defined syms (fns and any section-pinned locals) — names
+    // starting '.' stay local (rodata refs resolve via section sym
+    // + addend, so .Lstr<i> names never appear here)
+    i := 0
+    for i < len(img.syms) {
+        s := img.syms[i]
+        info := 0
+        shndx := 1
+        if s.sec == sec_rodata() {
+            shndx = 2
+        }
+        // local rodata labels vs global fns: names starting '.'
+        // stay local
+        bind := 1
+        nb := s.name as []byte
+        if len(nb) > 0 && nb[0] == 46 {
+            bind = 0
+        }
+        if bind == 0 {
+            info = 3 // local STT_OBJECT-ish (section-relative data)
+        } else {
+            info = 16 | 2 // global FUNC
+        }
+        nmoff = push(nmoff, len(str))
+        str = app_strz(str, s.name)
+        sym = app_sym(sym, nmoff[len(nmoff) - 1], info, shndx, s.off, s.size)
+        i = i + 1
+    }
+    // externs — sorted, UNDEF
+    i = 0
+    for i < len(img.exts) {
+        nmoff = push(nmoff, len(str))
+        str = app_strz(str, img.exts[i])
+        sym = app_sym(sym, nmoff[len(nmoff) - 1], 16, 0, 0, 0)
+        i = i + 1
+    }
+
+    // symbol index lookup for relocs: build the name->index map once
+    // — N fns calling late symbols would make the linear scan O(N^2)
+    six := collections.map_new()
+    i = 0
+    for i < len(img.syms) {
+        if !collections.map_has(six, img.syms[i].name) {
+            collections.map_set(six, img.syms[i].name, 3 + i)
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < len(img.exts) {
+        if !collections.map_has(six, img.exts[i]) {
+            collections.map_set(six, img.exts[i], 3 + len(img.syms) + i)
+        }
+        i = i + 1
+    }
+    collections.map_set(six, ".text", 1)
+    collections.map_set(six, ".rodata", 2)
+
+    // ---- rela.text ----
+    rela := mkslice(byte, 0)
+    i = 0
+    for i < len(img.relocs) {
+        r := img.relocs[i]
+        si := 0
+        [si2, ok2] = collections.map_get(six, r.sym)
+        si = si2
+        rela = app_rela(rela, r.off, si, r.typ, r.addend)
+        i = i + 1
+    }
+
+    // ---- lay out the file ----
+    w := new(WB)
+    // ehdr (64 bytes)
+    wb_put(w, 127) // 0x7f
+    wb_put(w, 69)
+    wb_put(w, 76)
+    wb_put(w, 70)
+    wb_put(w, 2) // ELFCLASS64
+    wb_put(w, 1) // ELFDATA2LSB
+    wb_put(w, 1) // EV_CURRENT
+    wb_put(w, 0) // OSABI SYSV
+    wb_pad(w, 8) // abiversion + pad
+    wb_le16(w, 1) // ET_REL
+    wb_le16(w, 62) // EM_X86_64
+    wb_le32(w, 1) // version
+    wb_le64(w, 0) // entry
+    wb_le64(w, 0) // phoff
+    shoff_pos := len(w.b)
+    wb_le64(w, 0) // shoff (patched)
+    wb_le32(w, 0) // flags
+    wb_le16(w, 64) // ehsize
+    wb_le16(w, 0) // phentsize
+    wb_le16(w, 0) // phnum
+    wb_le16(w, 64) // shentsize
+    wb_le16(w, 7) // shnum
+    wb_le16(w, 6) // shstrndx
+
+    // section file offsets (order: text, rodata, rela, symtab, strtab,
+    // shstrtab); offsets recorded for the shdr table
+    wb_align(w, 16)
+    off_text := len(w.b)
+    wb_putb(w, img.text)
+    wb_align(w, 8)
+    off_rodata := len(w.b)
+    wb_putb(w, img.rodata)
+    wb_align(w, 8)
+    off_rela := len(w.b)
+    wb_putb(w, rela)
+    wb_align(w, 8)
+    off_sym := len(w.b)
+    wb_putb(w, sym)
+    off_str := len(w.b)
+    wb_putb(w, str)
+    off_shstr := len(w.b)
+    wb_putb(w, shn)
+    wb_align(w, 8)
+    shoff := len(w.b)
+
+    // section headers — 7 × 64 bytes
+    wb_pad(w, 64) // null shdr
+    // name offsets into shstrtab: computed from the literal layout
+    // ".text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0"
+    n_text := 1
+    n_rodata := 7
+    n_rela := 15
+    n_symtab := 26
+    n_strtab := 34
+    n_shstr := 42
+    // .text: PROGBITS(1) AX(6) align16
+    app_shdr(w, n_text, 1, 6, 0, off_text, len(img.text), 0, 0, 16, 0)
+    // .rodata: PROGBITS A(2) align8
+    app_shdr(w, n_rodata, 1, 2, 0, off_rodata, len(img.rodata), 0, 0, 8, 0)
+    // .rela.text: RELA(4) link=4(symtab) info=1(text) align8 ent24
+    app_shdr(w, n_rela, 4, 0, 0, off_rela, len(rela), 4, 1, 8, 24)
+    // .symtab: SYMTAB(2) link=5(strtab) info=first global idx align8 ent24
+    nlocal := 3 + count_locals(img) // null + 2 secsyms + locals
+    app_shdr(w, n_symtab, 2, 0, 0, off_sym, len(sym), 5, nlocal, 8, 24)
+    // .strtab / .shstrtab: STRTAB(3)
+    app_shdr(w, n_strtab, 3, 0, 0, off_str, len(str), 0, 0, 1, 0)
+    app_shdr(w, n_shstr, 3, 0, 0, off_shstr, len(shn), 0, 0, 1, 0)
+
+    // patch shoff
+    binary.put_le_u64(w.b, shoff_pos, shoff)
+    return w.b
+}
+
+fn nul() -> str {
+    b := mkslice(byte, 1)
+    b[0] = 0 as byte
+    return b as str
+}
+
+fn count_locals(img: ref ObjImage) -> int {
+    n := 0
+    i := 0
+    for i < len(img.syms) {
+        nb := img.syms[i].name as []byte
+        if len(nb) > 0 && nb[0] == 46 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn sym_index(img: ref ObjImage, name: str) -> int {
+    // emission order: [0]null [1]text-sec [2]rodata-sec, then img.syms
+    // (locals+globals interleaved), then img.exts
+    if name == ".text" {
+        return 1
+    }
+    if name == ".rodata" {
+        return 2
+    }
+    i := 0
+    for i < len(img.syms) {
+        if img.syms[i].name == name {
+            return 3 + i
+        }
+        i = i + 1
+    }
+    base := 3 + len(img.syms)
+    i = 0
+    for i < len(img.exts) {
+        if img.exts[i] == name {
+            return base + i
+        }
+        i = i + 1
+    }
+    return 0 // unresolved — writer asserts upstream; keep deterministic
+}
+
+fn app_strz(str: []byte, s: str) -> []byte {
+    bs := s as []byte
+    i := 0
+    for i < len(bs) {
+        str = push(str, bs[i])
+        i = i + 1
+    }
+    str = push(str, 0 as byte)
+    return str
+}
+
+// one Elf64_Sym: name(4) info(1) other(1) shndx(2) value(8) size(8)
+fn app_sym(sym: []byte, name: int, info: int, shndx: int, val: int, size: int) -> []byte {
+    sym = app_le32(sym, name)
+    sym = push(sym, info as byte)
+    sym = push(sym, 0 as byte)
+    sym = app_le16(sym, shndx)
+    sym = app_le64(sym, val)
+    sym = app_le64(sym, size)
+    return sym
+}
+
+// one Elf64_Rela: offset(8) info(8) addend(8)
+// info = sym*2^32 | type (no shift ops in oxl — multiply instead)
+fn app_rela(rela: []byte, off: int, sym: int, typ: int, addend: int) -> []byte {
+    rela = app_le64(rela, off)
+    rela = app_le64(rela, sym * 4294967296 + typ)
+    rela = app_le64(rela, addend)
+    return rela
+}
+
+// one Elf64_Shdr: name type flags addr offset size link info align entsize
+fn app_shdr(w: mut WB, name: int, typ: int, flags: int, addr: int, off: int, size: int, link: int, info: int, align: int, entsize: int) {
+    wb_le32(w, name)
+    wb_le32(w, typ)
+    wb_le64(w, flags)
+    wb_le64(w, addr)
+    wb_le64(w, off)
+    wb_le64(w, size)
+    wb_le32(w, link)
+    wb_le32(w, info)
+    wb_le64(w, align)
+    wb_le64(w, entsize)
+}

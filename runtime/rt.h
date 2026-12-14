@@ -346,6 +346,7 @@ int64_t rt_field_i32(int64_t addr);      /* BOOL + enum tag lane (C int) */
 int64_t rt_field_u8(int64_t addr);       /* BYTE lane */
 double  rt_field_f64(int64_t addr);
 int64_t rt_field_f64bits(int64_t addr);       /* IEEE-754 bits of the f64 lane */
+int64_t rt_f64bits(double v);                 /* same pun, by value — compile-time helpers can't mint an addr */
 OxlStr  rt_field_str(int64_t addr);      /* borrow — same lifetime as v */
 OxlStr  rt_field_cstr(int64_t addr);     /* PTR lane — rt_str over char* */
 int64_t rt_field_ptr(int64_t addr);      /* the pointer stored in the slot */

@@ -1,0 +1,29 @@
+package main
+
+fn bi(x: bool) -> int {
+    if x {
+        return 1
+    }
+    return 0
+}
+
+fn main() {
+    // NaN: feq/fle/flt/fgt/fge false, fne true
+    nan := 0.0 / 0.0
+    println(bi(nan == nan)) // 0
+    println(bi(nan != nan)) // 1
+    println(bi(nan < 1.0)) // 0
+    println(bi(nan <= 1.0)) // 0
+    println(bi(nan > 1.0)) // 0
+    println(bi(nan >= 1.0)) // 0
+    // byte narrowing + wrap
+    b := 300 as byte
+    println(itoa(b)) // 44
+    one := 1 as byte
+    println(itoa(b + one)) // 45 (wraps: 300->44, 44+1)
+    big := 255 as byte
+    println(itoa(big + one)) // 0
+    // div / mod
+    println(itoa(100 / 7)) // 14
+    println(itoa(100 % 7)) // 2
+}

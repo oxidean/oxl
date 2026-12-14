@@ -1,0 +1,25 @@
+package main
+
+interface Wide { label() -> str, code() -> int }
+
+interface Narrow { label() -> str }
+
+struct Tag { t: str, c: int }
+
+fn (t Tag) label() -> str {
+    return t.t
+}
+
+fn (t Tag) code() -> int {
+    return t.c
+}
+
+fn pick(w: Wide) -> str {
+    let n: Narrow = w
+    return n.label()
+}
+
+fn main() {
+    let w: Wide = Tag{t: "hi", c: 5}
+    println(pick(w))
+}

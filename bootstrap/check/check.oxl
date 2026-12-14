@@ -6308,6 +6308,9 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
         }
         if qn == "new" {
             if args != nil {
+                if args.next != nil {
+                    diag(ck, "type", "`new` takes exactly one operand")
+                }
                 a := args.v
                 // `new(T)` — the seed's arg is a flattened Ident, so a
                 // qualified `pkg.T` arrives here as Node.Field; flatten
@@ -6333,6 +6336,17 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                         rec_use(ck, parser.nlo(a), parser.nhi(a), sn)
                         return ti(ck, k_own(), tn(ck, k_struct(), sn))
                     }
+                }
+                // type-literal operand — `new([]T)`: ty_str yields
+                // text for Node.Ty args only; Name and Field args
+                // resolved through the struct-or-value rule above
+                nts := ty_str(a)
+                if len(nts) > 0 {
+                    npt := ty_parse(ck, nts)
+                    if ty_carries_vbound(ck, npt) {
+                        diag(ck, "check", "`new` on `reflect.Value` — scope-bound handles may not be stored in heap shapes")
+                    }
+                    return ti(ck, k_own(), npt)
                 }
                 t := expr(ck, a, env)
                 nt := ck.et

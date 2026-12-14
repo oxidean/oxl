@@ -1413,6 +1413,18 @@ fn jcall(g: mut G, f: ref parser.Node, args: ref parser.NList) -> str {
             if (collections.map_has(g.ck.structs, q) || collections.map_has(g.ck.enums, q)) && !gev(g, q).ok {
                 return jzero(g, check.ty_parse(g.ck, q))
             }
+        } else if len(check.ty_str(args.v)) > 0 {
+            // type-literal operand `new([]T)`/`new(int)`: box the zero
+            // value — slice -> rt_slice_own, word -> {v}, aggregate ->
+            // the raw zero object (own S is the raw ref)
+            nt := check.ty_parse(g.ck, check.ty_str(args.v))
+            if tyk(g, nt) == check.k_slice() {
+                return "rt.rt_slice_own(" + jzero(g, nt) + ")"
+            }
+            if jword(g, nt) {
+                return "{v: " + jzero(g, nt) + "}"
+            }
+            return jzero(g, nt)
         }
         st2 := xty(g, args.v)
         if tyk(g, st2) == check.k_slice() {
@@ -1670,17 +1682,26 @@ fn jdefer(g: mut G, call: own parser.Node) {
                 i := 0
                 al := args
                 for al != nil {
-                    t := xty(g, al.v)
-                    an := "$da" + itoa(di) + "_" + itoa(i)
-                    v := jx(g, al.v)
-                    // $-stem: legal JS ident, unreachable from oxl
-                    // source idents — internal namespace that jname
-                    // passes through, keeping decl and ref identical
-                    wln(g, "    const " + an + " = " + v + ";")
-                    check.env_bind(g.env, an, t)
-                    nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
-                    i = i + 1
-                    al = al.next
+                    if len(check.ty_str(al.v)) > 0 {
+                        // type operand (`defer new([]T)`) — not a
+                        // runtime value: keep the node verbatim,
+                        // nothing to eval or capture
+                        nargs = parser.ncons(al.v, nargs)
+                        i = i + 1
+                        al = al.next
+                    } else {
+                        t := xty(g, al.v)
+                        an := "$da" + itoa(di) + "_" + itoa(i)
+                        v := jx(g, al.v)
+                        // $-stem: legal JS ident, unreachable from oxl
+                        // source idents — internal namespace that jname
+                        // passes through, keeping decl and ref identical
+                        wln(g, "    const " + an + " = " + v + ";")
+                        check.env_bind(g.env, an, t)
+                        nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
+                        i = i + 1
+                        al = al.next
+                    }
                 }
                 rewritten = new(parser.Node.Call{f: f, args: dnrev(nargs)})
             } else {

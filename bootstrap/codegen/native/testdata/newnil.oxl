@@ -1,0 +1,106 @@
+package main
+
+// nil in aggregate contexts + new() box initialization (#376): the C
+// lane emits zero headers for nil slices and copies new()'s value into
+// the box; the native lane's imm-0-as-address and bare rt_alloc_own
+// diverged (wild read / garbage header). Every path here exercised
+// the fix — output must match the C lane byte-for-byte.
+struct Q { d: []byte, n: int }
+
+struct R { p: own int, v: int }
+
+struct W { v: int }
+
+enum Kind { A, B { n: int }, }
+
+fn take(s: []int) -> int {
+    return len(s)
+}
+
+fn retn(ok: int) -> []int {
+    if ok == 0 {
+        return nil
+    }
+    return mkslice(int, 9)
+}
+
+fn main() {
+    let t: []int = nil
+    println(len(t))
+    println(take(nil))
+    println(len(retn(0)))
+    println(len(retn(1)))
+    q := Q{d: nil, n: 7}
+    println(q.n)
+    s := new(mkslice(int, 3))
+    println(len(s))
+    _p := new(Q)
+    println(42)
+    // scalar own field initialized to nil stores a null pointer, not
+    // a materialized slot address (lnil_agg is aggregate-only)
+    r := R{p: nil, v: 11}
+    println(r.v)
+    if r.p == nil {
+        println(1)
+    } else {
+        println(0)
+    }
+    // `new` on a value name copies the value — a bare name must not
+    // be misclassified as a type operand and zero-boxed
+    w := W{v: 7}
+    pw := new(w)
+    println(pw.v)
+    x := 7
+    px := new(x)
+    if px != nil {
+        println(3)
+    } else {
+        println(0)
+    }
+    // scalar literal: store the value, never lcopy from it as an
+    // address (old code read memory at literal 42)
+    pv := new(42)
+    if pv != nil {
+        println(4)
+    } else {
+        println(0)
+    }
+    // type-literal operand: zeroed RtSlice header is the empty slice
+    ps := new([]int)
+    println(len(ps))
+    // enum-variant value through `new`: the box carries the tagged
+    // payload — match reads it back through the own handle
+    e := Kind.B{n: 5}
+    pe := new(e)
+    match pe {
+        Kind.B{n} => {
+            println(n)
+        }
+        _ => {
+            println(0)
+        }
+    }
+    // struct name still zero-boxes; the own field reads null
+    pp := new(R)
+    if pp.p == nil {
+        println(2)
+    } else {
+        println(0)
+    }
+    // bare variant operand: `new(Kind.A)` boxes the unit-variant value —
+    // tag-only slot, no payload fields
+    pa := new(Kind.A)
+    match pa {
+        Kind.A => {
+            println(6)
+        }
+        _ => {
+            println(0)
+        }
+    }
+    // reslice operand: `s[0:2]` is a []int value (the checker strips
+    // own) — the box deep-copies the window's header+backing
+    s2 := new(mkslice(int, 3))
+    p2 := new(s2[0:2])
+    println(len(p2))
+}

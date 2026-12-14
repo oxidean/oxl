@@ -1263,6 +1263,12 @@ fn xty_call(g: mut G, f: ref parser.Node, args: ref parser.NList) -> int {
                     return check.ti(g.ck, check.k_own(), st)
                 }
             }
+            if len(check.ty_str(a)) > 0 {
+                // `new([]T)`-style type literals — the checker types
+                // them `own T`; xty() on a Ty node would collapse to
+                // `own unk` and mis-lower every downstream use
+                return check.ti(g.ck, check.k_own(), gty(g, a))
+            }
             at := xty(g, a)
             return check.ti(g.ck, check.k_own(), at)
         }
@@ -2187,14 +2193,23 @@ fn gdefer(g: mut G, call: own parser.Node) {
                 i := 0
                 al := args
                 for al != nil {
-                    t := xty(g, al.v)
-                    an := "_da" + itoa(di) + "_" + itoa(i)
-                    v := gx(g, al.v)
-                    wln(g, "    " + gcty(g, t) + " " + vname(an) + " = " + v + ";")
-                    check.env_bind(g.env, an, t)
-                    nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
-                    i = i + 1
-                    al = al.next
+                    if len(check.ty_str(al.v)) > 0 {
+                        // type operand (`defer new([]T)`) — not a
+                        // runtime value: keep the node verbatim,
+                        // nothing to eval or capture
+                        nargs = parser.ncons(al.v, nargs)
+                        i = i + 1
+                        al = al.next
+                    } else {
+                        t := xty(g, al.v)
+                        an := "_da" + itoa(di) + "_" + itoa(i)
+                        v := gx(g, al.v)
+                        wln(g, "    " + gcty(g, t) + " " + vname(an) + " = " + v + ";")
+                        check.env_bind(g.env, an, t)
+                        nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
+                        i = i + 1
+                        al = al.next
+                    }
                 }
                 rewritten = new(parser.Node.Call{f: f, args: dnrev(nargs)})
             } else {
@@ -3193,6 +3208,14 @@ fn gcall(g: mut G, f: ref parser.Node, args: ref parser.NList) -> str {
             if collections.map_has(g.ck.structs, q) && !gev(g, q).ok {
                 return "({ struct o_s_" + cname(q) + " *_nb = rt_alloc_own(sizeof(struct o_s_" + cname(q) + ")); __builtin_memset(_nb, 0, sizeof(struct o_s_" + cname(q) + ")); _nb; })"
             }
+        }
+        // `new(<type literal>)` — `new([]T)` arrives as Node.Ty; a
+        // zeroed box is the empty aggregate (zeroed RtSlice header =
+        // the empty slice)
+        if len(check.ty_str(args.v)) > 0 {
+            npt := check.ty_parse(g.ck, check.ty_str(args.v))
+            nct := gcty(g, npt)
+            return "({ " + nct + " *_nb = rt_alloc_own(sizeof(" + nct + ")); __builtin_memset(_nb, 0, sizeof(" + nct + ")); _nb; })"
         }
         // new(slice) — deep-copy header+backing to heap so the own
         // slice can outlive the scope arena (seed emit mirrors)

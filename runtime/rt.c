@@ -2753,6 +2753,12 @@ RtSlice *rt_slice_own(RtSlice s, int64_t esz) {
     return b;
 }
 
+/* native-lane spelling: aggregates pass by pointer there — forward to
+ * the by-value form so both lanes share the one implementation. */
+RtSlice *rt_slice_ownp(RtSlice *s, int64_t esz) {
+    return rt_slice_own(*s, esz);
+}
+
 /* release an own slice: the backing block (via base — a resliced
  * slice's ptr is interior and can't reach the header) then the box.
  * base==NULL means the backing isn't an rt_own block — nothing to do

@@ -3412,15 +3412,24 @@ fn ldefer(g: mut G, call: own parser.Node) {
                 ai := 0
                 al := args
                 for al != nil {
-                    t := xty(g, al.v)
-                    an := "_da" + itoa(di) + "_" + itoa(ai)
-                    v := lx(g, al.v)
-                    v = lconv_v(g, al.v, v, t)
-                    sp := lbind(g, an, t)
-                    lstore(g, lty(g, t), v, sp)
-                    nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
-                    ai = ai + 1
-                    al = al.next
+                    if len(check.ty_str(al.v)) > 0 {
+                        // type operand (`defer new([]T)`) — not a
+                        // runtime value: keep the node verbatim,
+                        // nothing to eval or capture
+                        nargs = parser.ncons(al.v, nargs)
+                        ai = ai + 1
+                        al = al.next
+                    } else {
+                        t := xty(g, al.v)
+                        an := "_da" + itoa(di) + "_" + itoa(ai)
+                        v := lx(g, al.v)
+                        v = lconv_v(g, al.v, v, t)
+                        sp := lbind(g, an, t)
+                        lstore(g, lty(g, t), v, sp)
+                        nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
+                        ai = ai + 1
+                        al = al.next
+                    }
                 }
                 rewritten = new(parser.Node.Call{f: f, args: dnrev(nargs)})
             } else {
@@ -4127,6 +4136,15 @@ fn lcall(g: mut G, f: ref parser.Node, args: ref parser.NList) -> str {
                 lstore(g, sty, "zeroinitializer", p)
                 return p
             }
+        }
+        // `new(<type literal>)` — `new([]T)` arrives as Node.Ty; a
+        // zeroed box is the empty aggregate
+        if len(check.ty_str(args.v)) > 0 {
+            npt := check.ty_parse(g.ck, check.ty_str(args.v))
+            nct := lty(g, npt)
+            np := lcallrt(g, "ptr", "rt_alloc_own", "i64 " + lsizeof(g, npt))
+            lstore(g, nct, "zeroinitializer", np)
+            return np
         }
         st2 := xty(g, args.v)
         if tyk(g, st2) == check.k_slice() {

@@ -206,19 +206,22 @@ fn (h mut Md5) write(b: []byte) -> [int, err] {
         h.buf = push(h.buf, b[i])
         i = i + 1
     }
-    for len(h.buf) >= 64 {
-        compress(h.st, h.buf, 0)
-        // drain the block in place — h.buf[64:] reslicing would
-        // advance ptr and shrink cap each block, forcing an
-        // own-backing regrow on every write (#373)
-        n := len(h.buf) - 64
-        j := 0
-        for j < n {
-            h.buf[j] = h.buf[j + 64]
-            j = j + 1
-        }
-        h.buf = h.buf[0:n]
+    // advance through full blocks in place — the old h.buf[64:]
+    // reslice shrank cap each block and forced an own-backing regrow
+    // per write (#373), and a per-block byte move goes quadratic on
+    // large writes. One tail move keeps the backing and stays linear.
+    off := 0
+    for off + 64 <= len(h.buf) {
+        compress(h.st, h.buf, off)
+        off = off + 64
     }
+    n := len(h.buf) - off
+    j := 0
+    for j < n {
+        h.buf[j] = h.buf[off + j]
+        j = j + 1
+    }
+    h.buf = h.buf[0:n]
     return len(b), nil
 }
 

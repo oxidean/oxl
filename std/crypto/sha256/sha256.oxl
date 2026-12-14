@@ -207,7 +207,16 @@ fn (s mut Sha) write(b: []byte) -> [int, err] {
     }
     for len(s.buf) >= 64 {
         compress(s.st, s.buf, 0)
-        s.buf = s.buf[64:]
+        // drain the block in place — s.buf[64:] reslicing would
+        // advance ptr and shrink cap each block, forcing an
+        // own-backing regrow on every write (#373)
+        n := len(s.buf) - 64
+        j := 0
+        for j < n {
+            s.buf[j] = s.buf[j + 64]
+            j = j + 1
+        }
+        s.buf = s.buf[0:n]
     }
     return len(b), nil
 }

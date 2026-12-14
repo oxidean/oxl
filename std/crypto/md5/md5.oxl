@@ -208,7 +208,16 @@ fn (h mut Md5) write(b: []byte) -> [int, err] {
     }
     for len(h.buf) >= 64 {
         compress(h.st, h.buf, 0)
-        h.buf = h.buf[64:]
+        // drain the block in place — h.buf[64:] reslicing would
+        // advance ptr and shrink cap each block, forcing an
+        // own-backing regrow on every write (#373)
+        n := len(h.buf) - 64
+        j := 0
+        for j < n {
+            h.buf[j] = h.buf[j + 64]
+            j = j + 1
+        }
+        h.buf = h.buf[0:n]
     }
     return len(b), nil
 }

@@ -205,10 +205,22 @@ fn (s mut Sha) write(b: []byte) -> [int, err] {
         s.buf = push(s.buf, b[i])
         i = i + 1
     }
-    for len(s.buf) >= 64 {
-        compress(s.st, s.buf, 0)
-        s.buf = s.buf[64:]
+    // advance through full blocks in place — the old s.buf[64:]
+    // reslice shrank cap each block and forced an own-backing regrow
+    // per write (#373), and a per-block byte move goes quadratic on
+    // large writes. One tail move keeps the backing and stays linear.
+    off := 0
+    for off + 64 <= len(s.buf) {
+        compress(s.st, s.buf, off)
+        off = off + 64
     }
+    n := len(s.buf) - off
+    j := 0
+    for j < n {
+        s.buf[j] = s.buf[off + j]
+        j = j + 1
+    }
+    s.buf = s.buf[0:n]
     return len(b), nil
 }
 

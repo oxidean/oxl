@@ -1,6 +1,6 @@
 # Slices — `[]T`
 
-A slice is a 32-byte fat header `{ ptr, len, cap, heap }` passed **by
+A slice is a 40-byte fat header `{ ptr, len, cap, heap, base }` passed **by
 value**. The elements live in a shared backing store; copies of the
 header — including views created by `s[a:b]` — point at the same
 backing. `heap` records the backing's domain: `0` = scope arena,

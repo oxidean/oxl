@@ -1886,7 +1886,7 @@ fn gconv_v(g: mut G, e: ref parser.Node, v: str, want: int) -> str {
     // nil (err-typed) into a slice slot: the zero RtSlice — bare `0`
     // isn't a valid struct initializer (seed conv_v mirrors)
     if got >= 0 && tyk(g, got) == check.k_err() && w >= 0 && tyk(g, w) == check.k_slice() {
-        return "(RtSlice){ 0, 0, 0, 0 }"
+        return "(RtSlice){ 0, 0, 0, 0, 0 }"
     }
     // own []T -> []T borrow coercion outside call args (the arg loop
     // derefs via this same arm): own slices are RtSlice* where the
@@ -3065,7 +3065,7 @@ fn gxslice(g: mut G, obj: ref parser.Node, lo: ref parser.Node, hi: ref parser.N
     if hi != nil {
         bv = gx(g, hi)
     }
-    return "({ RtSlice _ms = " + sv + "; int64_t _ma = " + av + "; int64_t _mb = " + bv + "; if (_ma < 0 || _mb < _ma || _mb > _ms.len) rt_trap(10); (RtSlice){ (" + ect + "*)_ms.ptr + _ma, _mb - _ma, _ms.cap - _ma, _ms.heap }; })"
+    return "({ RtSlice _ms = " + sv + "; int64_t _ma = " + av + "; int64_t _mb = " + bv + "; if (_ma < 0 || _mb < _ma || _mb > _ms.len) rt_trap(10); (RtSlice){ (" + ect + "*)_ms.ptr + _ma, _mb - _ma, _ms.cap - _ma, _ms.heap, _ms.base }; })"
 }
 
 // ---------- call emission (seed call) ----------
@@ -3727,7 +3727,7 @@ fn drop_field(g: mut G, acc: str, ft: int) -> str {
         return "    o_drop_" + cname(g.ck.tyv[it].name) + "((int64_t)" + acc + ");\n"
     }
     if ik == check.k_slice() {
-        return "    if (" + acc + ") { rt_free(((RtSlice*)" + acc + ")->ptr); rt_free(" + acc + "); }\n"
+        return "    rt_slice_free((RtSlice*)" + acc + ");\n"
     }
     return "    rt_free((void*)" + acc + ");\n"
 }
@@ -3744,7 +3744,7 @@ fn gemit_drops(g: mut G, ru: int) {
         src = src + "static void o_drop_word(int64_t _v) { rt_free((void*)_v); }\n"
     }
     if g.drop_slice == 1 {
-        src = src + "static void o_drop_slice(int64_t _v) { RtSlice *s = (RtSlice *)_v; if (s) { rt_free(s->ptr); rt_free(s); } }\n"
+        src = src + "static void o_drop_slice(int64_t _v) { rt_slice_free((RtSlice *)_v); }\n"
     }
     i := 0
     for i < len(g.drop_tys) {

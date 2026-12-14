@@ -26,8 +26,8 @@ int64_t abi_probe_eb(int64_t a, int64_t b, int64_t c, int64_t d,
     return a + b + c + d + e + s.n * 1000;
 }
 
-/* RtSlice {ptr, len, cap, heap} of i64 elements: every field rides
- * the encoding, and the element walk catches a ptr-field drift. */
+/* RtSlice {ptr, len, cap, heap, base} of i64 elements: every field
+ * rides the encoding, and the element walk catches a ptr-field drift. */
 int64_t abi_slice_len(RtSlice s) { return s.len; }
 int64_t abi_slice_cap(RtSlice s) { return s.cap; }
 int64_t abi_slice_heap(RtSlice s) { return s.heap; }
@@ -39,7 +39,7 @@ int64_t abi_slice_sum(RtSlice s) {
     return t;
 }
 
-/* >16B aggregate return: clang lowers a 32-byte RtSlice through the
+/* >16B aggregate return: clang lowers a 40-byte RtSlice through the
  * hidden sret pointer (x8 on arm64, rdi slot on SysV); an IR call site
  * spelled as a direct %RtSlice return expects x0-x3 registers instead
  * and the callee stores its result through garbage. The returned
@@ -48,7 +48,7 @@ RtSlice abi_ret_slice(int64_t n) {
     static int64_t backing[8];
     for (int64_t i = 0; i < n && i < 8; i++)
         backing[i] = i * 7;
-    RtSlice s = { backing, n, n, 0 };
+    RtSlice s = { backing, n, n, 0, 0 };
     return s;
 }
 

@@ -1134,10 +1134,10 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         sv := limm(lx, sz, w64())
         o3 := lop(k_call())
         o3.s = "rt_mkslice"
-        // RtSlice is a 32-byte {ptr,len,cap,heap} struct — the sret
+        // RtSlice is a 40-byte {ptr,len,cap,heap,base} struct — the sret
         // slot leads v[0] like user aggregate calls; the LIR view
         // keeps {ptr,len,cap}. dst stays unset (see itoa above)
-        sl3 := lnewslot(lx, 32)
+        sl3 := lnewslot(lx, 40)
         d2 := lslotaddr(lx, sl3)
         o3.v = push(mkslice(int, 0), d2)
         o3.v = push(o3.v, n)
@@ -2512,12 +2512,16 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
     o.b = lov
     lemit(lx, o)
     hp := lload(lx, ob, 24, w64())
-    sl := lnewslot(lx, 32)
+    // the view keeps the parent's own-block anchor at +32 — an own
+    // slice resliced then dropped must still reach the block start
+    hbase := lload(lx, ob, 32, w64())
+    sl := lnewslot(lx, 40)
     a := lslotaddr(lx, sl)
     lstore(lx, a, 0, np, w64())
     lstore(lx, a, 8, nl, w64())
     lstore(lx, a, 16, nc, w64())
     lstore(lx, a, 24, hp, w64())
+    lstore(lx, a, 32, hbase, w64())
     return a
 }
 
@@ -2683,7 +2687,7 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
     }
     nv := limm(lx, n, w64())
     sv := limm(lx, esz, w64())
-    sl := lnewslot(lx, 32)
+    sl := lnewslot(lx, 40)
     a := lslotaddr(lx, sl)
     o := lop(k_call())
     o.s = "rt_mkslice"

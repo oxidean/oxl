@@ -2173,6 +2173,9 @@ export function rt_alloc_own(n) {
   return new Uint8Array(Number(n))
 }
 export function rt_free(obj) {}
+/* boxed own-slice free — the C lane releases the block base + box;
+ * here the {v: slice} box and its backing are plain GC objects */
+export function rt_slice_free(s) {}
 
 /* ---------------- ffi pre-fill (semantic names) ---------------- */
 
@@ -2194,6 +2197,7 @@ export function rt_free(obj) {}
     rt_str_free,
     rt_str_cmp,
     rt_free,
+    rt_slice_free,
     rt_chan_is_closed,
     rt_now,
     rt_now_ms,

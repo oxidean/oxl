@@ -7,6 +7,8 @@ import "std/hash"
 
 import "std/slices"
 
+extern fn rt_slice_free(s: own []byte)
+
 /// Hmac is an incremental HMAC state — implements hash.Hash.
 struct Hmac {
     inner: hash.Hash,
@@ -38,6 +40,7 @@ fn new(hf: fn() -> hash.Hash, key: []byte) -> hash.Hash {
             kb[i] = v
             i = i + 1
         }
+        rt_slice_free(dk) // own digest — dead once kb is populated
     } else {
         for i < len(key) {
             kb[i] = key[i]
@@ -70,7 +73,9 @@ fn (h mut Hmac) sum(b: []byte) -> own []byte {
     h.outer.reset()
     [w1, e1] = h.outer.write(h.opad)
     [w2, e2] = h.outer.write(d[len(b):])
-    return h.outer.sum(d[0:len(b)])
+    out := h.outer.sum(d[0:len(b)])
+    rt_slice_free(d) // own, never escapes — dead after the outer sum
+    return out
 }
 
 fn (h mut Hmac) reset() {

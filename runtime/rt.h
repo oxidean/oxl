@@ -407,6 +407,7 @@ typedef struct {
 RtSlice rt_mkslice(int64_t n, int64_t esz);            /* len==cap==n, zeroed */
 RtSlice rt_slice_push(RtSlice s, int64_t esz, void *v); /* grow + append */
 RtSlice *rt_slice_own(RtSlice s, int64_t esz);          /* deep-copy to heap: own []T */
+RtSlice *rt_slice_ownp(RtSlice *s, int64_t esz);        /* rt_slice_own with pointer arg (native lane) */
 void rt_slice_free(RtSlice *s);                         /* free base+box of an own []T */
 
 /* --- function values (B4): {env, fnptr} fat pair. The callee

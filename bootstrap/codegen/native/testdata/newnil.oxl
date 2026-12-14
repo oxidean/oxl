@@ -1,0 +1,33 @@
+package main
+
+// nil in aggregate contexts + new() box initialization (#376): the C
+// lane emits zero headers for nil slices and copies new()'s value into
+// the box; the native lane's imm-0-as-address and bare rt_alloc_own
+// diverged (wild read / garbage header). Every path here exercised
+// the fix — output must match the C lane byte-for-byte.
+struct Q { d: []byte, n: int }
+
+fn take(s: []int) -> int {
+    return len(s)
+}
+
+fn retn(ok: int) -> []int {
+    if ok == 0 {
+        return nil
+    }
+    return mkslice(int, 9)
+}
+
+fn main() {
+    let t: []int = nil
+    println(len(t))
+    println(take(nil))
+    println(len(retn(0)))
+    println(len(retn(1)))
+    q := Q{d: nil, n: 7}
+    println(q.n)
+    s := new(mkslice(int, 3))
+    println(len(s))
+    _p := new(Q)
+    println(42)
+}

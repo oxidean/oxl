@@ -919,6 +919,44 @@ fn lconv_if(lx: mut L, e: ref parser.Node, v: int, want: int) -> int {
     return lbox(lx, v, got, want)
 }
 
+// a literal `nil` consumed by an aggregate context is a zeroed header
+// slot — never the imm-0 lexpr produces, which lcopy would read as an
+// address (C lane emits a zero header literal). Callers swap v only on
+// their aggregate path, passing the copy size they were about to use.
+fn lnil_agg(lx: mut L, e: ref parser.Node, sz: int, v: int) -> int {
+    if e == nil {
+        return v
+    }
+    nn := ""
+    match e {
+        parser.Node.Name{n} => {
+            nn = n
+        }
+        _ => {
+        }
+    }
+    if nn != "nil" {
+        return v
+    }
+    zs := sz
+    s := lnewslot(lx, zs)
+    a := lslotaddr(lx, s)
+    z := limm(lx, 0, w64())
+    off := 0
+    for off + 8 <= zs {
+        lstore(lx, a, off, z, w64())
+        off = off + 8
+    }
+    if off < zs {
+        zb := limm(lx, 0, w8())
+        for off < zs {
+            lstore(lx, a, off, zb, w8())
+            off = off + 1
+        }
+    }
+    return a
+}
+
 // ---------- builtin calls ----------
 // names that pass straight to rt_<name>(args) unchanged
 fn lbuiltin_passthrough(n: str) -> int {
@@ -1148,22 +1186,53 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         return d2
     }
     if name == "new" {
-        // new(T) -> rt_alloc_own(sizeof(T))
-        sz2 := 8
+        // new(T) -> zeroed own box; new(v) -> box a copy of v. A bare
+        // rt_alloc_own leaks uninit memory: slice values deep-copy
+        // header+backing via rt_slice_ownp (the C lane's rt_slice_own
+        // takes the header by value — the ownp spelling reads it
+        // through a pointer), other aggregates lcopy, scalars store.
+        named := -1
         if args != nil {
             sn := check.callee_name(args.v)
             if len(sn) > 0 {
                 q := check.resolve_named(lx.ck, sn)
                 t := check.ty_parse(lx.ck, q)
                 if t >= 0 {
-                    sz2 = lsize(lx.ck, lsub(lx, t))
+                    named = lsub(lx, t)
                 }
             }
-            if sz2 == 8 {
-                t2 := lty_ty(lx, args.v)
-                if t2 >= 0 {
-                    sz2 = lsize(lx.ck, t2)
+        }
+        if named < 0 && args != nil {
+            vt := lsub(lx, lty_ty(lx, args.v))
+            if vt >= 0 && vt < len(lx.ck.tyv) && lx.ck.tyv[vt].k == check.k_slice() {
+                // own slice — deep-copy header+backing through the
+                // pointer-taking rt_slice_ownp spelling
+                v6 := lexpr(lx, args.v)
+                et2 := ltyi(lx.ck, vt)
+                es2 := lsize(lx.ck, et2)
+                if es2 < 1 {
+                    es2 = 8
                 }
+                se2 := limm(lx, es2, w64())
+                o9 := lop(k_call())
+                o9.s = "rt_slice_ownp"
+                o9.v = push(mkslice(int, 0), v6)
+                o9.v = push(o9.v, se2)
+                o9.aux = 1
+                d9 := lnewv(lx, w64())
+                o9.dst = d9
+                lemit(lx, o9)
+                lx.bt = check.tk(lx.ck, check.k_own())
+                return d9
+            }
+        }
+        sz2 := 8
+        if named >= 0 {
+            sz2 = lsize(lx.ck, named)
+        } else if args != nil {
+            t2 := lty_ty(lx, args.v)
+            if t2 >= 0 {
+                sz2 = lsize(lx.ck, t2)
             }
         }
         if sz2 < 8 {
@@ -1177,6 +1246,34 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         d3 := lnewv(lx, w64())
         o4.dst = d3
         lemit(lx, o4)
+        if named >= 0 {
+            // new(T) — the C lane memsets the box; write the zeros
+            z4 := limm(lx, 0, w64())
+            off4 := 0
+            for off4 + 8 <= sz2 {
+                lstore(lx, d3, off4, z4, w64())
+                off4 = off4 + 8
+            }
+            if off4 < sz2 {
+                z4b := limm(lx, 0, w8())
+                for off4 < sz2 {
+                    lstore(lx, d3, off4, z4b, w8())
+                    off4 = off4 + 1
+                }
+            }
+        } else if args != nil {
+            // new(v) — copy the value into the box: scalars store,
+            // aggregates lcopy
+            vt2 := lsub(lx, lty_ty(lx, args.v))
+            w4 := lw(lx.ck, vt2)
+            v4 := lexpr(lx, args.v)
+            if w4 > 0 {
+                lstore(lx, d3, 0, v4, w4)
+            } else {
+                v4 = lnil_agg(lx, args.v, sz2, v4)
+                lcopy(lx, d3, v4, sz2)
+            }
+        }
         lx.bt = check.tk(lx.ck, check.k_own())
         return d3
     }
@@ -2183,6 +2280,9 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                     wt = check.subst_ty(lx.ck, wt, bind)
                 }
                 v9 = lconv_if(lx, al.v, v9, wt)
+                if lw(lx.ck, wt) == 0 {
+                    v9 = lnil_agg(lx, al.v, lsize(lx.ck, wt), v9)
+                }
                 wl = wl.next
                 // extern fns take aggregates by SysV value — the
                 // slot-addr arg expands to its w64 fields (internal
@@ -2584,6 +2684,7 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                 off = 8 + lfioff(lx.ck, vfields, pi)
             }
             v = lconv_if(lx, valn, v, ft2)
+            v = lnil_agg(lx, valn, lsize(lx.ck, ft2), v)
             fw2 := lw(lx.ck, ft2)
             if fw2 == 0 {
                 fa2 := a
@@ -2625,6 +2726,7 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                     ftv = lty(lx, val)
                 }
                 v2 = lconv_if(lx, val, v2, ftv)
+                v2 = lnil_agg(lx, val, lsize(lx.ck, ftv), v2)
                 fw := lw(lx.ck, ftv)
                 if fw == 0 {
                     // aggregate field — copy bytes at the field offset
@@ -2703,6 +2805,9 @@ fn lexpr_list(lx: mut L, items: ref parser.NList) -> int {
     il = items
     for il != nil {
         v := lexpr(lx, il.v)
+        if fw == 0 {
+            v = lnil_agg(lx, il.v, esz, v)
+        }
         iv := limm(lx, i, w64())
         sv2 := limm(lx, esz, w64())
         sc := lnewv(lx, w64())
@@ -3052,6 +3157,7 @@ fn lmatch_body(lx: mut L, body: ref parser.Node, dst: int, dstw: int, rtsz: int)
                             parser.Node.ExprStmt{e} => {
                                 v0 := lexpr(lx, e)
                                 if dstw == 0 {
+                                    v0 = lnil_agg(lx, e, rtsz, v0)
                                     lcopy(lx, dst, v0, rtsz)
                                 } else {
                                     lmov(lx, dst, v0, dstw)
@@ -3071,6 +3177,7 @@ fn lmatch_body(lx: mut L, body: ref parser.Node, dst: int, dstw: int, rtsz: int)
         }
         v := lexpr(lx, body)
         if dstw == 0 {
+            v = lnil_agg(lx, body, rtsz, v)
             lcopy(lx, dst, v, rtsz)
         } else {
             lmov(lx, dst, v, dstw)
@@ -3486,6 +3593,7 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                         w2 := lw(lx.ck, t)
                         if w2 == 0 {
                             v = lconv_if(lx, val, v, t)
+                            v = lnil_agg(lx, val, lsize(lx.ck, t), v)
                             lcopy(lx, a, v, lsize(lx.ck, t))
                         } else {
                             lstore(lx, a, 0, v, w2)
@@ -3508,6 +3616,7 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                     w3 := lw(lx.ck, lty(lx, target))
                     if w3 == 0 {
                         v2 = lconv_if(lx, val, v2, lty(lx, target))
+                        v2 = lnil_agg(lx, val, lsize(lx.ck, lty(lx, target)), v2)
                         lcopy(lx, a2, v2, lsize(lx.ck, lty(lx, target)))
                     } else {
                         lstore(lx, a2, 0, v2, w3)
@@ -3572,6 +3681,11 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                     // concrete value into an iface return — box first;
                     // the ret then carries the pair's address
                     v = lconv_if(lx, vl.v, v, lx.fret1)
+                }
+                if vi == 0 && lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) && lw(lx.ck, lx.fret1) == 0 {
+                    // aggregate return — `return nil` carries a zeroed
+                    // header slot, not the imm-0 lexpr emits
+                    v = lnil_agg(lx, vl.v, lsize(lx.ck, lx.fret1), v)
                 }
                 o4.v = push(o4.v, v)
                 if vi == 0 && lx.f.retk == 2 && vl.next == nil {
@@ -3663,6 +3777,7 @@ fn lstmt_let(lx: mut L, name: str, ty: ref parser.Node, init: ref parser.Node) {
     a2 := lslotaddr(lx, s2)
     v3 := lexpr(lx, init)
     v3 = lconv_if(lx, init, v3, t)
+    v3 = lnil_agg(lx, init, lsize(lx.ck, t), v3)
     lcopy(lx, a2, v3, lsize(lx.ck, t))
     lbind(lx, name, t, s2, 1)
 }

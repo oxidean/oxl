@@ -480,10 +480,24 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
     if n == "new" {
         // own<T> — a bare k_own would strip to t_unk under ldt, so
         // field/method resolution on `new(T)` receivers fell through
-        // to the fn-field arm (indirect call through offset +0)
-        et := lmkslice_elem(lx, args)
-        if et >= 0 {
-            return check.ti(lx.ck, check.k_own(), et)
+        // to the fn-field arm (indirect call through offset +0). T
+        // comes from the operand form: registered struct names (enum
+        // variants excluded — `E.V` is a value) and type literals
+        // name types; every other operand is a value expression —
+        // lmkslice_elem can't decide this (it ty_parse's any Name,
+        // interning unknown names to k_unk + a spurious diag).
+        if args != nil {
+            na := args.v
+            nan := check.callee_name(na)
+            if len(nan) > 0 {
+                nrn := check.resolve_named(lx.ck, nan)
+                if collections.map_has(lx.ck.structs, nrn) && check.enum_variant(lx.ck, nrn) < 0 {
+                    return check.ti(lx.ck, check.k_own(), lsub(lx, check.tn(lx.ck, check.k_struct(), nrn)))
+                }
+            } else if len(check.ty_str(na)) > 0 {
+                return check.ti(lx.ck, check.k_own(), lsub(lx, check.ty_parse(lx.ck, check.ty_str(na))))
+            }
+            return check.ti(lx.ck, check.k_own(), lty(lx, na))
         }
         return check.tk(lx.ck, check.k_own())
     }
@@ -1195,15 +1209,24 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         if args != nil {
             sn := check.callee_name(args.v)
             if len(sn) > 0 {
-                q := check.resolve_named(lx.ck, sn)
-                t := check.ty_parse(lx.ck, q)
-                if t >= 0 {
-                    named = lsub(lx, t)
+                // the checker's type-form rule: a registered struct
+                // name minus enum variants is a type operand
+                // (`new(E.V)` is a variant value); every other name
+                // is a value expression. ty_parse can't decide it —
+                // unknown names intern to nonnegative k_unk handles.
+                rn := check.resolve_named(lx.ck, sn)
+                if collections.map_has(lx.ck.structs, rn) && check.enum_variant(lx.ck, rn) < 0 {
+                    named = lsub(lx, check.tn(lx.ck, check.k_struct(), rn))
                 }
+            } else if len(check.ty_str(args.v)) > 0 {
+                // type-literal operand — `new([]T)`: a zeroed box is
+                // the empty aggregate (zeroed RtSlice header = the
+                // empty slice)
+                named = lsub(lx, check.ty_parse(lx.ck, check.ty_str(args.v)))
             }
         }
         if named < 0 && args != nil {
-            vt := lsub(lx, lty_ty(lx, args.v))
+            vt := lsub(lx, lty(lx, args.v))
             if vt >= 0 && vt < len(lx.ck.tyv) && lx.ck.tyv[vt].k == check.k_slice() {
                 // own slice — deep-copy header+backing through the
                 // pointer-taking rt_slice_ownp spelling
@@ -1230,10 +1253,7 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         if named >= 0 {
             sz2 = lsize(lx.ck, named)
         } else if args != nil {
-            t2 := lty_ty(lx, args.v)
-            if t2 >= 0 {
-                sz2 = lsize(lx.ck, t2)
-            }
+            sz2 = lsize(lx.ck, lsub(lx, lty(lx, args.v)))
         }
         if sz2 < 8 {
             sz2 = 8
@@ -1264,7 +1284,7 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         } else if args != nil {
             // new(v) — copy the value into the box: scalars store,
             // aggregates lcopy
-            vt2 := lsub(lx, lty_ty(lx, args.v))
+            vt2 := lsub(lx, lty(lx, args.v))
             w4 := lw(lx.ck, vt2)
             v4 := lexpr(lx, args.v)
             if w4 > 0 {
@@ -2684,9 +2704,9 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                 off = 8 + lfioff(lx.ck, vfields, pi)
             }
             v = lconv_if(lx, valn, v, ft2)
-            v = lnil_agg(lx, valn, lsize(lx.ck, ft2), v)
             fw2 := lw(lx.ck, ft2)
             if fw2 == 0 {
+                v = lnil_agg(lx, valn, lsize(lx.ck, ft2), v)
                 fa2 := a
                 if off > 0 {
                     fa2 = lnewv(lx, w64())
@@ -2726,9 +2746,9 @@ fn lexpr_lit(lx: mut L, obj: ref parser.Node, fields: ref parser.NList) -> int {
                     ftv = lty(lx, val)
                 }
                 v2 = lconv_if(lx, val, v2, ftv)
-                v2 = lnil_agg(lx, val, lsize(lx.ck, ftv), v2)
                 fw := lw(lx.ck, ftv)
                 if fw == 0 {
+                    v2 = lnil_agg(lx, val, lsize(lx.ck, ftv), v2)
                     // aggregate field — copy bytes at the field offset
                     // (was dropped at the slot base, clobbering field 0)
                     fa := a

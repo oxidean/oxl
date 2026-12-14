@@ -4128,6 +4128,15 @@ fn lcall(g: mut G, f: ref parser.Node, args: ref parser.NList) -> str {
                 return p
             }
         }
+        // `new(<type literal>)` — `new([]T)` arrives as Node.Ty; a
+        // zeroed box is the empty aggregate
+        if len(check.ty_str(args.v)) > 0 {
+            npt := check.ty_parse(g.ck, check.ty_str(args.v))
+            nct := lty(g, npt)
+            np := lcallrt(g, "ptr", "rt_alloc_own", "i64 " + lsizeof(g, npt))
+            lstore(g, nct, "zeroinitializer", np)
+            return np
+        }
         st2 := xty(g, args.v)
         if tyk(g, st2) == check.k_slice() {
             el := tyi(g, st2)

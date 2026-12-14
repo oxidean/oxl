@@ -6334,6 +6334,17 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                         return ti(ck, k_own(), tn(ck, k_struct(), sn))
                     }
                 }
+                // type-literal operand — `new([]T)`: ty_str yields
+                // text for Node.Ty args only; Name and Field args
+                // resolved through the struct-or-value rule above
+                nts := ty_str(a)
+                if len(nts) > 0 {
+                    npt := ty_parse(ck, nts)
+                    if ty_carries_vbound(ck, npt) {
+                        diag(ck, "check", "`new` on `reflect.Value` — scope-bound handles may not be stored in heap shapes")
+                    }
+                    return ti(ck, k_own(), npt)
+                }
                 t := expr(ck, a, env)
                 nt := ck.et
                 rt := ti(ck, k_own(), t)

@@ -7,6 +7,12 @@ package main
 // the fix — output must match the C lane byte-for-byte.
 struct Q { d: []byte, n: int }
 
+struct R { p: own int, v: int }
+
+struct W { v: int }
+
+enum Kind { A, B{n: int} }
+
 fn take(s: []int) -> int {
     return len(s)
 }
@@ -30,4 +36,55 @@ fn main() {
     println(len(s))
     _p := new(Q)
     println(42)
+    // scalar own field initialized to nil stores a null pointer, not
+    // a materialized slot address (lnil_agg is aggregate-only)
+    r := R{p: nil, v: 11}
+    println(r.v)
+    if r.p == nil {
+        println(1)
+    } else {
+        println(0)
+    }
+    // `new` on a value name copies the value — a bare name must not
+    // be misclassified as a type operand and zero-boxed
+    w := W{v: 7}
+    pw := new(w)
+    println(pw.v)
+    x := 7
+    px := new(x)
+    if px != nil {
+        println(3)
+    } else {
+        println(0)
+    }
+    // scalar literal: store the value, never lcopy from it as an
+    // address (old code read memory at literal 42)
+    pv := new(42)
+    if pv != nil {
+        println(4)
+    } else {
+        println(0)
+    }
+    // type-literal operand: zeroed RtSlice header is the empty slice
+    ps := new([]int)
+    println(len(ps))
+    // enum-variant value through `new`: the box carries the tagged
+    // payload — match reads it back through the own handle
+    e := Kind.B{n: 5}
+    pe := new(e)
+    match pe {
+        Kind.B{n} => {
+            println(n)
+        }
+        _ => {
+            println(0)
+        }
+    }
+    // struct name still zero-boxes; the own field reads null
+    pp := new(R)
+    if pp.p == nil {
+        println(2)
+    } else {
+        println(0)
+    }
 }

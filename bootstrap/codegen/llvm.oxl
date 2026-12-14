@@ -4836,6 +4836,7 @@ fn lemit_drops(g: mut G) {
                                 // is interior and can't reach the hdr
                                 lrtuse(g, "rt_slice_free")
                                 body = body + "  call void @rt_slice_free(ptr %fw" + itoa(vi) + "_" + itoa(fi) + ")\n"
+                                body = body + "  br label %c" + itoa(vi) + "_" + itoa(fi) + "d\nc" + itoa(vi) + "_" + itoa(fi) + "d:\n"
                             } else {
                                 body = body + "  call void @rt_free(ptr %fw" + itoa(vi) + "_" + itoa(fi) + ")\n"
                                 body = body + "  br label %c" + itoa(vi) + "_" + itoa(fi) + "d\nc" + itoa(vi) + "_" + itoa(fi) + "d:\n"

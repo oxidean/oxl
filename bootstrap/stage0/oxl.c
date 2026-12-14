@@ -48825,6 +48825,7 @@ void o_f_codegen_lemit_drops(struct o_s_codegen_G* g) {
     } else     if ((ik == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     o_f_codegen_lrtuse(g, rt_str_lit("rt_slice_free"));
     body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(body, rt_str_lit("  call void @rt_slice_free(ptr %fw")), rt_itoa(vi)), rt_str_lit("_")), rt_itoa(fi)), rt_str_lit(")\n"));
+    body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(body, rt_str_lit("  br label %c")), rt_itoa(vi)), rt_str_lit("_")), rt_itoa(fi)), rt_str_lit("d\nc")), rt_itoa(vi)), rt_str_lit("_")), rt_itoa(fi)), rt_str_lit("d:\n"));
     } else {
     body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(body, rt_str_lit("  call void @rt_free(ptr %fw")), rt_itoa(vi)), rt_str_lit("_")), rt_itoa(fi)), rt_str_lit(")\n"));
     body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(body, rt_str_lit("  br label %c")), rt_itoa(vi)), rt_str_lit("_")), rt_itoa(fi)), rt_str_lit("d\nc")), rt_itoa(vi)), rt_str_lit("_")), rt_itoa(fi)), rt_str_lit("d:\n"));

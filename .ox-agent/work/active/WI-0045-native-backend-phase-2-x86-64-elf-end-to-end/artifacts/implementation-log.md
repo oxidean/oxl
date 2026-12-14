@@ -324,3 +324,6 @@ All findings verified real and fixed in one batch:
   sretfwd/fixarith/strcat5/fixfmod all run correct, full run.sh
   ALL TESTS PASSED
 - Pending: CI on this head → dispositions + resolve → merge #362
+- ec7d05e pushed: all 10 threads resolved, dispositions posted,
+  @coderabbitai review re-triggered (hourly allowance may delay it —
+  substitute path stands); CI running on ec7d05e.

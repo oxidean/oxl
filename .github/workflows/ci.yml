@@ -146,6 +146,31 @@ jobs:
             cmp "natobj/natobj-ubuntu-latest/$f" "natobj/natobj-macos-latest/$f" || exit 1
           done
 
+  # vsix packaging smoke — the release `editors` job runs `vsce package`,
+  # which validates @types/vscode <= engines.vscode; nothing else exercised
+  # it, so a dependabot types bump only surfaced at release (#381). Runs the
+  # same steps as release's build-vsix minus the tag version stamp.
+  editors-vsix:
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          # vsce 4.x requires Node >= 22
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - name: build vsix
+        run: |
+          set -eu
+          cd editors/vscode
+          npm ci --no-audit --no-fund
+          node build.mjs
+          cp ../../LICENSE LICENSE
+          npx --yes @vscode/vsce@4.1.0 package --no-dependencies --out /tmp/oxl-language.vsix
+
   # Commit-message gate (see scripts/commit-check.sh): SemVer-prefix
   # grammar on subjects + no-AI-attribution scan, on the PR's commit
   # range and title. Push events lint the pushed range except branch

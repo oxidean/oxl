@@ -6308,6 +6308,9 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
         }
         if qn == "new" {
             if args != nil {
+                if args.next != nil {
+                    diag(ck, "type", "`new` takes exactly one operand")
+                }
                 a := args.v
                 // `new(T)` — the seed's arg is a flattened Ident, so a
                 // qualified `pkg.T` arrives here as Node.Field; flatten

@@ -87,4 +87,20 @@ fn main() {
     } else {
         println(0)
     }
+    // bare variant operand: `new(Kind.A)` boxes the unit-variant value —
+    // tag-only slot, no payload fields
+    pa := new(Kind.A)
+    match pa {
+        Kind.A => {
+            println(6)
+        }
+        _ => {
+            println(0)
+        }
+    }
+    // reslice operand: `s[0:2]` is a []int value (the checker strips
+    // own) — the box deep-copies the window's header+backing
+    s2 := new(mkslice(int, 3))
+    p2 := new(s2[0:2])
+    println(len(p2))
 }

@@ -330,7 +330,9 @@ fn lty(lx: mut L, e: ref parser.Node) -> int {
         parser.Node.Lit{obj} => lty_lit(lx, obj)
         parser.Node.As{ty} => lty_as(lx, ty)
         parser.Node.Index{obj} => lty_elem(lx, obj)
-        parser.Node.Slice{obj} => lty(lx, obj)
+        // reslice type rule mirrors the checker: a slice yields itself,
+        // an own/ref/mut-wrapped slice yields its inner []T
+        parser.Node.Slice{obj} => ldt(lx.ck, lty(lx, obj))
         parser.Node.Bin{op, l, r} => lty_bin(lx, op, l, r)
         parser.Node.Un{op, e} => lty_un(lx, op, e)
         parser.Node.Match{e, arms} => lty_match(lx, e, arms)
@@ -497,7 +499,9 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
             } else if len(check.ty_str(na)) > 0 {
                 return check.ti(lx.ck, check.k_own(), lsub(lx, check.ty_parse(lx.ck, check.ty_str(na))))
             }
-            return check.ti(lx.ck, check.k_own(), lty(lx, na))
+            // lsub like the emit arm — a generic call site binds the
+            // operand's element type through lx.subst
+            return check.ti(lx.ck, check.k_own(), lsub(lx, lty(lx, na)))
         }
         return check.tk(lx.ck, check.k_own())
     }
@@ -509,7 +513,21 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
 
 fn lty_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
     ot := ldt(lx.ck, lty(lx, obj))
-    if ot < 0 || ot >= len(lx.ck.tyv) {
+    if ot < 0 || ot >= len(lx.ck.tyv) || lx.ck.tyv[ot].k == check.k_unk() {
+        // `E.B` bare variant value — callee_name joins Name/Field
+        // paths; a variant's type is the enclosing enum
+        cn := check.callee_name(obj)
+        if len(cn) > 0 {
+            q := check.resolve_named(lx.ck, cn + "." + name)
+            if check.enum_variant(lx.ck, q) >= 0 {
+                en := q
+                p := llastdot(q)
+                if p >= 0 {
+                    en = substr(q, 0, p)
+                }
+                return check.tn(lx.ck, check.k_enum(), en)
+            }
+        }
         return check.t_unk(lx.ck)
     }
     fl := lsfields(lx.ck, ot)
@@ -2507,6 +2525,28 @@ fn lexpr_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
                 o233.s = "fn:" + q
                 lemit(lx, o233)
                 return g
+            }
+            if check.enum_variant(lx.ck, q) >= 0 {
+                // bare variant value `E.B` — same shape as the `E.B{}`
+                // literal: tag word at +0, payload bytes untouched
+                en := q
+                vn := q
+                p := llastdot(q)
+                if p >= 0 {
+                    en = substr(q, 0, p)
+                    vn = substr(q, p + 1, len(q))
+                }
+                et := check.tn(lx.ck, check.k_enum(), en)
+                levar(lx, et, vn)
+                vi := lx.evi
+                if vi < 0 {
+                    vi = 0
+                }
+                es := lnewslot(lx, lsize(lx.ck, et))
+                ea := lslotaddr(lx, es)
+                tv := limm(lx, vi, w32())
+                lstore(lx, ea, 0, tv, w32())
+                return ea
             }
         }
     }

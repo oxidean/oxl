@@ -2193,14 +2193,23 @@ fn gdefer(g: mut G, call: own parser.Node) {
                 i := 0
                 al := args
                 for al != nil {
-                    t := xty(g, al.v)
-                    an := "_da" + itoa(di) + "_" + itoa(i)
-                    v := gx(g, al.v)
-                    wln(g, "    " + gcty(g, t) + " " + vname(an) + " = " + v + ";")
-                    check.env_bind(g.env, an, t)
-                    nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
-                    i = i + 1
-                    al = al.next
+                    if len(check.ty_str(al.v)) > 0 {
+                        // type operand (`defer new([]T)`) — not a
+                        // runtime value: keep the node verbatim,
+                        // nothing to eval or capture
+                        nargs = parser.ncons(al.v, nargs)
+                        i = i + 1
+                        al = al.next
+                    } else {
+                        t := xty(g, al.v)
+                        an := "_da" + itoa(di) + "_" + itoa(i)
+                        v := gx(g, al.v)
+                        wln(g, "    " + gcty(g, t) + " " + vname(an) + " = " + v + ";")
+                        check.env_bind(g.env, an, t)
+                        nargs = parser.ncons(new(parser.Node.Name{n: an, lo: 0, hi: 0}), nargs)
+                        i = i + 1
+                        al = al.next
+                    }
                 }
                 rewritten = new(parser.Node.Call{f: f, args: dnrev(nargs)})
             } else {

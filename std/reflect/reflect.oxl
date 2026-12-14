@@ -710,7 +710,7 @@ fn (v Value) alloc_elem(i: int) -> [Value, err] {
 }
 
 /// set_slice copies the slice header src describes into the slot v
-/// addresses — {ptr,len,cap,heap} land whole, so v's slice then aliases
+/// addresses — {ptr,len,cap,heap,base} land whole, so v's slice then aliases
 /// src's backing (the caller hands the backing's ownership across: it
 /// must be heap-stable, not scope-arena). v must be a mut-derived
 /// SLICE Value and src a SLICE Value over the same descriptor —

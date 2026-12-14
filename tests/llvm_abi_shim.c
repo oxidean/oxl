@@ -39,7 +39,7 @@ int64_t abi_slice_sum(RtSlice s) {
     return t;
 }
 
-/* >16B aggregate return: clang lowers a 32-byte RtSlice through the
+/* >16B aggregate return: clang lowers a 40-byte RtSlice through the
  * hidden sret pointer (x8 on arm64, rdi slot on SysV); an IR call site
  * spelled as a direct %RtSlice return expects x0-x3 registers instead
  * and the callee stores its result through garbage. The returned

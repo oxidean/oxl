@@ -2699,7 +2699,7 @@ OxlStr rt_itoa(int64_t v) {
     return rt_str(p);
 }
 
-/* ---------------- slices ({ptr,len,cap,heap} headers, B3) ----------------
+/* ---------------- slices ({ptr,len,cap,heap,base} headers, B3) ----------------
  * Borrow slices use the scope arena (bulk-freed at scope end); `own`
  * slices get a heap backing via rt_slice_own so the header can escape
  * its scope without dangling. The `heap` flag travels the header so
@@ -3153,7 +3153,7 @@ int64_t rt_stat(OxlStr path, RtSlice *out) {
 /* --- fd-level I/O: the io.Reader/Writer substrate ---
  * Thin veneers over OS fds; oxl sees int handles. -1 on open failure,
  * read/write return byte counts or -1. RtSlice is the natural buffer —
- * `b: []byte` extern args arrive as the {ptr,len,cap,heap} header */
+ * `b: []byte` extern args arrive as the {ptr,len,cap,heap,base} header */
 /* path externs reject embedded NUL — an OxlStr can carry one, and a
  * silent C-string truncation would open/remove the wrong file */
 int64_t rt_open_read(OxlStr path) {
@@ -5587,6 +5587,8 @@ int64_t rt_proc_output(RtSlice argv, RtSlice env, RtSlice *out, RtSlice *errb) {
         }
     }
     int64_t st = child_status(pid);
+    /* base NULL on both: bufcat buffers are xmalloc'd and retained
+     * for the process lifetime — not rt-own blocks, nothing to free */
     out->ptr = ob;  out->len = olen;  out->cap = ocap;  out->heap = 1; out->base = NULL;
     errb->ptr = eb; errb->len = elen; errb->cap = ecap; errb->heap = 1; errb->base = NULL;
     return st;
@@ -5910,7 +5912,7 @@ int64_t rt_desc_alloc(int64_t td) {
 }
 
 /* decode lane for SLICE fields: td is the ELEMENT descriptor — mints
- * a live RtSlice{ptr,len,cap,heap} header + n*elem-size backing on the
+ * a live RtSlice{ptr,len,cap,heap,base} header + n*elem-size backing on the
  * own lane; callers store it per FieldDesc.ptr (rt_field_set_ptr for
  * `own []T`, rt_field_set_slice for inline `[]T`) */
 int64_t rt_desc_alloc_slice(int64_t std, int64_t n) {

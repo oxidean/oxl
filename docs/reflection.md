@@ -90,7 +90,7 @@ Decode mints — the write lane's object constructors, all requiring a
 `own` struct field and yields it writable; `alloc_slice(i, n)` mints
 a live header + `n`-element heap backing for a SLICE field;
 `alloc_elem(i)` mints a nil `[]own T` element slot;
-`set_slice(src)` copies a whole slice header (`{ptr,len,cap,heap}`)
+`set_slice(src)` copies a whole slice header (`{ptr,len,cap,heap,base}`)
 into the slot `v` addresses — this is how a `mut []T` out-param
 takes a callee-grown slice: mint `new(mkslice(T, n))` (an own-lane
 boxed header whose heap backing escapes), fill it through

@@ -270,7 +270,7 @@ fn lsize(g: mut G, t: int) -> int {
         return 16
     }
     if k == check.k_slice() {
-        return 32
+        return 40
     }
     if k == check.k_struct() {
         if collections.map_has(g.ck.structs, g.ck.tyv[t].name) {
@@ -488,7 +488,7 @@ fn laggt(g: mut G) -> int {
 // sites; 0 marks a scalar/other type the ABI rules leave alone
 fn lagsz(tyn: str) -> int {
     if tyn == "%RtSlice" {
-        return 32
+        return 40
     }
     if tyn == "%OxlStr" || tyn == "%RtFnv" || tyn == "%RtIface" {
         return 16
@@ -4752,11 +4752,12 @@ fn ldrop_field(g: mut G, p: str, ft: int) {
     it := tyi(g, ft)
     ik := tyk(g, it)
     if ik == check.k_struct() || ik == check.k_enum() {
-        g.ldrp = push(g.ldrp, "  %w = load ptr, ptr " + p + "\n  call void @o_drop_" + cname(g.ck.tyv[it].name) + "(i64 %w64)\n")
+        g.ldrp = push(g.ldrp, "  %w = load ptr, ptr " + p + "\n  %w64 = ptrtoint ptr %w to i64\n  call void @o_drop_" + cname(g.ck.tyv[it].name) + "(i64 %w64)\n")
         return
     }
     if ik == check.k_slice() {
-        g.ldrp = push(g.ldrp, "  %hs = load ptr, ptr " + p + "\n")
+        lrtuse(g, "rt_slice_free")
+        g.ldrp = push(g.ldrp, "  %hs = load ptr, ptr " + p + "\n  call void @rt_slice_free(ptr %hs)\n")
         return
     }
     g.ldrp = push(g.ldrp, "  %w = load ptr, ptr " + p + "\n  call void @rt_free(ptr %w)\n")

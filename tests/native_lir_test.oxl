@@ -289,19 +289,20 @@ fn test_lir_defer() {
     testing.expect(strings.contains(csout, "call rt_str"), "direct cstr println converts via rt_str")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "defer")
-    // defer captures must snapshot at registration — cstr and
-    // aggregate args would alias a reusable address, so they are
-    // diagnosed (P2) instead of recording a silently-wrong plan;
-    // deferred len on a slice has no rt_len ABI at all
+    // defer captures snapshot at registration — the env is a fresh
+    // malloc and conversion/copies run before rt_defer_push, so cstr,
+    // aggregate, and value-receiver args all lower. Deferred len on a
+    // slice still has no rt_len ABI and bespoke builtins still have no
+    // rt_ symbol — those stay diagnosed.
     dout := native.emit_lir_alloc(ckfx("deferdiag.oxl"), 0, "")
-    testing.expect(!strings.contains(dout, "deferp "), "deferred cstr/aggregate args are diagnosed, not lowered")
-    testing.expect(!strings.contains(dout, "deferp rt_len"), "deferred len on a slice has no rt_len ABI")
-    testing.expect(strings.contains(dout, "defer `println` cstr arg"), "cstr defer arg diagnosed")
-    testing.expect(strings.contains(dout, "defer aggregate arg"), "aggregate defer arg diagnosed")
+    testing.expect(!strings.contains(dout, "deferp "), "defer push ops expanded to rt calls")
+    dcs := fnsub(dout, "fn csarg(")
+    testing.expect(find(dcs, "call rt_str") >= 0 && find(dcs, "call rt_str") < find(dcs, "call rt_defer_push"), "cstr arg converts at registration")
+    testing.expect(strings.contains(dout, "fn csarg$d0(") && strings.contains(dout, "fn aggarg$d0(") && strings.contains(dout, "fn valrecv$d0("), "cstr/aggregate/value-receiver defer thunks emitted")
+    testing.expect(strings.contains(fnsub(dout, "fn valrecv$d0("), "call P.show"), "value-receiver thunk calls the method")
     testing.expect(strings.contains(dout, "defer `len` on non-str arg"), "slice-len defer diagnosed")
-    testing.expect(strings.contains(dout, "defer method call on aggregate value receiver"), "value-receiver defer diagnosed")
     testing.expect(strings.contains(dout, "defer `substr` unsupported"), "bespoke builtin defer diagnosed")
-    testing.expect(countoc(dout, "lir: ") == 5, "exactly the five intentional defer diags")
+    testing.expect(countoc(dout, "lir: ") == 2, "exactly the two remaining defer diags")
     testing.expect(!strings.contains(dout, "verify:"), "deferdiag verify clean")
 }
 
@@ -313,7 +314,7 @@ fn test_lir_layout() {
     testing.expect(strings.contains(out, ".Lstr0 \"a\\nb\""), "decoded string rodata listing")
     testing.expect(strings.contains(out, ".Lstr1 \"a\\tb\\0q\""), "NUL escape preserves following bytes")
     testing.expect(strings.contains(out, "imm %v2, 3 w64"), "decoded string length")
-    testing.expect(strings.contains(out, "imm %v3, 1 w64"), "byte mkslice stride")
+    testing.expect(strings.contains(out, "imm %v2, 1 w64"), "byte mkslice stride")
     bout := fnsub(out, "fn bytes(")
     testing.expect(len(bout) > 0, "bytes fn present")
     testing.expect(preendline(bout, "st [%v", " w8"), "byte element store width")
@@ -430,7 +431,7 @@ fn test_lir_generic_mkslice() {
     if ai >= 0 {
         scoped = substr(scoped, 0, ai)
     }
-    testing.expect(strings.contains(scoped, "imm %v4, 1 w64"), "generic mkslice byte stride")
+    testing.expect(strings.contains(scoped, "imm %v3, 1 w64"), "generic mkslice byte stride")
     testing.expect(stoffw(scoped, "0", "8"), "generic byte element store width")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "generic")

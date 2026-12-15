@@ -1,0 +1,25 @@
+package main
+
+import "std/strings"
+
+// Build a large text in-program, split, count — str-split +
+// allocation pattern without file IO (keeps outputs byte-equal).
+fn main() {
+    n := 10000
+    text := ""
+    i := 0
+    for i < n {
+        text = text + "line" + itoa(i) + " aaa bbb ccc\n"
+        i = i + 1
+    }
+    parts := strings.split(text, " ")
+    total := 0
+    l := parts
+    fields := 0
+    for l != nil {
+        total = total + len(l.v)
+        fields = fields + 1
+        l = l.next
+    }
+    println("fields=" + itoa(fields) + " bytes=" + itoa(total))
+}

@@ -52,3 +52,23 @@ Supporting bindings:
   verifier (`verify_lir`/ADR-0031) is not the enforcement point —
   correctness lives in the analysis itself, with the carve-list
   idiom (loud diag on unhandled) as the fallback shape.
+
+## Amendment (WI-0050 spec, 2026-12-15)
+
+Two sub-decisions recorded while specifying:
+
+- **Verdict placement: checker-side, shared.** One analysis pass
+  in `bootstrap/check` annotates each `Node.For`; all emitting
+  lanes (C/LLVM/native) read the same verdict. Rationale: the
+  checker owns types plus the borrow/alias substrate
+  (`borr_*`/`alias_*`, `node_alias_binds`) — per-lane reanalysis
+  would triple the correctness surface. JS lane ignores (GC).
+- **Call-arg contract: assumed non-retention.** An arena value
+  passed as a call argument is treated as not retained past the
+  call — consistent with the existing scope-bound storage model
+  (scope-bound values may not live in file-scope/heap shapes,
+  check.oxl:4995/7260 family). A callee stashing caller arena
+  pointers was already outside the reclamation guarantee. The
+  remedy for field breakage is the kill-switch flag plus explicit
+  `scope {}`-free idioms; interprocedural retention summaries are
+  the declared breadth follow-up, not a v1 gate.

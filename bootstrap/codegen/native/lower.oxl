@@ -415,6 +415,18 @@ fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         }
         return lsub(lx, sig2.ret1)
     }
+    // `E.V(args)` — a variant ctor types the enclosing enum, the same
+    // shape lty_field/lty_lit mint for the other ctor spellings.
+    // Without it `i := E.V(1)` binds t_unk and every method call on
+    // `i` (`i.kind()`) misses the enum layout.
+    if check.enum_variant(lx.ck, qn) >= 0 {
+        en := qn
+        p := llastdot(qn)
+        if p >= 0 {
+            en = substr(qn, 0, p)
+        }
+        return check.tn(lx.ck, check.k_enum(), en)
+    }
     if lbuiltin_known(name) == 1 {
         return lty_builtin(lx, name, args)
     }
@@ -1664,10 +1676,11 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
         sv := lexpr(lx, args.v)
         pv := lexpr(lx, args.next.v)
         et := lsub(lx, lty(lx, args.next.v))
-        if lw(lx.ck, et) > 0 {
+        ew := lw(lx.ck, et)
+        if ew > 0 {
             ps := lnewslot(lx, 16)
             pa := lslotaddr(lx, ps)
-            lstore(lx, pa, 0, pv, w64())
+            lstore(lx, pa, 0, pv, ew)
             pv = pa
         } else {
             pv = lnil_agg(lx, args.next.v, lsize(lx.ck, et), pv)
@@ -2698,6 +2711,44 @@ fn lexpr_as(lx: mut L, e: ref parser.Node, ty: ref parser.Node) -> int {
             lx.bt = want
             return d
         }
+        // `e as E.V` — tag-checked payload extraction (trap 9 on
+        // mismatch, same code as the C lane's gxas): the tag is a
+        // w32 at +0 and the payload starts at +8 (lvar_ctor layout).
+        // own/ref/mut operands are already the aggregate address.
+        if gk == check.k_enum() && wk2 == check.k_struct() && len(lx.ck.tyv[wdt].name) > 0 {
+            vn := lx.ck.tyv[wdt].name
+            p := llastdot(vn)
+            if p >= 0 {
+                vn = substr(vn, p + 1, len(vn))
+            }
+            levar(lx, got, vn)
+            vi := lx.evi
+            if vi >= 0 {
+                a2 := 0
+                if lw(lx.ck, lty(lx, e)) > 0 {
+                    a2 = lexpr(lx, e)
+                } else {
+                    a2 = laddr(lx, e)
+                }
+                tv := lload(lx, a2, 0, w32())
+                cv2 := lcmpop(lx, "==", tv, limm(lx, vi, w32()))
+                ltrap(lx, cv2, 9)
+                sz := lsize(lx.ck, wdt)
+                s := lnewslot(lx, sz)
+                d := lslotaddr(lx, s)
+                fa := lnewv(lx, w64())
+                oa := lop(k_bin())
+                oa.s = "add"
+                oa.w = w64()
+                oa.dst = fa
+                oa.a = a2
+                oa.b = limm(lx, 8, w64())
+                lemit(lx, oa)
+                lcopy(lx, d, fa, sz)
+                lx.bt = want
+                return d
+            }
+        }
     }
     a2 := lexpr(lx, e)
     w := lw(lx.ck, want)
@@ -2988,6 +3039,22 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                     return lvar_ctor(lx, q0, args)
                 }
             }
+            // `e.kind()` — enum tag accessor: the tag is a w32 at +0
+            // of the aggregate; own/ref/mut operands already ARE the
+            // address (same lw-gate as Field lvalue load)
+            if name == "kind" && args == nil {
+                ot := lty(lx, obj)
+                od := ldt(lx.ck, ot)
+                if od >= 0 && od < len(lx.ck.tyv) && lx.ck.tyv[od].k == check.k_enum() {
+                    a := 0
+                    if lw(lx.ck, ot) > 0 {
+                        a = lexpr(lx, obj)
+                    } else {
+                        a = laddr(lx, obj)
+                    }
+                    return lload(lx, a, 0, w32())
+                }
+            }
         }
         _ => {
         }
@@ -3072,15 +3139,43 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         return lsusp_vcall(lx, f, args, im, midx, iv)
     }
     argv := mkslice(int, 0)
+    // susp-fn park-edge rule: an arg that evaluates a susp call parks
+    // mid-marshal and every pre-park vreg dies — keep the receiver
+    // (iv) and each evaluated arg in frame slots and rebuild argv
+    // post-loop (same rule as lsusp_call's cslot)
+    susp_r := 0
+    if lx.f.susp == 1 {
+        susp_r = 1
+    }
+    ivs := -1
+    w_iv := w64()
+    if susp_r == 1 && iv >= 0 && kind != 3 {
+        if kind == 0 && mobj != nil {
+            w0 := lw(lx.ck, lsub(lx, lty(lx, mobj)))
+            if w0 > 0 {
+                w_iv = w0
+            }
+        }
+        ivs = lnewslot(lx, 8)
+        lstore(lx, lslotaddr(lx, ivs), 0, iv, w_iv)
+    }
     if kind == 0 && iv >= 0 {
         // dotted `x.m(..)` — the receiver is the implicit first arg;
         // lcallee stashed its vreg in cc_iv (kind 0 has no indirect)
-        argv = push(argv, iv)
+        if susp_r == 1 {
+            argv = push(argv, lload(lx, lslotaddr(lx, ivs), 0, w_iv))
+        } else {
+            argv = push(argv, iv)
+        }
     }
     if kind == 1 {
         // pair ABI: iv is the {env, fp} pair's address — env leads
         // argv (the callee reads it as its hidden first param)
-        argv = push(argv, lload(lx, iv, 0, w64()))
+        if susp_r == 1 {
+            argv = push(argv, lload(lx, lload(lx, lslotaddr(lx, ivs), 0, w64()), 0, w64()))
+        } else {
+            argv = push(argv, lload(lx, iv, 0, w64()))
+        }
     }
     al := args
     // vt runs parallel to argv over the arg tail: 0 = normal entry,
@@ -3088,28 +3183,44 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     // slot-addr operand expanded onto the stack by the encoder)
     vt := mkslice(int, len(argv))
     hasmem := 0
+    asv := mkslice(int, 0)
+    awv := mkslice(int, 0)
+    szv := mkslice(int, 0)
     if !(kind == 3 && lbuiltin_typearg(pay) == 1) {
         for al != nil {
             v9 := lexpr(lx, al.v)
             sz := 0
+            wt0 := check.t_unk(lx.ck)
             if wl != nil {
-                wt := wl.v
+                wt0 = wl.v
                 if bind != nil {
-                    wt = check.subst_ty(lx.ck, wt, bind)
+                    wt0 = check.subst_ty(lx.ck, wt0, bind)
                 }
-                v9 = lconv_if(lx, al.v, v9, wt)
-                if lw(lx.ck, wt) == 0 {
-                    v9 = lnil_agg(lx, al.v, lsize(lx.ck, wt), v9)
+                v9 = lconv_if(lx, al.v, v9, wt0)
+                if lw(lx.ck, wt0) == 0 {
+                    v9 = lnil_agg(lx, al.v, lsize(lx.ck, wt0), v9)
                 }
                 wl = wl.next
                 // extern fns take aggregates by SysV value — the
                 // slot-addr arg expands to its w64 fields (internal
                 // calls keep the by-addr convention)
-                if xtern == 1 && lw(lx.ck, wt) == 0 {
-                    sz = lsize(lx.ck, wt)
+                if xtern == 1 && lw(lx.ck, wt0) == 0 {
+                    sz = lsize(lx.ck, wt0)
                 }
+            } else {
+                wt0 = lsub(lx, lty(lx, al.v))
             }
-            if sz > 16 {
+            if susp_r == 1 {
+                aw := lw(lx.ck, wt0)
+                if aw == 0 {
+                    aw = w64()
+                }
+                as9 := lnewslot(lx, 8)
+                lstore(lx, lslotaddr(lx, as9), 0, v9, aw)
+                asv = push(asv, as9)
+                awv = push(awv, aw)
+                szv = push(szv, sz)
+            } else if sz > 16 {
                 // MEMORY class — the callee reads its bytes off the
                 // stack; mark the entry, keep the operand as the addr
                 argv = push(argv, v9)
@@ -3127,6 +3238,29 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                 vt = push(vt, 0)
             }
             al = al.next
+        }
+    }
+    if susp_r == 1 {
+        i9 := 0
+        for i9 < len(asv) {
+            v9 := lload(lx, lslotaddr(lx, asv[i9]), 0, awv[i9])
+            sz := szv[i9]
+            if sz > 16 {
+                argv = push(argv, v9)
+                vt = push(vt, sz)
+                hasmem = 1
+            } else if sz > 0 {
+                nb2 := (sz + 7) / 8
+                argv = lsplitv(lx, argv, v9, sz)
+                for nb2 > 0 {
+                    vt = push(vt, 0)
+                    nb2 = nb2 - 1
+                }
+            } else {
+                argv = push(argv, v9)
+                vt = push(vt, 0)
+            }
+            i9 = i9 + 1
         }
     }
     if kind == 3 {
@@ -3160,8 +3294,12 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         }
         if iv >= 0 {
             // pair: [iv+0] is data, [iv+8] is the vtab ptr
-            o33.a = lload(lx, iv, 8, w64())
-            data := lload(lx, iv, 0, w64())
+            ivr := iv
+            if susp_r == 1 {
+                ivr = lload(lx, lslotaddr(lx, ivs), 0, w64())
+            }
+            o33.a = lload(lx, ivr, 8, w64())
+            data := lload(lx, ivr, 0, w64())
             o33.v = push(o33.v, data)
         }
         i0 := 0
@@ -5419,7 +5557,7 @@ fn lfix_defers(lx: mut L) {
                         st2.a = ev
                         st2.aux = base
                         st2.b = o.v[ai]
-                        st2.w = w64()
+                        st2.w = lw(lx.ck, t0)
                         out = push(out, st2)
                     }
                     base = base + lal8(lsize(lx.ck, t0))
@@ -5525,7 +5663,7 @@ fn ldefer_thunk(lx: mut L, tsym: str, csym: str, ind: int, at: []int) {
             lemit(lx, oa)
             cv = push(cv, d)
         } else {
-            cv = push(cv, lload(lx, ap, base, w64()))
+            cv = push(cv, lload(lx, ap, base, lw(lx.ck, t0)))
         }
         base = base + lal8(lsize(lx.ck, t0))
         i = i + 1

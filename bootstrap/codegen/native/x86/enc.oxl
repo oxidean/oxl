@@ -1830,7 +1830,17 @@ fn rtabi(s: str) -> []int {
         t = push(t, 16)
         return t
     }
-    if s == "rt_sqlite_query" || s == "rt_sqlite_exec_bind" {
+    if s == "rt_sqlite_query" {
+        // (sret-dst, db, sql) — shared [8,16] wrongly expanded the db
+        // void* as a 16B aggregate; sql scalar defaults to 8 anyway
+        t = push(t, 8)
+        t = push(t, 8)
+        return t
+    }
+    if s == "rt_sqlite_exec_bind" {
+        // (db, sql, OxlStr param) — only the trailing by-value str
+        // header expands to two eightbytes
+        t = push(t, 8)
         t = push(t, 8)
         t = push(t, 16)
         return t

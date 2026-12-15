@@ -721,7 +721,10 @@ fn x_un(e: mut Enc, name: str, dst: int, a: int, w: int) {
         eb(e, modrm(3, 2, 11 % 8))
     }
     if name == "not" {
-        // logical !: cmp a,0 -> setz
+        // logical !: cmp a,0 -> setz. A w8/w16/w32 vreg can carry
+        // stale upper bits in its preg — mask to its declared width
+        // or !x reads nonzero on a zero byte
+        mask_w(e, 11, vwidth(e, a))
         eb(e, rex(1, 0, 0, 11 / 8))
         eb(e, 131)
         eb(e, modrm(3, 7, 11 % 8))
@@ -1159,17 +1162,27 @@ fn x_ret(e: mut Enc, o: native.LirOp, saves: []int) {
             return
         }
     }
+    // SysV result regs advance per CLASS — INTEGER eightbytes go out
+    // rax,rdx in order, SSE go out xmm0,xmm1. Positional indexing is
+    // wrong for mixed pairs: {int,float} is rax+xmm0, {float,int} is
+    // xmm0+rax — mirroring x_call_ret's read side. Operands are
+    // locations, not vreg ids: isfpv decodes the slot form or a
+    // spilled fp value silently classes GP (rax instead of xmm0).
     i := 0
+    gi := 0
+    fi := 0
     for i < n {
-        dst := 0
-        if i == 1 {
-            dst = 2
-        }
         v := o.v[i]
-        if i < len(o.v) && v >= 0 && v < len(e.vw) && e.vw[v] == native.wf64() {
-            fld_vreg(e, i, v)
+        if isfpv(e, v) == 1 {
+            fld_vreg(e, fi, v)
+            fi = fi + 1
         } else {
-            ld_vreg(e, dst, v)
+            d := 0
+            if gi == 1 {
+                d = 2
+            }
+            ld_vreg(e, d, v)
+            gi = gi + 1
         }
         i = i + 1
     }
@@ -1827,6 +1840,13 @@ fn rtabi(s: str) -> []int {
         t = push(t, 16)
         return t
     }
+    if s == "rt_bytes_str" {
+        // (sret-dst, OxlStr) — v[0] is the hidden result ptr scalar,
+        // v[1] the by-value str header expanded to two eightbytes
+        t = push(t, 8)
+        t = push(t, 16)
+        return t
+    }
     if s == "rt_print_str" || s == "rt_println_str" || s == "rt_len" || s == "rt_atoi" || s == "rt_atof" {
         t = push(t, 16)
         return t
@@ -2094,7 +2114,7 @@ fn x_call_ret(e: mut Enc, o: native.LirOp) {
 // encoder translates at the rt boundary: marshal v[1:], then store
 // rax/rdx through v[0].
 fn rtret(s: str) -> int {
-    if s == "rt_itoa" || s == "rt_itoh" || s == "rt_str" || s == "rt_strcat" || s == "rt_substr" || s == "rt_ftoa" || s == "rt_ftoa_p" || s == "rt_argv" || s == "rt_bufstr" || s == "rt_readfile" || s == "rt_sqlite_query" {
+    if s == "rt_itoa" || s == "rt_itoh" || s == "rt_str" || s == "rt_strcat" || s == "rt_substr" || s == "rt_ftoa" || s == "rt_ftoa_p" || s == "rt_argv" || s == "rt_bufstr" || s == "rt_readfile" || s == "rt_sqlite_query" || s == "rt_str_bytes" {
         return 1
     }
     return 0
@@ -2114,6 +2134,11 @@ fn x_call(e: mut Enc, o: native.LirOp) {
     if o.k == native.k_call() && rtret(o.s) == 1 && o.dst < 0 {
         v0 = o.v[0]
         o.v = o.v[1:]
+        // vt rides parallel to v — strip it with the dst slot or the
+        // first real arg's MEMORY-class mark shifts off by one
+        if len(o.vt) > 0 {
+            o.vt = o.vt[1:]
+        }
     }
     if v0 != -1 {
         // park the slot addr in a 16B save area below the marshal

@@ -396,6 +396,12 @@ fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         if sig.retk == 0 {
             return check.t_void(lx.ck)
         }
+        // generic callee: sig.ret1 still names T — bind T at this
+        // callsite or the result types `own []T` and downstream users
+        // (index elem size, lsize) read a typevar as w64
+        if sig.typarams != nil {
+            return lsub(lx, check.subst_ty(lx.ck, sig.ret1, lcall_bindr(lx, fi, nil, args)))
+        }
         return lsub(lx, sig.ret1)
     }
     if collections.map_has(lx.ck.fns, name) {
@@ -403,6 +409,9 @@ fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         sig2 := lx.ck.fnsv[fi]
         if sig2.retk == 0 {
             return check.t_void(lx.ck)
+        }
+        if sig2.typarams != nil {
+            return lsub(lx, check.subst_ty(lx.ck, sig2.ret1, lcall_bindr(lx, fi, nil, args)))
         }
         return lsub(lx, sig2.ret1)
     }
@@ -435,6 +444,9 @@ fn lty_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                     sig3 := lx.ck.fnsv[fi3]
                     if sig3.retk == 0 {
                         return check.t_void(lx.ck)
+                    }
+                    if sig3.typarams != nil {
+                        return lsub(lx, check.subst_ty(lx.ck, sig3.ret1, lcall_bindr(lx, fi3, obj, args)))
                     }
                     return lsub(lx, sig3.ret1)
                 }
@@ -660,10 +672,32 @@ fn lty_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> int 
         return check.t_bool(lx.ck)
     }
     lt := lty(lx, lhs)
+    rt := lty(lx, r)
+    lk := -1
+    if lt >= 0 && lt < len(lx.ck.tyv) {
+        lk = lx.ck.tyv[lt].k
+    }
+    rk := -1
+    if rt >= 0 && rt < len(lx.ck.tyv) {
+        rk = lx.ck.tyv[rt].k
+    }
+    // mirrors bin_expr: float promotes, byte op byte stays byte (the
+    // type's promised mod-256 wrap), every other numeric mix is int —
+    // `byte * int` typing byte made the emitter truncate `b[1] * 256`
+    // into a w8 mul (0).
+    if lk == check.k_float() || rk == check.k_float() {
+        return check.tk(lx.ck, check.k_float())
+    }
+    if lk == check.k_byte() && rk == check.k_byte() {
+        return check.t_byte(lx.ck)
+    }
+    if lk == check.k_int() || lk == check.k_byte() || lk == check.k_bool() || rk == check.k_int() || rk == check.k_byte() || rk == check.k_bool() {
+        return check.t_int(lx.ck)
+    }
     if lt >= 0 {
         return lt
     }
-    return lty(lx, r)
+    return rt
 }
 
 fn lty_un(lx: mut L, op: str, e: ref parser.Node) -> int {
@@ -680,6 +714,15 @@ fn lty_un(lx: mut L, op: str, e: ref parser.Node) -> int {
             return lx.ck.tyv[ot].i
         }
         return check.t_unk(lx.ck)
+    }
+    // `-`/`~` on a narrow int promotes to int (un_expr) — typing it
+    // byte emits a w8 neg/bnot that truncates
+    if op == "-" || op == "~" {
+        t := lty(lx, e)
+        if t >= 0 && t < len(lx.ck.tyv) && lx.ck.tyv[t].k == check.k_float() {
+            return t
+        }
+        return check.t_int(lx.ck)
     }
     return lty(lx, e)
 }
@@ -1307,6 +1350,27 @@ fn lcmpop(lx: mut L, op: str, a: int, b: int) -> int {
     o.s = op
     lemit(lx, o)
     return c
+}
+
+// widen vreg v (declared width vw) to tw through cv — int widening
+// zero-extends (byte/bool are the only sub-64 int kinds, both
+// unsigned); int->f64 normalizes to w64 first because cvtsi2sd reads
+// the full word and a narrow vreg's upper bits are undefined.
+fn lwiden(lx: mut L, v: int, vw: int, tw: int) -> int {
+    if vw <= 0 || vw >= tw {
+        return v
+    }
+    if tw == wf64() {
+        v = lwiden(lx, v, vw, w64())
+    }
+    d := lnewv(lx, tw)
+    o := lop(k_un())
+    o.s = "cv"
+    o.w = tw
+    o.dst = d
+    o.a = v
+    lemit(lx, o)
+    return d
 }
 
 fn land(lx: mut L, a: int, b: int) -> int {
@@ -2294,28 +2358,8 @@ fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> in
         if rw > cw {
             cw = rw
         }
-        if cw <= w64() {
-            if w < cw {
-                av := lnewv(lx, cw)
-                oc := lop(k_un())
-                oc.s = "cv"
-                oc.w = cw
-                oc.dst = av
-                oc.a = a
-                lemit(lx, oc)
-                a = av
-            }
-            if rw < cw {
-                bv := lnewv(lx, cw)
-                oc2 := lop(k_un())
-                oc2.s = "cv"
-                oc2.w = cw
-                oc2.dst = bv
-                oc2.a = b
-                lemit(lx, oc2)
-                b = bv
-            }
-        }
+        a = lwiden(lx, a, w, cw)
+        b = lwiden(lx, b, rw, cw)
         d := lnewv(lx, w8())
         o := lop(k_cmp())
         o.dst = d
@@ -2329,6 +2373,21 @@ fn lexpr_bin(lx: mut L, op: str, lhs: ref parser.Node, r: ref parser.Node) -> in
         }
         lemit(lx, o)
         return d
+    }
+    // common numeric width — the checker promotes `byte * int` to
+    // int, so emitting at the byte operand's w8 truncates
+    // `b[1] * 256` to 0. byte*byte stays w8 (the type's promised
+    // mod-256 wrap); f64 promotes through a two-step cv. Same rule
+    // as the compare path above.
+    rw2 := lw(lx.ck, lty(lx, r))
+    cw := w
+    if rw2 > cw {
+        cw = rw2
+    }
+    if w > 0 && rw2 > 0 {
+        a = lwiden(lx, a, w, cw)
+        b = lwiden(lx, b, rw2, cw)
+        w = cw
     }
     bn := ""
     if op == "+" {
@@ -2532,7 +2591,17 @@ fn lexpr_un(lx: mut L, op: str, e: ref parser.Node) -> int {
     }
     a2 := lexpr(lx, e)
     if op == "-" {
-        w2 := lw(lx.ck, lty(lx, e))
+        ow := lw(lx.ck, lty(lx, e))
+        w2 := lw(lx.ck, lty_un(lx, op, e))
+        if ow > 0 && w2 > 0 && ow < w2 {
+            a2 = lwiden(lx, a2, ow, w2)
+        }
+        if w2 == 0 {
+            w2 = ow
+        }
+        if w2 == 0 {
+            w2 = w64()
+        }
         d23 := lnewv(lx, w2)
         o33 := lop(k_un())
         if w2 == wf64() {
@@ -2557,6 +2626,12 @@ fn lexpr_un(lx: mut L, op: str, e: ref parser.Node) -> int {
         return d223
     }
     if op == "~" {
+        // `~b` types int — widen a byte/bool operand or its stale
+        // upper bits flip into the result
+        ow2 := lw(lx.ck, lty(lx, e))
+        if ow2 > 0 && ow2 < w64() {
+            a2 = lwiden(lx, a2, ow2, w64())
+        }
         d233 := lnewv(lx, w64())
         o333 := lop(k_un())
         o333.s = "bnot"
@@ -2571,8 +2646,60 @@ fn lexpr_un(lx: mut L, op: str, e: ref parser.Node) -> int {
 }
 
 fn lexpr_as(lx: mut L, e: ref parser.Node, ty: ref parser.Node) -> int {
-    a2 := lexpr(lx, e)
     want := lty_as(lx, ty)
+    wdt := ldt(lx.ck, want)
+    got := ldt(lx.ck, lsub(lx, lty(lx, e)))
+    // str <-> []byte are real conversions (rt_*), not width casts: a
+    // []byte header carries cap/heap/base that OxlStr lacks, so a
+    // bare cv aliases the 16B str header and push/append read past it
+    if got >= 0 && got < len(lx.ck.tyv) && wdt >= 0 && wdt < len(lx.ck.tyv) {
+        gk := lx.ck.tyv[got].k
+        wk2 := lx.ck.tyv[wdt].k
+        // elem tyids are freshly interned per parse — compare kinds,
+        // not ids (ltyi(…)==t_byte would never hold)
+        be := ltyi(lx.ck, wdt)
+        isbytes := be >= 0 && be < len(lx.ck.tyv) && lx.ck.tyv[be].k == check.k_byte()
+        ge := ltyi(lx.ck, got)
+        isgb := ge >= 0 && ge < len(lx.ck.tyv) && lx.ck.tyv[ge].k == check.k_byte()
+        if gk == check.k_str() && wk2 == check.k_slice() && isbytes {
+            // rt_bytes_str(OxlStr) -> RtSlice via hidden sret ptr —
+            // slot-addr v[0] leads, the str operand expands to two
+            // eightbytes through the rtabi table
+            a2 := lexpr(lx, e)
+            s := lnewslot(lx, 40)
+            d := lslotaddr(lx, s)
+            o := lop(k_call())
+            o.s = "rt_bytes_str"
+            o.v = mkslice(int, 0)
+            o.v = push(o.v, d)
+            o.v = push(o.v, a2)
+            o.aux = 1
+            lemit(lx, o)
+            lx.bt = want
+            return d
+        }
+        if gk == check.k_slice() && wk2 == check.k_str() && isgb {
+            // rt_str_bytes(RtSlice) -> OxlStr pair — rtret convention:
+            // v[0] is the 16B dst slot (stripped+parked), the slice
+            // operand expands to five stack eightbytes via vt
+            a2 := lexpr(lx, e)
+            s := lnewslot(lx, 16)
+            d := lslotaddr(lx, s)
+            o := lop(k_call())
+            o.s = "rt_str_bytes"
+            o.v = mkslice(int, 0)
+            o.v = push(o.v, d)
+            o.v = push(o.v, a2)
+            o.vt = mkslice(int, 0)
+            o.vt = push(o.vt, 0)
+            o.vt = push(o.vt, 40)
+            o.aux = 1
+            lemit(lx, o)
+            lx.bt = want
+            return d
+        }
+    }
+    a2 := lexpr(lx, e)
     w := lw(lx.ck, want)
     // `as f64` keeps its float width — downgrading the dst to w64
     // breaks the f64-producing cv chain
@@ -2730,12 +2857,23 @@ fn lbuiltin_known(n: str) -> int {
 
 // build the inst binding for a generic callee
 fn lcall_bind(lx: mut L, fi: int, args: ref parser.NList) -> own collections.Map {
+    return lcall_bindr(lx, fi, nil, args)
+}
+
+// recv-aware form — a dotted method call binds the receiver into
+// params[0] before the arg list, same zip order as the checker's
+// call-site inference (and gcall_bindf's dotted arm)
+fn lcall_bindr(lx: mut L, fi: int, recv: ref parser.Node, args: ref parser.NList) -> own collections.Map {
     sig := lx.ck.fnsv[fi]
     if sig.typarams == nil {
         return nil
     }
     bind := collections.map_new()
     wl := sig.params
+    if recv != nil && wl != nil {
+        check.bind_vars(lx.ck, wl.v, lsub(lx, lty(lx, recv)), bind)
+        wl = wl.next
+    }
     al := args
     for al != nil && wl != nil {
         gt := lsub(lx, lty(lx, al.v))
@@ -3061,7 +3199,14 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     if kind == 0 && fi >= 0 {
         sig := lx.ck.fnsv[fi]
         retk = sig.retk
-        rt2 = lsub(lx, sig.ret1)
+        rt2 = sig.ret1
+        // generic callee: result marshalling must see the callsite's
+        // concrete T — `fn f[T]() -> T` ret1 names a typevar, which
+        // reads as aggregate sret while `f$int` returns a scalar
+        if sig.typarams != nil && bind != nil {
+            rt2 = check.subst_ty(lx.ck, rt2, bind)
+        }
+        rt2 = lsub(lx, rt2)
         if xtern == 1 {
             // extern syms spell the bare C name, never the qname —
             // strip to the last mod separator

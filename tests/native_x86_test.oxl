@@ -139,10 +139,10 @@ fn test_x86_elf() {
     testing.expect(obj[5] == 1 as byte, "elf: LSB")
     testing.expect(obj[16] == 1 as byte && obj[17] == 0 as byte, "elf: ET_REL")
     testing.expect(obj[18] == 62 as byte && obj[19] == 0 as byte, "elf: EM_X86_64")
-    // shentsize=64 shnum=7 shstrndx=6
+    // shentsize=64 shnum=8 shstrndx=7 (.bss since globals)
     testing.expect(obj[58] == 64 as byte, "elf: shentsize 64")
-    testing.expect(obj[60] == 7 as byte, "elf: shnum 7")
-    testing.expect(obj[62] == 6 as byte, "elf: shstrndx 6")
+    testing.expect(obj[60] == 8 as byte, "elf: shnum 8")
+    testing.expect(obj[62] == 7 as byte, "elf: shstrndx 7")
     // deterministic: second write byte-identical
     obj2 := native.elf_write(encfx("add.oxl"))
     testing.expect(len(obj2) == len(obj), "elf: rerun size")
@@ -339,11 +339,18 @@ fn test_x86_f64() {
 }
 
 fn test_x86_fork6() {
-    // C6 susp carve: frame ops encode as ud2 AND report a diagnostic —
+    // C6 susp carve: susp ops encode as ud2 AND report a diagnostic —
     // a silent trapping binary is the failure mode this guards
-    // against. suspdecl.oxl's spawn-marked body emits k_frame
-    // (defer ops expanded in P9.1, clos pairs materialized in P9.2).
-    img := encfx_carve("suspdecl.oxl")
+    // against. P9.3 retired every lowering-side producer (defer
+    // expanded, clos pairs materialized, frames lowered to poll
+    // machines, select lowered), so the test injects a raw k_frame
+    // op into a clean program — the encoder fail-safe must still
+    // fire on any susp op that reaches it.
+    p := native.lower(ckfx("add.oxl"), 0, "")
+    testing.expect(len(p.diags) == 0, "fork-6: clean lower")
+    op := native.LirOp{k: native.k_frame(), w: 0, dst: -1, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: mkslice(int, 0)}
+    p.fns[0].blocks[0].ops = push(p.fns[0].blocks[0].ops, op)
+    img := x86.encode_prog(p, x86.x86_regfile())
     n := 0
     i := 0
     for i < len(img.diags) {
@@ -352,5 +359,6 @@ fn test_x86_fork6() {
         }
         i = i + 1
     }
-    testing.expect(n >= 1, "fork-6: frame/clos ops produce a carve diagnostic")
+    testing.expect(n >= 1, "fork-6: susp ops produce a carve diagnostic")
+    testing.expect(findb(img.text, bb(bb(mkslice(byte, 0), 15), 11)) >= 0, "fork-6: ud2 emitted")
 }

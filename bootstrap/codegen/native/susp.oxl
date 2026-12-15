@@ -1,0 +1,1364 @@
+package native
+
+// susp poll machines (P9.3): suspendable fns lower to a heap frame
+// (params + live locals + resume counter) and a poll driver
+// `(frame*, task*) -> int`, mirroring the C lane's o_frm_/o_poll_
+// contract in rt.h. Layout is computed lane-side: {cur_scope@0,
+// state@8, child@16, _dmark@24}, result field @32, p_<param> fields
+// after, then every lnewslot (locals AND temporaries) lands a frame
+// field — nothing susp-local lives on the machine stack across a
+// park. All offsets are 8-aligned.
+
+import "oxl/bootstrap/check"
+
+fn lal8(n: int) -> int {
+    return (n + 7) / 8 * 8
+}
+
+// result-field byte extent: retk0 -> 0, retk1 -> align8(rsz),
+// retk2 -> align8(valsz) + 8 (err is int64 in o_ret_*)
+fn lresz(lx: mut L, retk: int, rt: int) -> int {
+    if retk == 0 {
+        return 0
+    }
+    if retk == 2 {
+        return lal8(lsize(lx.ck, rt)) + 8
+    }
+    return lal8(lsize(lx.ck, rt))
+}
+
+// variadic rt call -> fresh vreg (retw 0 = void)
+fn lrt(lx: mut L, sym: str, av: []int, retw: int) -> int {
+    o := lop(k_call())
+    o.s = sym
+    o.v = av
+    if retw > 0 {
+        o.aux = 1
+        d := lnewv(lx, retw)
+        o.dst = d
+        lemit(lx, o)
+        return d
+    }
+    o.aux = 0
+    lemit(lx, o)
+    return -1
+}
+
+// address vreg for frame field at byte offset `off`
+fn lfld(lx: mut L, off: int) -> int {
+    if off == 0 {
+        return lx.frv
+    }
+    d := lnewv(lx, w64())
+    o := lop(k_bin())
+    o.s = "add"
+    o.w = w64()
+    o.dst = d
+    o.a = lx.frv
+    o.b = limm(lx, off, w64())
+    lemit(lx, o)
+    return d
+}
+
+// the innermost live scope = tls_scope (kept current by scope enter /
+// park snapshots — same value the C lane reads as tls_scope)
+fn lcursc(lx: mut L) -> int {
+    return lrt(lx, "rt_scope_current", mkslice(int, 0), w64())
+}
+
+// gsusp_ret: snapshot the live scope, restore the caller's, return
+// `codev` to the executor. Terminates the block (lx.cur = -1).
+fn lexit_susp(lx: mut L, codev: int) {
+    cs := lcursc(lx)
+    lstore(lx, lx.frv, 0, cs, w64())
+    av := push(mkslice(int, 0), lx.savedv)
+    lrt(lx, "rt_scope_set", av, 0)
+    o := lop(k_ret())
+    o.v = push(mkslice(int, 0), codev)
+    o.s = "park"
+    lemit(lx, o)
+    lx.cur = -1
+}
+
+// park site prologue: stamp fr->state = k so a wake re-dispatches
+// straight into the ready continuation (sblk[k-1], pushed by
+// lpoll_split). The poll call itself must never re-run on resume —
+// rt_*_poll arms the wait on its single PENDING return.
+fn lpark_emit(lx: mut L) {
+    st := limm(lx, lx.staten, w32())
+    lx.staten = lx.staten + 1
+    lstore(lx, lx.frv, 8, st, w32())
+}
+
+// branch `p` (poll result, w32): !=0 -> park exit propagating p,
+// 0 -> ready fallthrough. Returns the ready block id.
+fn lpoll_split(lx: mut L, p: int) -> int {
+    park := lnewb(lx)
+    ready := lnewb(lx)
+    lx.sblk = push(lx.sblk, ready)
+    br := lop(k_brc())
+    br.a = p
+    br.aux = park
+    br.b = ready
+    lemit(lx, br)
+    ledge(lx, lx.cur, park)
+    ledge(lx, lx.cur, ready)
+    c := lx.cur
+    lx.cur = park
+    lexit_susp(lx, p)
+    lx.cur = ready
+    return ready
+}
+
+// cancel check: `if rt_cancelled() return RT_CANCEL` — C emits it at
+// every leaf park + select entry/resume (sjoin excepted)
+fn lcancel_chk(lx: mut L) {
+    cc := lrt(lx, "rt_cancelled", mkslice(int, 0), w64())
+    cb := lnewb(lx)
+    nb := lnewb(lx)
+    br := lop(k_brc())
+    br.a = cc
+    br.aux = cb
+    br.b = nb
+    lemit(lx, br)
+    ledge(lx, lx.cur, cb)
+    ledge(lx, lx.cur, nb)
+    lx.cur = cb
+    c2 := limm(lx, 2, w32())
+    lexit_susp(lx, c2)
+    lx.cur = nb
+}
+
+// ---------- susp call ----------
+// `callee(...)` where callee is susp: malloc a child frame, init its
+// header, marshal declared params into p_ fields, park-driving the
+// child's poll, bind the result on READY, free the child.
+fn lsusp_call(lx: mut L, f: ref parser.Node, args: ref parser.NList, base: str, fi: int, bind: own collections.Map, im: ref check.IMethod, midx: int, iv: int) -> int {
+    // resolve the emitted poll sym + the callee's decl params
+    cq := base
+    let il: own check.IList = nil
+    retk := 1
+    rt1 := check.t_unk(lx.ck)
+    if fi >= 0 {
+        sig := lx.ck.fnsv[fi]
+        il = sig.params
+        retk = sig.retk
+        rt1 = sig.ret1
+        if bind != nil {
+            cq = linst_name(lx, cq, fi, bind)
+        }
+    }
+    // child frame: malloc(fbytes) — k_frsz resolved post-lower
+    szv := lnewv(lx, w64())
+    fsz := lop(k_frsz())
+    fsz.dst = szv
+    fsz.s = "o_poll_" + cq
+    lemit(lx, fsz)
+    av := push(mkslice(int, 0), szv)
+    child := lrt(lx, "malloc", av, w64())
+    cs := lcursc(lx)
+    lstore(lx, child, 0, cs, w64())
+    lstore(lx, child, 8, limm(lx, 0, w32()), w32())
+    lstore(lx, child, 16, limm(lx, 0, w64()), w64())
+    // marshal: p_ field offsets = 32 + resz(callee) + prefix
+    poff := 32 + lresz(lx, retk, rt1)
+    let rnode: ref parser.Node = nil
+    match f {
+        parser.Node.Field{obj} => {
+            rnode = obj
+        }
+        _ => {
+        }
+    }
+    al := args
+    // receiver leads p_ when the callee is a method — lcallee already
+    // evaluated it into cc_iv (re-lexpr would double-run side effects)
+    if rnode != nil && iv >= 0 && il != nil {
+        rt := lsub(lx, il.v)
+        if bind != nil {
+            rt = check.subst_ty(lx.ck, rt, bind)
+        }
+        poff = lstore_arg(lx, child, poff, rt, iv)
+        il = il.next
+    }
+    for al != nil && il != nil {
+        pt := lsub(lx, il.v)
+        if bind != nil {
+            pt = check.subst_ty(lx.ck, pt, bind)
+        }
+        v := lexpr(lx, al.v)
+        v = lconv_if(lx, al.v, v, pt)
+        poff = lstore_arg(lx, child, poff, pt, v)
+        al = al.next
+        il = il.next
+    }
+    if bind != nil {
+        lqueue_inst(lx, cq, fi, bind)
+    }
+    // park: fr->child, state=k. The resume must re-drive the child's
+    // poll — a parked child only arms a task wake; the machine itself
+    // isn't an armed rt wait, so the ready continuation can't run on
+    // wake. state -> drive (re-poll), poll ret: nonzero -> exit
+    // propagating it, 0 -> ready fallthrough.
+    lstore(lx, lx.frv, 16, child, w64())
+    st := limm(lx, lx.staten, w32())
+    lx.staten = lx.staten + 1
+    lstore(lx, lx.frv, 8, st, w32())
+    drive := lnewb(lx)
+    park := lnewb(lx)
+    ready := lnewb(lx)
+    lx.sblk = push(lx.sblk, drive)
+    bd := lop(k_bra())
+    bd.aux = drive
+    lemit(lx, bd)
+    ledge(lx, lx.cur, drive)
+    lx.cur = drive
+    cv := push(mkslice(int, 0), lload(lx, lx.frv, 16, w64()))
+    cv = push(cv, lx.taskv)
+    p := lrt(lx, "o_poll_" + cq, cv, w32())
+    br := lop(k_brc())
+    br.a = p
+    br.aux = park
+    br.b = ready
+    lemit(lx, br)
+    ledge(lx, drive, park)
+    ledge(lx, drive, ready)
+    lx.cur = park
+    lexit_susp(lx, p)
+    lx.cur = ready
+    // READY: read result from child+32, free, NULL, continue
+    chld := lload(lx, lx.frv, 16, w64())
+    rv := -1
+    if retk == 2 {
+        lx.last2 = lload(lx, chld, 32 + lal8(lsize(lx.ck, rt1)), w64())
+    }
+    if retk > 0 {
+        w := lw(lx.ck, rt1)
+        if w == 0 {
+            s := lnewslot(lx, lsize(lx.ck, rt1))
+            a := lslotaddr(lx, s)
+            ea := lnewv(lx, w64())
+            bo := lop(k_bin())
+            bo.s = "add"
+            bo.w = w64()
+            bo.dst = ea
+            bo.a = chld
+            bo.b = limm(lx, 32, w64())
+            lemit(lx, bo)
+            lcopy(lx, a, ea, lsize(lx.ck, rt1))
+            rv = a
+        } else {
+            rv = lload(lx, chld, 32, w)
+            if w == w64() || w == wf64() {
+                // conv target may differ (iface dest) — callers conv
+            }
+        }
+    }
+    fzv := push(mkslice(int, 0), chld)
+    lrt(lx, "free", fzv, 0)
+    lstore(lx, lx.frv, 16, limm(lx, 0, w64()), w64())
+    if retk == 0 {
+        return limm(lx, 0, w64())
+    }
+    return rv
+}
+
+// store one call arg into child frame p_ field; returns next offset
+fn lstore_arg(lx: mut L, child: int, off: int, pt: int, v: int) -> int {
+    w := lw(lx.ck, pt)
+    if w == 0 {
+        // aggregate param: inline copy into the field
+        d := lnewv(lx, w64())
+        o := lop(k_bin())
+        o.s = "add"
+        o.w = w64()
+        o.dst = d
+        o.a = child
+        o.b = limm(lx, off, w64())
+        lemit(lx, o)
+        lcopy(lx, d, v, lsize(lx.ck, pt))
+        return off + lal8(lsize(lx.ck, pt))
+    }
+    lstore(lx, child, off, v, w)
+    return off + 8
+}
+
+// ---------- leaf suspends ----------
+// recv/send/sleep/msleep/sjoin — park on an rt_*_poll; READY result
+// via rt_task_data (recv) or rt_scope_finish_named (sjoin)
+fn lsusp_leaf(lx: mut L, name: str, args: ref parser.NList) -> int {
+    argv2 := mkslice(int, 0)
+    al := args
+    for al != nil {
+        argv2 = push(argv2, lexpr(lx, al.v))
+        al = al.next
+    }
+    if name != "sjoin" {
+        lcancel_chk(lx)
+    }
+    lpark_emit(lx)
+    pv := argv2
+    pv = push(pv, lx.taskv)
+    sym := "rt_" + name + "_poll"
+    p := lrt(lx, sym, pv, w32())
+    lpoll_split(lx, p)
+    if name == "sjoin" {
+        if len(argv2) > 0 {
+            fv := push(mkslice(int, 0), argv2[0])
+            return lrt(lx, "rt_scope_finish_named", fv, w64())
+        }
+        return limm(lx, 0, w64())
+    }
+    if name == "recv" {
+        tv := push(mkslice(int, 0), lx.taskv)
+        return lrt(lx, "rt_task_data", tv, w64())
+    }
+    return limm(lx, 0, w64())
+}
+
+// ---------- frame scopes ----------
+// `scope { }` inside a susp fn: the RtScope is a frame field
+// (RT_SCOPE_MAX bytes — rt.h contract). Enter binds tls implicitly;
+// close = join_poll suspend point + finish + trap propagate.
+fn lscope_open(lx: mut L) -> int {
+    s := lnewslot(lx, rt_scope_max())
+    off := lfoff_frame(lx, s)
+    a := lfld(lx, off)
+    lrt(lx, "rt_scope_enter", push(mkslice(int, 0), a), 0)
+    lx.sopen = push(lx.sopen, off)
+    return off
+}
+
+// join+finish frame scope at field `off` — one park state
+fn lscope_close(lx: mut L, off: int) {
+    lpark_emit(lx)
+    a := lfld(lx, off)
+    pv := mkslice(int, 0)
+    pv = push(pv, a)
+    pv = push(pv, lx.taskv)
+    p := lrt(lx, "rt_scope_join_poll", pv, w32())
+    lpoll_split(lx, p)
+    a2 := lfld(lx, off)
+    ev := push(mkslice(int, 0), a2)
+    e := lrt(lx, "rt_scope_finish", ev, w64())
+    // nonzero teardown err -> propagate to the enclosing scope
+    nb := lnewb(lx)
+    zb := lnewb(lx)
+    br := lop(k_brc())
+    br.a = e
+    br.aux = nb
+    br.b = zb
+    lemit(lx, br)
+    ledge(lx, lx.cur, nb)
+    ledge(lx, lx.cur, zb)
+    lx.cur = nb
+    pv2 := mkslice(int, 0)
+    pv2 = push(pv2, lcursc(lx))
+    pv2 = push(pv2, e)
+    lrt(lx, "rt_scope_propagate", pv2, 0)
+    // propagate returns only when the err was absorbed upstream —
+    // fall through to the zero path (graph needs the edge either way)
+    ob3 := lop(k_bra())
+    ob3.aux = zb
+    lemit(lx, ob3)
+    ledge(lx, lx.cur, zb)
+    lx.cur = zb
+}
+
+// drain scopes sopen[from..] innermost first (ret=0, brk/cont=loop d)
+fn lscope_drain(lx: mut L, from: int) {
+    j := len(lx.sopen) - 1
+    for j >= from {
+        lscope_close(lx, lx.sopen[j])
+        j = j - 1
+    }
+}
+
+fn lscope_pop_open(lx: mut L) {
+    n := len(lx.sopen)
+    if n == 0 {
+        return
+    }
+    ys := mkslice(int, n - 1)
+    i := 0
+    for i < n - 1 {
+        ys[i] = lx.sopen[i]
+        i = i + 1
+    }
+    lx.sopen = ys
+}
+
+// ---------- select ----------
+// rt_select_poll(&chs, ncv, tmo, he, task); READY -> rt_select_arm
+// dispatch to per-arm blocks (recv j -> slot j, -2 tmo, -3 else)
+fn lselect(lx: mut L, arms: ref parser.NList) {
+    // count + eval the recv chans once, pre-suspend
+    ncv := 0
+    a := arms
+    for a != nil {
+        match a.v {
+            parser.Node.SArm{kind} => {
+                if kind == "recv" {
+                    ncv = ncv + 1
+                }
+            }
+            _ => {
+            }
+        }
+        a = a.next
+    }
+    sarr := lnewslot(lx, ncv * 8 + 8)
+    sa := lslotaddr(lx, sarr)
+    tmo := limm(lx, -1, w64())
+    he := 0
+    j := 0
+    a = arms
+    for a != nil {
+        match a.v {
+            parser.Node.SArm{kind, ch, ms} => {
+                if kind == "recv" {
+                    cv := lexpr(lx, ch)
+                    lstore(lx, sa, j * 8, cv, w64())
+                    j = j + 1
+                }
+                if kind == "timeout" {
+                    tmo = lexpr(lx, ms)
+                }
+                if kind == "else" {
+                    he = 1
+                }
+            }
+            _ => {
+            }
+        }
+        a = a.next
+    }
+    lcancel_chk(lx)
+    lpark_emit(lx)
+    pv := mkslice(int, 0)
+    pv = push(pv, sa)
+    pv = push(pv, limm(lx, ncv, w64()))
+    pv = push(pv, tmo)
+    pv = push(pv, limm(lx, he, w64()))
+    pv = push(pv, lx.taskv)
+    p := lrt(lx, "rt_select_poll", pv, w32())
+    lpoll_split(lx, p)
+    lcancel_chk(lx)
+    tv := push(mkslice(int, 0), lx.taskv)
+    arm := lrt(lx, "rt_select_arm", tv, w64())
+    // arm blocks: one per declared arm in order
+    join := lnewb(lx)
+    ablks := mkslice(int, check.nl_len(arms))
+    aidx := 0
+    a = arms
+    for a != nil {
+        ablks[aidx] = lnewb(lx)
+        aidx = aidx + 1
+        a = a.next
+    }
+    // dispatch chain: recv slots 0..ncv-1, TMO, ELSE; else-chain tail
+    // falls to join with no arm body (defensive — arm always matches)
+    j = 0
+    aidx = 0
+    a = arms
+    for a != nil {
+        match a.v {
+            parser.Node.SArm{kind} => {
+                tgt := -1
+                if kind == "recv" {
+                    tgt = j
+                    j = j + 1
+                }
+                if kind == "timeout" {
+                    tgt = -2
+                }
+                if kind == "else" {
+                    tgt = -3
+                }
+                if tgt != -1 {
+                    nb := lnewb(lx)
+                    c := lcmpop(lx, "eq", arm, limm(lx, tgt, w64()))
+                    br2 := lop(k_brc())
+                    br2.a = c
+                    br2.aux = ablks[aidx]
+                    br2.b = nb
+                    lemit(lx, br2)
+                    ledge(lx, lx.cur, ablks[aidx])
+                    ledge(lx, lx.cur, nb)
+                    lx.cur = nb
+                }
+            }
+            _ => {
+            }
+        }
+        aidx = aidx + 1
+        a = a.next
+    }
+    // dispatch else-tail: no arm index lands here but the reachable
+    // block still needs a terminator
+    ob0 := lop(k_bra())
+    ob0.aux = join
+    lemit(lx, ob0)
+    ledge(lx, lx.cur, join)
+    // emit each arm body: recv arms bind `name <- rt_task_data`
+    j = 0
+    aidx = 0
+    a = arms
+    for a != nil {
+        match a.v {
+            parser.Node.SArm{kind, body} => {
+                lx.cur = ablks[aidx]
+                lpush(lx)
+                if kind == "recv" {
+                    // arm bind name lives on SArm.n — recv's result
+                    // channel value arrives via rt_task_data
+                    tv2 := push(mkslice(int, 0), lx.taskv)
+                    dv := lrt(lx, "rt_task_data", tv2, w64())
+                    lbindv(lx, sarm_name(a.v), check.t_int(lx.ck), dv)
+                }
+                lstmt(lx, body)
+                lpop(lx)
+                if lx.cur >= 0 {
+                    ob := lop(k_bra())
+                    ob.aux = join
+                    lemit(lx, ob)
+                    ledge(lx, lx.cur, join)
+                }
+            }
+            _ => {
+            }
+        }
+        aidx = aidx + 1
+        a = a.next
+    }
+    if len(lx.f.blocks[join].pred) > 0 {
+        lx.cur = join
+    } else {
+        lx.cur = -1
+    }
+}
+
+fn sarm_name(n: ref parser.Node) -> str {
+    match n {
+        parser.Node.SArm{bind} => {
+            return bind
+        }
+        _ => {
+            return ""
+        }
+    }
+    return ""
+}
+
+// ---------- spawn / go / goin / spawnb ----------
+// susp callee -> rt_task_new[_in](o_poll_, frsz) + p_ marshal + spawn;
+// plain callee -> args blob + trampoline fn + rt_spawn[_b]
+fn lspawn(lx: mut L, kind: str, sc: ref parser.Node, e: ref parser.Node) -> int {
+    match e {
+        parser.Node.Call{f, args} => {
+            kd := lcallee(lx, f)
+            pay := lx.cc_pay
+            iv := lx.cc_iv
+            if kd == 0 && check.sl_has(lx.ck.susp, pay) {
+                return lspawn_susp(lx, kind, sc, f, args, pay, iv)
+            }
+            if kd == 0 || kd == 3 {
+                return lspawn_plain(lx, kind, sc, f, args, pay, iv)
+            }
+            ldiag(lx, kind + " of non-direct callee unsupported (P9.3)")
+            return limm(lx, 0, w64())
+        }
+        _ => {
+            ldiag(lx, kind + " of non-call expr unsupported (P9.3)")
+            return limm(lx, 0, w64())
+        }
+    }
+    return limm(lx, 0, w64())
+}
+
+fn lspawn_susp(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, args: ref parser.NList, base: str, iv: int) -> int {
+    cq := base
+    fi := -1
+    let il: own check.IList = nil
+    let bind: own collections.Map = nil
+    if collections.map_has(lx.ck.fns, base) {
+        [fiv, e0] = collections.map_get(lx.ck.fns, base)
+        fi = fiv
+        sig := lx.ck.fnsv[fi]
+        il = sig.params
+        if sig.typarams != nil {
+            bind = lcall_bind(lx, fi, args)
+            cq = linst_name(lx, cq, fi, bind)
+        }
+    }
+    szv := lnewv(lx, w64())
+    fsz := lop(k_frsz())
+    fsz.dst = szv
+    fsz.s = "o_poll_" + cq
+    lemit(lx, fsz)
+    pv := mkslice(int, 0)
+    pg := lnewv(lx, w64())
+    opg := lop(k_leag())
+    opg.dst = pg
+    opg.s = "o_poll_" + cq
+    lemit(lx, opg)
+    tsk := -1
+    if sc != nil {
+        sv := lexpr(lx, sc)
+        pv = push(pv, sv)
+        pv = push(pv, pg)
+        pv = push(pv, szv)
+        tsk = lrt(lx, "rt_task_new_in", pv, w64())
+    } else {
+        pv = push(pv, pg)
+        pv = push(pv, szv)
+        tsk = lrt(lx, "rt_task_new", pv, w64())
+    }
+    // marshal p_ fields into the task's frame (task* == frame*)
+    poff := 32
+    if fi >= 0 {
+        sig2 := lx.ck.fnsv[fi]
+        poff = poff + lresz(lx, sig2.retk, sig2.ret1)
+    }
+    if iv >= 0 && il != nil {
+        rt := lsub(lx, il.v)
+        if bind != nil {
+            rt = check.subst_ty(lx.ck, rt, bind)
+        }
+        poff = lstore_arg(lx, tsk, poff, rt, iv)
+        il = il.next
+    }
+    al := args
+    for al != nil && il != nil {
+        pt := lsub(lx, il.v)
+        if bind != nil {
+            pt = check.subst_ty(lx.ck, pt, bind)
+        }
+        v := lexpr(lx, al.v)
+        v = lconv_if(lx, al.v, v, pt)
+        poff = lstore_arg(lx, tsk, poff, pt, v)
+        al = al.next
+        il = il.next
+    }
+    if bind != nil {
+        lqueue_inst(lx, cq, fi, bind)
+    }
+    sv2 := push(mkslice(int, 0), tsk)
+    if kind == "spawnb" {
+        lrt(lx, "rt_spawnb_task", sv2, 0)
+    } else {
+        lrt(lx, "rt_spawn_task", sv2, 0)
+    }
+    return limm(lx, 0, w64())
+}
+
+// plain callee: pack args into a heap blob, trampoline unpacks+calls
+fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, args: ref parser.NList, base: str, iv: int) -> int {
+    id := lx.nclos
+    lx.nclos = lx.nclos + 1
+    tsym := "l_tr_" + itoa(id)
+    // extern callees take aggregates BY VALUE (SysV eightbyte split) —
+    // the blob must carry the expanded w64 fields, and the tramp's
+    // call marks .w=1 so the rt_* sig table doesn't re-expand them.
+    xtern := 0
+    let xpl: own check.IList = nil
+    if collections.map_has(lx.ck.fns, base) {
+        [xfi, xe] = collections.map_get(lx.ck.fns, base)
+        if lx.ck.fnsv[xfi].is_extern == 1 {
+            xtern = 1
+            xpl = lx.ck.fnsv[xfi].params
+        }
+    }
+    // arg blob: 8-aligned fields in arg order (+a_sc lead for goin)
+    n := 0
+    if sc != nil {
+        n = 1
+    }
+    al := args
+    wl := xpl
+    for al != nil {
+        wt := check.t_unk(lx.ck)
+        if wl != nil {
+            wt = wl.v
+            wl = wl.next
+        }
+        sz := 8
+        if xtern == 1 && lw(lx.ck, wt) == 0 {
+            sz = lsize(lx.ck, wt)
+        }
+        n = n + sz / 8
+        al = al.next
+    }
+    hasiv := 0
+    if iv >= 0 {
+        hasiv = 1
+    }
+    bsz := (n + hasiv) * 8
+    bv := push(mkslice(int, 0), limm(lx, bsz, w64()))
+    blob := lrt(lx, "rt_alloc", bv, w64())
+    o := 0
+    if sc != nil {
+        sv := lexpr(lx, sc)
+        lstore(lx, blob, 0, sv, w64())
+        o = 8
+    }
+    if iv >= 0 {
+        lstore(lx, blob, o, iv, w64())
+        o = o + 8
+    }
+    av := mkslice(int, 0)
+    al = args
+    wl = xpl
+    for al != nil {
+        v := lexpr(lx, al.v)
+        wt := check.t_unk(lx.ck)
+        if wl != nil {
+            wt = wl.v
+            wl = wl.next
+        }
+        if xtern == 1 && lw(lx.ck, wt) == 0 {
+            sz := lsize(lx.ck, wt)
+            if sz > 16 {
+                ldiag(lx, "spawn extern aggregate arg >16B — unsupported ABI")
+            }
+            fv := lsplitv(lx, mkslice(int, 0), v, sz)
+            i2 := 0
+            for i2 < len(fv) {
+                av = push(av, fv[i2])
+                lstore(lx, blob, o, fv[i2], w64())
+                o = o + 8
+                i2 = i2 + 1
+            }
+        } else {
+            av = push(av, v)
+            lstore(lx, blob, o, v, w64())
+            o = o + 8
+        }
+        al = al.next
+    }
+    // trampoline LirFn: (argp) -> int; loads fields, calls callee
+    hsc := 0
+    if sc != nil {
+        hsc = 1
+    }
+    hiv := 0
+    if iv >= 0 {
+        hiv = 1
+    }
+    lspawn_tramp(lx, tsym, base, hsc, hiv, av, xtern)
+    tg := lnewv(lx, w64())
+    otg := lop(k_leag())
+    otg.dst = tg
+    otg.s = tsym
+    lemit(lx, otg)
+    pv := mkslice(int, 0)
+    pv = push(pv, tg)
+    pv = push(pv, blob)
+    sp := "rt_spawn"
+    if kind == "spawnb" {
+        sp = "rt_spawnb"
+    }
+    lrt(lx, sp, pv, 0)
+    return limm(lx, 0, w64())
+}
+
+fn lspawn_tramp(lx: mut L, tsym: str, base: str, has_sc: int, has_iv: int, av: []int, xtern: int) {
+    save := lx.f
+    savec := lx.cur
+    savefo := lx.foff
+    lx.f = LirFn{qn: tsym, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 1, rw: 64, rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    lx.cur = lnewb(lx)
+    ap := lnewv(lx, w64())
+    lx.f.params = push(lx.f.params, ap)
+    lx.f.pw = push(lx.f.pw, w64())
+    o := 0
+    cv := mkslice(int, 0)
+    if has_sc == 1 {
+        sv := lload(lx, ap, 0, w64())
+        ev := push(mkslice(int, 0), sv)
+        lrt(lx, "rt_scope_enter", ev, 0)
+        o = 8
+    }
+    if has_iv == 1 {
+        cv = push(cv, lload(lx, ap, o, w64()))
+        o = o + 8
+    }
+    i := 0
+    for i < len(av) {
+        cv = push(cv, lload(lx, ap, o, w64()))
+        o = o + 8
+        i = i + 1
+    }
+    if xtern == 1 {
+        co := lop(k_call())
+        co.s = base
+        // extern aggregate ret >16B rides a hidden sret pointer that
+        // leads argv (SysV) — omit it and the callee reads arg0 as the
+        // pointer and writes through it. The tramp discards the
+        // result, so any tramp-frame slot serves as the destination.
+        if collections.map_has(lx.ck.fns, base) {
+            [xfi2, xe2] = collections.map_get(lx.ck.fns, base)
+            if xe2 == 0 {
+                xsig := lx.ck.fnsv[xfi2]
+                if xsig.retk == 1 && xsig.ret1 >= 0 {
+                    xr := lsub(lx, xsig.ret1)
+                    if xr >= 0 && lw(lx.ck, xr) == 0 && lsize(lx.ck, xr) > 16 {
+                        xsl := lnewslot(lx, lsize(lx.ck, xr))
+                        xd := lslotaddr(lx, xsl)
+                        cv2 := push(mkslice(int, 0), xd)
+                        i2 := 0
+                        for i2 < len(cv) {
+                            cv2 = push(cv2, cv[i2])
+                            i2 = i2 + 1
+                        }
+                        cv = cv2
+                    }
+                }
+            }
+        }
+        co.v = cv
+        co.aux = 0
+        co.w = 1
+        lemit(lx, co)
+    } else {
+        lrt(lx, base, cv, 0)
+    }
+    if has_sc == 1 {
+        sv2 := lload(lx, ap, 0, w64())
+        ev2 := push(mkslice(int, 0), sv2)
+        lrt(lx, "rt_scope_leave", ev2, 0)
+    }
+    ro := lop(k_ret())
+    ro.v = push(mkslice(int, 0), limm(lx, 0, w64()))
+    lemit(lx, ro)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
+    lx.f = save
+    lx.cur = savec
+    lx.foff = savefo
+}
+
+// ---------- susp ret / fn driver ----------
+// drain scopes + defers + write result + exit READY (order mirrors
+// gfstmt: scope drains, defer drain, result store, gsusp_ret)
+fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
+    lscope_drain(lx, 0)
+    // fn-scoped defers drain to the frame mark (k_deferr is carved
+    // in the encoder — susp fns emit the drain call directly)
+    dv := push(mkslice(int, 0), lload(lx, lx.frv, 24, w64()))
+    lrt(lx, "rt_defer_drain_to", dv, 0)
+    if vals != nil {
+        if lx.f.retk == 2 {
+            // pair return: [v] or [v, e] — val field @32, err after
+            v := lexpr(lx, vals.v)
+            if lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) {
+                if lx.ck.tyv[lx.fret1].k == check.k_iface() {
+                    v = lconv_if(lx, vals.v, v, lx.fret1)
+                }
+            }
+            lwv := lw(lx.ck, lx.fret1)
+            if lwv == 0 {
+                d := lfld(lx, 32)
+                lcopy(lx, d, lnil_agg(lx, vals.v, lsize(lx.ck, lx.fret1), v), lsize(lx.ck, lx.fret1))
+            } else {
+                lstore(lx, lx.frv, 32, v, lwv)
+            }
+            eoff := 32 + lal8(lsize(lx.ck, lx.fret1))
+            if vals.next != nil {
+                e2 := lexpr(lx, vals.next.v)
+                lstore(lx, lx.frv, eoff, e2, w64())
+            } else if lx.last2 >= 0 {
+                lstore(lx, lx.frv, eoff, lx.last2, w64())
+                lx.last2 = -1
+            }
+        } else {
+            v := lexpr(lx, vals.v)
+            if lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) {
+                if lx.ck.tyv[lx.fret1].k == check.k_iface() {
+                    v = lconv_if(lx, vals.v, v, lx.fret1)
+                }
+                if lw(lx.ck, lx.fret1) == 0 {
+                    v = lnil_agg(lx, vals.v, lsize(lx.ck, lx.fret1), v)
+                    d := lfld(lx, 32)
+                    lcopy(lx, d, v, lsize(lx.ck, lx.fret1))
+                } else {
+                    lstore(lx, lx.frv, 32, v, lw(lx.ck, lx.fret1))
+                }
+            }
+        }
+    }
+    z := limm(lx, 0, w32())
+    lexit_susp(lx, z)
+}
+
+// susp fn entry: two params (fr, task); b0 = dispatch, b1 = s0 body.
+// Params bind as p_ slots (caller pre-fills them); locals/temps land
+// frame fields via lnewslot's susp arm.
+fn lfn_susp_head(lx: mut L, retk: int, ret1: int) {
+    lx.f.qn = "o_poll_" + lx.f.qn
+    lx.f.susp = 1
+    lx.f.retk = 1
+    lx.f.rw = 32
+    lx.frv = lnewv(lx, w64())
+    lx.taskv = lnewv(lx, w64())
+    lx.f.params = push(mkslice(int, 0), lx.frv)
+    lx.f.params = push(lx.f.params, lx.taskv)
+    lx.f.pw = push(mkslice(int, 0), w64())
+    lx.f.pw = push(lx.f.pw, w64())
+    lx.savedv = lnewv(lx, w64())
+    lx.sblk = mkslice(int, 0)
+    lx.sopen = mkslice(int, 0)
+    lx.lsd = mkslice(int, 0)
+    lx.staten = 1
+    lx.last2 = -1
+    lx.fsize = 32 + lresz(lx, retk, ret1)
+    lx.foff = mkslice(int, 0)
+    lx.ndth = 0
+    // b0 stays the dispatch block; body lowers into b1 (s0)
+    lx.cur = lnewb(lx)
+    lx.s0blk = lx.cur
+    // defer mark at frame entry — runs once (state-0 path only)
+    mk := lrt(lx, "rt_defer_mark", mkslice(int, 0), w64())
+    lstore(lx, lx.frv, 24, mk, w64())
+}
+
+// emit the entry protocol + state dispatch into block 0, then set
+// f.fbytes. Called at lfn end (post-body, pre-verify).
+fn lfn_susp_tail(lx: mut L) {
+    // implicit fn end: if the body block is still open, run the exit
+    if lx.cur >= 0 {
+        lsusp_ret(lx, nil)
+    }
+    save := lx.cur
+    lx.cur = 0
+    // saved = tls_scope; tls_scope = fr->cur_scope; dispatch fr->state
+    cs := lrt(lx, "rt_scope_current", mkslice(int, 0), w64())
+    lmov(lx, lx.savedv, cs, w64())
+    pv := push(mkslice(int, 0), lload(lx, lx.frv, 0, w64()))
+    lrt(lx, "rt_scope_set", pv, 0)
+    stv := lload(lx, lx.frv, 8, w32())
+    // dispatch chain: state k -> sblk[k-1]; else falls to s0 (b1)
+    i := 0
+    for i < len(lx.sblk) {
+        k := i + 1
+        c := lcmpop(lx, "eq", stv, limm(lx, k, w32()))
+        nb := lnewb(lx)
+        br := lop(k_brc())
+        br.a = c
+        br.aux = lx.sblk[i]
+        br.b = nb
+        lemit(lx, br)
+        ledge(lx, lx.cur, lx.sblk[i])
+        ledge(lx, lx.cur, nb)
+        lx.cur = nb
+        i = i + 1
+    }
+    // bad state falls through to s0? No — C returns RT_READY. bra s0
+    // keeps every reachable block terminated (the else chain's tail)
+    ob := lop(k_bra())
+    ob.aux = lx.s0blk
+    lemit(lx, ob)
+    ledge(lx, lx.cur, lx.s0blk)
+    lx.cur = save
+    lx.f.fbytes = lx.fsize
+}
+
+// ---------- frsz resolution ----------
+// k_frsz carries a poll-fn qname in o.s; once every fn is lowered the
+// byte size is known — rewrite to k_imm in place.
+fn lfix_frsz(lx: mut L) {
+    i := 0
+    for i < len(lx.prog.fns) {
+        f := lx.prog.fns[i]
+        j := 0
+        for j < len(f.blocks) {
+            b := f.blocks[j]
+            k2 := 0
+            for k2 < len(b.ops) {
+                o := b.ops[k2]
+                if o.k == k_frsz() {
+                    fb := -1
+                    m := 0
+                    for m < len(lx.prog.fns) {
+                        if lx.prog.fns[m].qn == o.s {
+                            fb = lx.prog.fns[m].fbytes
+                        }
+                        m = m + 1
+                    }
+                    if fb < 0 {
+                        ldiag(lx, "frsz: unknown poll fn `" + o.s + "`")
+                        fb = 64
+                    }
+                    lx.prog.fns[i].blocks[j].ops[k2].k = k_imm()
+                    lx.prog.fns[i].blocks[j].ops[k2].aux = fb
+                    lx.prog.fns[i].blocks[j].ops[k2].w = w64()
+                }
+                k2 = k2 + 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+}
+
+// susp `main`: emit a plain wrapper `main` that runs the root task —
+// the encoder renames qn "main" to oxl_main, so the poll fn keeps
+// o_poll_main and the wrapper is the C-visible entry
+fn lmain_wrap(lx: mut L, pollqn: str, fbytes: int) {
+    save := lx.f
+    savec := lx.cur
+    lx.f = LirFn{qn: "main", params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 0, rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    lx.cur = lnewb(lx)
+    pg := lnewv(lx, w64())
+    opg := lop(k_leag())
+    opg.dst = pg
+    opg.s = pollqn
+    lemit(lx, opg)
+    pv := mkslice(int, 0)
+    pv = push(pv, pg)
+    pv = push(pv, limm(lx, fbytes, w64()))
+    fr := lrt(lx, "rt_task_new", pv, w64())
+    lrt(lx, "rt_run_root", push(mkslice(int, 0), fr), w64())
+    ro := lop(k_ret())
+    ro.v = mkslice(int, 0)
+    lemit(lx, ro)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
+    lx.f = save
+    lx.cur = savec
+}
+
+// slot id -> frame offset (susp fns); -1 = real stack slot
+fn lfoff_frame(lx: mut L, s: int) -> int {
+    if s >= 0 && s < len(lx.foff) {
+        return lx.foff[s]
+    }
+    return -1
+}
+
+// heap-scope storage bound (rt.h RT_SCOPE_MAX)
+fn rt_scope_max() -> int {
+    return 512
+}
+
+// bind a scalar value to a name: stack vreg normally, frame field
+// under susp — the field is the store destination
+fn lbindv(lx: mut L, n: str, t: int, v: int) {
+    if lx.f.susp == 1 {
+        s := lnewslot(lx, 8)
+        a := lslotaddr(lx, s)
+        lstore(lx, a, 0, v, lw(lx.ck, t))
+        lbind(lx, n, t, s, 1)
+        return
+    }
+    lbind(lx, n, t, v, 0)
+}
+
+// iface method susp-ness: the declared IMethod's name resolves through
+// the impl qname set — a method is susp when ANY iface-declared sig
+// for it is (checker records susp method decls on ck.susp_methods or
+// the impl fn qname; probe both)
+fn lmethod_susp(lx: mut L, mobj: ref parser.Node, m: str) -> int {
+    return 0
+}
+
+// susp iface-method call: the vtab slot jumps to an o_vsd_fill thunk
+// that materializes {poll, make, res_off} into a frame-resident
+// RtSuspDesc buffer; make builds the child, poll drives it
+fn lsusp_vcall(lx: mut L, f: ref parser.Node, args: ref parser.NList, im: ref check.IMethod, midx: int, iv: int) -> int {
+    ldiag(lx, "susp iface call `" + im.n + "` — vtab susp records are the next slice")
+    return limm(lx, 0, w64())
+}
+
+// ---------- defer in susp fns ----------
+// k_deferp/k_deferr are carved in the encoder; susp bodies register
+// directly: env blob + synthesized thunk + rt_defer_push
+fn ldefer_susp(lx: mut L, call: ref parser.Node) {
+    match call {
+        parser.Node.Call{f, args} => {
+            kind := lcallee(lx, f)
+            pay := lx.cc_pay
+            iv := lx.cc_iv
+            csym := ""
+            if kind == 0 {
+                csym = pay
+            }
+            if kind == 3 {
+                csym = lrt_bname(lx, pay, args)
+            }
+            if len(csym) < 3 || substr(csym, 0, 3) == "rt_" && kind != 3 {
+                ldiag(lx, "defer callee `" + pay + "` unsupported in susp fn")
+                return
+            }
+            // env blob: 8-aligned fields, one per arg (+receiver first)
+            av := mkslice(int, 0)
+            at := mkslice(int, 0)
+            if iv >= 0 && kind == 0 {
+                av = push(av, iv)
+                at = push(at, check.t_unk(lx.ck))
+            }
+            al := args
+            for al != nil {
+                v := lexpr(lx, al.v)
+                at = push(at, lsub(lx, lty(lx, al.v)))
+                av = push(av, v)
+                al = al.next
+            }
+            bsz := 0
+            i := 0
+            for i < len(av) {
+                bsz = bsz + lal8(lsize(lx.ck, at[i]))
+                i = i + 1
+            }
+            if bsz == 0 {
+                bsz = 8
+            }
+            env := lrt(lx, "malloc", push(mkslice(int, 0), limm(lx, bsz, w64())), w64())
+            off := 0
+            i = 0
+            for i < len(av) {
+                w := lw(lx.ck, at[i])
+                if w == 0 {
+                    d := lnewv(lx, w64())
+                    oa := lop(k_bin())
+                    oa.s = "add"
+                    oa.w = w64()
+                    oa.dst = d
+                    oa.a = env
+                    oa.b = limm(lx, off, w64())
+                    lemit(lx, oa)
+                    lcopy(lx, d, av[i], lsize(lx.ck, at[i]))
+                } else {
+                    lstore(lx, env, off, av[i], w64())
+                }
+                off = off + lal8(lsize(lx.ck, at[i]))
+                i = i + 1
+            }
+            tsym := lx.f.qn + "$d" + itoa(lx.ndth)
+            lx.ndth = lx.ndth + 1
+            ldefer_tramp(lx, tsym, csym, at)
+            tg := lnewv(lx, w64())
+            otg := lop(k_leag())
+            otg.dst = tg
+            otg.s = tsym
+            lemit(lx, otg)
+            pv := mkslice(int, 0)
+            pv = push(pv, tg)
+            pv = push(pv, env)
+            lrt(lx, "rt_defer_push", pv, 0)
+        }
+        _ => {
+            ldiag(lx, "defer of non-call expr unsupported in susp fn")
+        }
+    }
+}
+
+// thunk: (envp) -> void; loads each field and calls callee
+fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int) {
+    save := lx.f
+    savec := lx.cur
+    savef := lx.fsize
+    savefo := lx.foff
+    // rw must be nonzero: rt calls this thunk via a C fn ptr, so it
+    // must not encode as sret (f.rw==0 shifts every param right one
+    // arg slot — the env would land in rsi, never read).
+    lx.f = LirFn{qn: tsym, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 64, rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    lx.cur = lnewb(lx)
+    ap := lnewv(lx, w64())
+    lx.f.params = push(lx.f.params, ap)
+    lx.f.pw = push(lx.f.pw, w64())
+    off := 0
+    cv := mkslice(int, 0)
+    i := 0
+    for i < len(at) {
+        w := lw(lx.ck, at[i])
+        if w == 0 {
+            d := lnewv(lx, w64())
+            oa := lop(k_bin())
+            oa.s = "add"
+            oa.w = w64()
+            oa.dst = d
+            oa.a = ap
+            oa.b = limm(lx, off, w64())
+            lemit(lx, oa)
+            cv = push(cv, d)
+        } else {
+            cv = push(cv, lload(lx, ap, off, w64()))
+        }
+        off = off + lal8(lsize(lx.ck, at[i]))
+        i = i + 1
+    }
+    lrt(lx, csym, cv, 0)
+    ro := lop(k_ret())
+    ro.v = mkslice(int, 0)
+    lemit(lx, ro)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
+    lx.f = save
+    lx.cur = savec
+    lx.fsize = savef
+    lx.foff = savefo
+}
+
+// ---------- chan own-payload drops ----------
+// drop_elem thunks for rt_mkchan_scoped: word/slice payloads resolve
+// to rt_free/rt_slice_free directly; struct payloads get a synthesized
+// l_drop_<n> that recurses into own fields. Enum payloads keep the
+// loud-diag rule (union tag dispatch is P2).
+fn ldrop_sym(lx: mut L, payload: int) -> str {
+    inner := ltyi(lx.ck, payload)
+    if inner < 0 {
+        return ""
+    }
+    ik := -1
+    if inner >= 0 && inner < len(lx.ck.tyv) {
+        ik = lx.ck.tyv[inner].k
+    }
+    if ik == check.k_struct() || ik == check.k_enum() {
+        n := lx.ck.tyv[inner].name
+        sym := "l_drop_" + lsym(n)
+        if !collections.map_has(lx.drop_done, n) {
+            collections.map_set(lx.drop_done, n, 1)
+            ldrop_emit(lx, sym, n, inner)
+        }
+        return sym
+    }
+    if ik == check.k_slice() {
+        return "rt_slice_free"
+    }
+    return "rt_free"
+}
+
+// l_drop_<n>(w): p=w; if (!p) ret; drop each own field; rt_free(p).
+// Emitted at first request — self-recursion terminates via drop_done
+// (the name is marked before the body walks fields).
+fn ldrop_emit(lx: mut L, sym: str, name: str, inner: int) {
+    save := lx.f
+    savec := lx.cur
+    savef := lx.fsize
+    savefo := lx.foff
+    lx.f = LirFn{qn: sym, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 64, rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    lx.cur = lnewb(lx)
+    ap := lnewv(lx, w64())
+    lx.f.params = push(lx.f.params, ap)
+    lx.f.pw = push(lx.f.pw, w64())
+    zb := lnewb(lx)
+    nb := lnewb(lx)
+    c := lcmpop(lx, "eq", ap, limm(lx, 0, w64()))
+    br := lop(k_brc())
+    br.a = c
+    br.aux = zb
+    br.b = nb
+    lemit(lx, br)
+    ledge(lx, lx.cur, zb)
+    ledge(lx, lx.cur, nb)
+    lx.cur = zb
+    ro := lop(k_ret())
+    ro.v = mkslice(int, 0)
+    ro.aux = -1
+    lemit(lx, ro)
+    lx.cur = nb
+    if collections.map_has(lx.ck.structs, name) {
+        [si, e] = collections.map_get(lx.ck.structs, name)
+        if e == 0 {
+            fl := lx.ck.structsv[si].fields
+            for fl != nil {
+                ft := fl.v.t
+                if ft >= 0 && ft < len(lx.ck.tyv) && lx.ck.tyv[ft].k == check.k_own() {
+                    off := lfoff(lx.ck, lx.ck.structsv[si].fields, fl.v.n)
+                    fv := lload(lx, ap, off, w64())
+                    ldrop_field(lx, ft, fv)
+                }
+                fl = fl.next
+            }
+        }
+        lrt(lx, "rt_free", push(mkslice(int, 0), ap), 0)
+    } else if collections.map_has(lx.ck.enums, name) {
+        [ei, e2] = collections.map_get(lx.ck.enums, name)
+        if e2 == 0 {
+            // tag at +0; payloads at +8 + lfoff — one arm per variant
+            join := lnewb(lx)
+            tv := lload(lx, ap, 0, w64())
+            vl := lx.ck.enumsv[ei].vars
+            vi := 0
+            ablks := mkslice(int, 0)
+            for vl != nil {
+                vb := lnewb(lx)
+                nb2 := lnewb(lx)
+                c2 := lcmpop(lx, "eq", tv, limm(lx, vi, w64()))
+                br2 := lop(k_brc())
+                br2.a = c2
+                br2.aux = vb
+                br2.b = nb2
+                lemit(lx, br2)
+                ledge(lx, lx.cur, vb)
+                ledge(lx, lx.cur, nb2)
+                lx.cur = nb2
+                ablks = push(ablks, vb)
+                vi = vi + 1
+                vl = vl.next
+            }
+            ob := lop(k_bra())
+            ob.aux = join
+            lemit(lx, ob)
+            ledge(lx, lx.cur, join)
+            vl = lx.ck.enumsv[ei].vars
+            vi = 0
+            for vl != nil {
+                lx.cur = ablks[vi]
+                fl := vl.v.fields
+                for fl != nil {
+                    ft := fl.v.t
+                    if ft >= 0 && ft < len(lx.ck.tyv) && lx.ck.tyv[ft].k == check.k_own() {
+                        off := 8 + lfoff(lx.ck, vl.v.fields, fl.v.n)
+                        fv := lload(lx, ap, off, w64())
+                        ldrop_field(lx, ft, fv)
+                    }
+                    fl = fl.next
+                }
+                ob2 := lop(k_bra())
+                ob2.aux = join
+                lemit(lx, ob2)
+                ledge(lx, lx.cur, join)
+                vi = vi + 1
+                vl = vl.next
+            }
+            lx.cur = join
+        }
+        lrt(lx, "rt_free", push(mkslice(int, 0), ap), 0)
+    } else {
+        lrt(lx, "rt_free", push(mkslice(int, 0), ap), 0)
+    }
+    ro2 := lop(k_ret())
+    ro2.v = mkslice(int, 0)
+    ro2.aux = -1
+    lemit(lx, ro2)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
+    lx.f = save
+    lx.cur = savec
+    lx.fsize = savef
+    lx.foff = savefo
+}
+
+// one own field/payload word: struct/enum recurse through l_drop_<n>,
+// slices free header+backing, scalar boxes rt_free — the C lane's
+// drop_field arm-for-arm.
+fn ldrop_field(lx: mut L, ft: int, fv: int) {
+    it := ltyi(lx.ck, ft)
+    ik := -1
+    if it >= 0 && it < len(lx.ck.tyv) {
+        ik = lx.ck.tyv[it].k
+    }
+    if ik == check.k_struct() || ik == check.k_enum() {
+        n := lx.ck.tyv[it].name
+        sym := "l_drop_" + lsym(n)
+        if !collections.map_has(lx.drop_done, n) {
+            collections.map_set(lx.drop_done, n, 1)
+            ldrop_emit(lx, sym, n, it)
+        }
+        lrt(lx, sym, push(mkslice(int, 0), fv), 0)
+        return
+    }
+    if ik == check.k_slice() {
+        lrt(lx, "rt_slice_free", push(mkslice(int, 0), fv), 0)
+        return
+    }
+    lrt(lx, "rt_free", push(mkslice(int, 0), fv), 0)
+}

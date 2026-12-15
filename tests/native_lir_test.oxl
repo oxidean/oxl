@@ -444,9 +444,9 @@ fn test_lir_spill_entry_path() {
     ops[0].id = 0
     ops[0].succ = push(mkslice(int, 0), 0)
     ops[0].pred = push(mkslice(int, 0), 0)
-    rl := native.LirOp{k: native.k_reload(), w: 0, dst: 0, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0)}
-    sp := native.LirOp{k: native.k_spill(), w: 0, dst: -1, a: 0, b: -1, aux: 0, s: "", v: mkslice(int, 0)}
-    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0)}
+    rl := native.LirOp{k: native.k_reload(), w: 0, dst: 0, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: nil}
+    sp := native.LirOp{k: native.k_spill(), w: 0, dst: -1, a: 0, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: nil}
+    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: nil}
     ops[0].ops = push(mkslice(native.LirOp, 0), rl)
     ops[0].ops = push(ops[0].ops, sp)
     ops[0].ops = push(ops[0].ops, br)
@@ -477,11 +477,11 @@ fn verify_cfg_base() -> []native.LirBlock {
     ops[1].ops = mkslice(native.LirOp, 0)
     ops[1].succ = mkslice(int, 0)
     ops[1].pred = mkslice(int, 0)
-    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 1, s: "", v: mkslice(int, 0)}
+    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 1, s: "", v: mkslice(int, 0), vt: nil}
     ops[0].ops = push(ops[0].ops, br)
     ops[0].succ = push(ops[0].succ, 1)
     ops[1].pred = push(ops[1].pred, 0)
-    r := native.LirOp{k: native.k_ret(), w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: mkslice(int, 0)}
+    r := native.LirOp{k: native.k_ret(), w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: mkslice(int, 0), vt: nil}
     ops[1].ops = push(ops[1].ops, r)
     return ops
 }

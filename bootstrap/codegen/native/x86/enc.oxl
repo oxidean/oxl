@@ -344,6 +344,9 @@ fn mov_imm(e: mut Enc, dst: int, v: int, w: int) {
         }
         eb(e, 176 + dst % 8)
         eb(e, (v + 256) % 256)
+        // byte imm leaves the preg's upper bits stale — mask so the
+        // vreg holds a clean w8 value (same rule as x_bin's byte ops)
+        movzx8(e, dst, dst)
         return
     }
     if w == 16 {
@@ -353,6 +356,7 @@ fn mov_imm(e: mut Enc, dst: int, v: int, w: int) {
         }
         eb(e, 184 + dst % 8)
         e16s(e, v)
+        movzx16(e, dst, dst)
         return
     }
     if w == 32 {
@@ -1809,6 +1813,15 @@ fn rtabi(s: str) -> []int {
         t = push(t, 8)
         return t
     }
+    if s == "rt_readfile" || s == "rt_cstr" {
+        t = push(t, 16)
+        return t
+    }
+    if s == "rt_sqlite_query" || s == "rt_sqlite_exec_bind" {
+        t = push(t, 8)
+        t = push(t, 16)
+        return t
+    }
     if s == "rt_find" || s == "rt_streq" || s == "rt_str_cmp" || s == "rt_writefile" {
         t = push(t, 16)
         t = push(t, 16)
@@ -2059,7 +2072,7 @@ fn x_call_ret(e: mut Enc, o: native.LirOp) {
 // encoder translates at the rt boundary: marshal v[1:], then store
 // rax/rdx through v[0].
 fn rtret(s: str) -> int {
-    if s == "rt_itoa" || s == "rt_itoh" || s == "rt_str" || s == "rt_strcat" || s == "rt_substr" || s == "rt_ftoa" || s == "rt_ftoa_p" {
+    if s == "rt_itoa" || s == "rt_itoh" || s == "rt_str" || s == "rt_strcat" || s == "rt_substr" || s == "rt_ftoa" || s == "rt_ftoa_p" || s == "rt_argv" || s == "rt_bufstr" || s == "rt_readfile" || s == "rt_sqlite_query" {
         return 1
     }
     return 0
@@ -2102,11 +2115,10 @@ fn x_call(e: mut Enc, o: native.LirOp) {
         eb(e, 232)
         rp := len(e.b)
         e32s(e, 0)
-        // PLT32 for preemptible shared-lib syms (libm's fmod, libc's
-        // malloc for defer envs) — PC32 against them fails under
-        // -pie; rt_* stays PC32 (archive-local)
+        // PLT32 for preemptible shared-lib syms (libm's fmod) — PC32
+        // against them fails under -pie; rt_* stays PC32 (archive-local)
         rt := native.r_pc32()
-        if o.s == "fmod" || o.s == "malloc" {
+        if o.s == "fmod" {
             rt = native.r_plt32()
         }
         e.relocs = push(e.relocs, native.Reloc{off: rp, sym: o.s, typ: rt, addend: 0 - 4})

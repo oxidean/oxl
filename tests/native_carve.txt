@@ -1,25 +1,39 @@
-# WI-0045 C6 fork-6 carve — corpus files whose native-lane encode
-# currently produces susp-op diagnostics (k_deferp/k_deferr/k_frame/
-# k_clos). The P2.6 lane gate reads this list: carved entries are
-# tagged+skipped, and a file NOT listed that emits a fork-6 diag is
-# a regression. Regenerate by running every tests/*.oxl through
-# tests/x86drv.oxl and grepping for 'fork-6'.
+# WI-0045 C6 fork-6 carve — corpus files whose native-lane build
+# currently refuses (was: susp-op diagnostics; P9.3 retired those).
+# The lane gate reads this list: carved entries must FAIL the native
+# build (any diagnostic), and a file NOT listed that emits a fork-6
+# diag or crashes is a regression. Regenerate by running every
+# tests/*.oxl through `oxl build --target native` and listing the
+# non-zero exits.
 tests/aesgcm_test.oxl
-tests/cancel_join.oxl
-tests/chanbuf_close.oxl
-tests/chanbuf.oxl
+tests/archive_hostile.oxl
+tests/archive_tar.oxl
+tests/archive_zip.oxl
+tests/bignum_test.oxl
+tests/chacha_test.oxl
 tests/chan_own.oxl
 tests/closure_mcall.oxl
-tests/conc_ping.oxl
-tests/conc_scale.oxl
-tests/container_list.oxl
+tests/compress_flate.oxl
+tests/compress_gzip.oxl
 tests/container_ring.oxl
+tests/crypto_rand_test.oxl
 tests/crypto_test.oxl
-tests/defer_order.oxl
-tests/defer_trap.oxl
 tests/db_sql.oxl
+tests/desc_parity.oxl
+tests/desc_rt.oxl
+tests/ed25519_test.oxl
+tests/enc_gob.oxl
+tests/enc_test.oxl
+tests/enc_xml.oxl
+tests/enum_test.oxl
+tests/errors_as.oxl
+tests/exec_test.oxl
 tests/extra_aws.oxl
+tests/extra_testutil.oxl
+tests/flaglog_test.oxl
+tests/float_test.oxl
 tests/fmt_v.oxl
+tests/fsops_test.oxl
 tests/grpc_interop_test.oxl
 tests/grpc_wire_test.oxl
 tests/gui_cancel.oxl
@@ -33,6 +47,8 @@ tests/gui_stress.oxl
 tests/h3_conn_test.oxl
 tests/h3_frame_test.oxl
 tests/h3_interop_test.oxl
+tests/hash_test.oxl
+tests/hkdf_test.oxl
 tests/http2_conn_test.oxl
 tests/http2_flow_test.oxl
 tests/http2_frame_test.oxl
@@ -54,10 +70,16 @@ tests/iface_susp_pair.oxl
 tests/iface_susp_prop.oxl
 tests/iface_susp_rewrap.oxl
 tests/iface_susp_shim.oxl
+tests/image_test.oxl
 tests/io_test.oxl
-tests/js_ident.oxl
+tests/llvm_abi_check.oxl
+tests/log_slog.oxl
 tests/match.oxl
+tests/methods.oxl
+tests/mime.oxl
 tests/mtls_test.oxl
+tests/native_lir_test.oxl
+tests/native_x86_test.oxl
 tests/net_mail.oxl
 tests/net_sock_test.oxl
 tests/net_test.oxl
@@ -65,40 +87,41 @@ tests/net_udp_test.oxl
 tests/net_unix_test.oxl
 tests/net_url.oxl
 tests/nistec_test.oxl
-tests/orphan_join.oxl
+tests/os_surfaces_js_test.oxl
 tests/os_surfaces_test.oxl
 tests/os_test.oxl
-tests/pairfwd.oxl
+tests/qpack_negative_test.oxl
+tests/qpack_test.oxl
 tests/quic_conn_test.oxl
 tests/quic_frame_test.oxl
 tests/quic_protection_test.oxl
 tests/quic_recovery_test.oxl
 tests/quic_tparams_test.oxl
 tests/quic_varint_test.oxl
-tests/recv_narrow.oxl
+tests/reflect.oxl
+tests/regexp_test.oxl
 tests/rsa_test.oxl
-tests/scope_exit.oxl
-tests/select_cancel.oxl
-tests/select_fair.oxl
-tests/select.oxl
-tests/select_shadow.oxl
+tests/sha1_test.oxl
+tests/sha512_test.oxl
 tests/shadow_callee.oxl
 tests/shadow_probe.oxl
 tests/sigtstp_probe.oxl
 tests/sigusr1_wait.oxl
-tests/slices.oxl
-tests/spawn_extern.oxl
 tests/spawn_forms.oxl
+tests/stdlib_test.oxl
 tests/stdmods_test.oxl
 tests/susp_closure.oxl
-tests/susp_guard.oxl
 tests/susp_ownarg.oxl
+tests/term_probe.oxl
+tests/text_template.oxl
 tests/tls12_test.oxl
 tests/tls_driver_test.oxl
 tests/tls_handshake_test.oxl
 tests/tls_keys_test.oxl
-tests/vtab_fn.oxl
+tests/util_test.oxl
 tests/websocket_smoke.oxl
 tests/websocket_test.oxl
 tests/x25519_test.oxl
-tests/zero_str.oxl
+tests/x509_env_test.oxl
+tests/x509_test.oxl
+tests/x86drv.oxl

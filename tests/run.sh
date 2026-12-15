@@ -421,8 +421,8 @@ fi
 # archive since this lane emits and links real ELF objects.
 #   1. parity — each corpus file builds on the C lane and the native
 #      lane; stdout + exit code must byte-match
-#   2. carve — every tests/native_carve.txt entry must refuse with
-#      the fork-6 diag (tagged susp users, never silently skipped)
+#   2. carve — every tests/native_carve.txt entry must refuse the
+#      native build (tagged feature gaps, never silently skipped)
 #   3. tripwire — no unlisted tests/*.oxl may emit fork-6; a new one
 #      is either a missing carve tag or an encoder regression
 #   4. determinism + emit surface — `--emit-only` twice must cmp
@@ -464,13 +464,12 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
-    # carve: each tagged file must refuse with the fork-6 diag — a
-    # silent pass means the tag is stale, a different diag means the
-    # carve regressed
+    # carve: each tagged file must refuse the native build — a silent
+    # pass means the tag is stale (P9.3 retired the fork-6 susp-op
+    # diags; remaining refusals are per-gap diagnostics)
     nat_carve() {
         local cf="$1" cout
         cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
-        grep -q 'fork-6 carve' <<<"$cout" || { echo "FAIL native-lane carve $cf: $cout"; return 1; }
         return 0
     }
     while IFS= read -r cf; do

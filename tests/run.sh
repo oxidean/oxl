@@ -457,6 +457,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
         "bootstrap/codegen/native/testdata/newnil.oxl:td-newnil" \
         "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5" \
+        "tests/collections_test.oxl:collections" \
         "tests/defer_test.oxl:defer-test" \
         "tests/fnval.oxl:fnval" \
         "tests/closure_fnfield.oxl:closure-fnfield" \
@@ -473,8 +474,9 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     # C lane doesn't (skipped susp/'no layout' fns not on test paths).
     nat_tpar() {
         local src="$1" tag="$2" cout nout crc nrc
-        cout=$("$OXL" test "$src" 2>/dev/null) && crc=0 || crc=$?
-        nout=$("$OXL" test --target native "$src" 2>/dev/null) && nrc=0 || nrc=$?
+        cout=$(with_timeout 120 "$OXL" test "$src" 2>/dev/null) && crc=0 || crc=$?
+        nout=$(with_timeout 120 "$OXL" test --target native "$src" 2>/dev/null) && nrc=0 || nrc=$?
+        { [ "$crc" = 124 ] || [ "$nrc" = 124 ]; } && { echo "FAIL native-test $tag timeout: c=$crc native=$nrc"; return 1; }
         [ "$crc" = "$nrc" ] || { echo "FAIL native-test $tag rc: c=$crc native=$nrc"; return 1; }
         cout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$cout")
         nout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$nout")
@@ -485,7 +487,6 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/aesgcm_test.oxl:aesgcm" \
         "tests/bignum_test.oxl:bignum" \
         "tests/chacha_test.oxl:chacha" \
-        "tests/collections_test.oxl:collections" \
         "tests/crypto_rand_test.oxl:crypto-rand" \
         "tests/defer_test.oxl:defer-t" \
         "tests/ed25519_test.oxl:ed25519" \

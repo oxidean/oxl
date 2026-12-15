@@ -18,7 +18,6 @@ tests/fmt_v.oxl
 tests/grpc_interop_test.oxl
 tests/grpc_wire_test.oxl
 tests/gui_dom.oxl
-tests/h3_conn_test.oxl
 tests/http2_conn_test.oxl
 tests/http2_flow_test.oxl
 tests/http2_frame_test.oxl

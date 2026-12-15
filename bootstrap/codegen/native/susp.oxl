@@ -540,7 +540,19 @@ fn lselect(lx: mut L, arms: ref parser.NList) {
                             }
                         }
                     }
-                    lbindv(lx, sarm_name(a.v), bt, dv)
+                    if lx.f.susp == 1 || lw(lx.ck, bt) == wf64() {
+                        // recv words arrive in a GP vreg — a float
+                        // element bound directly (or stored at wf64)
+                        // reads the xmm register numbered like the GP
+                        // reg. Store the raw bits at w64; reads then
+                        // movsd them back out through the slot.
+                        s2 := lnewslot(lx, 8)
+                        a2 := lslotaddr(lx, s2)
+                        lstore(lx, a2, 0, dv, w64())
+                        lbind(lx, sarm_name(a.v), bt, s2, 1)
+                    } else {
+                        lbind(lx, sarm_name(a.v), bt, dv, 0)
+                    }
                 }
                 lstmt(lx, body)
                 lpop(lx)
@@ -617,20 +629,26 @@ fn lspawn_susp(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, ar
             cq = linst_name(lx, cq, fi, bind)
         }
     }
+    // the scope expr evaluates first — a susp sc parks and kills
+    // pre-eval vregs, so the frame-size + poll-addr vregs are only
+    // minted afterwards
+    sv := -1
+    if sc != nil {
+        sv = lexpr(lx, sc)
+    }
     szv := lnewv(lx, w64())
     fsz := lop(k_frsz())
     fsz.dst = szv
     fsz.s = "o_poll_" + cq
     lemit(lx, fsz)
-    pv := mkslice(int, 0)
     pg := lnewv(lx, w64())
     opg := lop(k_leag())
     opg.dst = pg
     opg.s = "o_poll_" + cq
     lemit(lx, opg)
+    pv := mkslice(int, 0)
     tsk := -1
     if sc != nil {
-        sv := lexpr(lx, sc)
         pv = push(pv, sv)
         pv = push(pv, pg)
         pv = push(pv, szv)
@@ -1766,6 +1784,7 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
             iv := lx.cc_iv
             csym := ""
             midx := -1
+            iret := -1
             if kind == 0 || kind == 2 {
                 csym = pay
             }
@@ -1791,6 +1810,13 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
                                 if ml2 != nil && ml2.v.susp == 1 {
                                     ldiag(lx, "defer of susp iface method `" + pay + "` unsupported")
                                     return
+                                }
+                                if ml2 != nil && ml2.v.retk > 0 {
+                                    // resolved method's ret1 — the
+                                    // tramp's sret decision needs it;
+                                    // csym is a bare name that can't
+                                    // resolve through ck.fns
+                                    iret = lsub(lx, ml2.v.ret1)
                                 }
                                 if ml2 == nil {
                                     midx = -1
@@ -1921,7 +1947,7 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
             }
             tsym := lx.f.qn + "$d" + itoa(lx.ndth)
             lx.ndth = lx.ndth + 1
-            ldefer_tramp(lx, tsym, csym, at, midx)
+            ldefer_tramp(lx, tsym, csym, at, midx, iret)
             tg := lnewv(lx, w64())
             otg := lop(k_leag())
             otg.dst = tg
@@ -1940,7 +1966,7 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
 
 // thunk: (envp) -> void; loads each field and calls callee. midx >= 0
 // spells an iface dispatch: env[0]=data, env[1]=vtab, then args.
-fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int, midx: int) {
+fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int, midx: int, irt: int) {
     save := lx.f
     savec := lx.cur
     savef := lx.fsize
@@ -1975,9 +2001,17 @@ fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int, midx: int) {
         i = i + 1
     }
     // discarded aggregate return still needs a writable sret dst at
-    // arg0 (native convention, same as ldefer_thunk)
+    // arg0 (native convention, same as ldefer_thunk). For iface
+    // dispatch csym is the BARE method name — ck.fns keys on
+    // Type.name and can never resolve it; the resolved IMethod's
+    // ret1 arrives as `irt` instead.
     sretv := -1
-    if collections.map_has(lx.ck.fns, csym) {
+    if midx >= 0 {
+        if irt >= 0 && irt < len(lx.ck.tyv) && lx.ck.tyv[irt].k != check.k_void() && lx.ck.tyv[irt].k != check.k_unk() && lw(lx.ck, irt) == 0 {
+            dsl2 := lnewslot(lx, lsize(lx.ck, irt))
+            sretv = lslotaddr(lx, dsl2)
+        }
+    } else if collections.map_has(lx.ck.fns, csym) {
         [dfr, dfe] = collections.map_get(lx.ck.fns, csym)
         if dfe == 0 {
             dsig := lx.ck.fnsv[dfr]

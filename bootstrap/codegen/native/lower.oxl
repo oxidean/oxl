@@ -472,7 +472,7 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
     if n == "print" || n == "println" || n == "assert" {
         return check.t_void(lx.ck)
     }
-    if n == "itoa" || n == "itoh" || n == "substr" {
+    if n == "itoa" || n == "itoh" || n == "substr" || n == "bufstr" || n == "argv" || n == "readfile" || n == "str" || n == "sqlite_query" {
         return check.t_str(lx.ck)
     }
     if n == "atof" || n == "itof" {
@@ -538,6 +538,15 @@ fn lty_builtin(lx: mut L, n: str, args: ref parser.NList) -> int {
     }
     if n == "mkscope" || n == "curscope" {
         return check.tk(lx.ck, check.k_scope())
+    }
+    if n == "mkbuf" {
+        return check.ti(lx.ck, check.k_own(), check.t_unk(lx.ck))
+    }
+    if n == "mkshared" {
+        return check.tk(lx.ck, check.k_shared())
+    }
+    if n == "cstr" {
+        return check.tk(lx.ck, check.k_cstr())
     }
     if n == "sjoin" || n == "send" || n == "close" || n == "scancel" {
         // sjoin's int surfaces through the leaf-park result, not this
@@ -4477,7 +4486,14 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                         o.s = "g:" + gn3
                         lemit(lx, o)
                         [gt, e2] = collections.map_get(lx.ck.globals, gn3)
-                        lstore(lx, g, 0, v, lw(lx.ck, gt))
+                        gw := lw(lx.ck, gt)
+                        if gw == 0 {
+                            v = lconv_if(lx, val, v, gt)
+                            v = lnil_agg(lx, val, lsize(lx.ck, gt), v)
+                            lcopy(lx, g, v, lsize(lx.ck, gt))
+                        } else {
+                            lstore(lx, g, 0, v, gw)
+                        }
                     } else {
                         ldiag(lx, "assign to unresolved `" + nm + "`")
                     }

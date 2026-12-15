@@ -507,10 +507,32 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/stdlib_test.oxl:stdlib" \
         "tests/util_test.oxl:util" \
         "tests/x25519_test.oxl:x25519" \
-        "tests/x509_env_test.oxl:x509-env" \
         "tests/x509_test.oxl:x509"; do
         par "tpar-${spec##*:}" nat_tpar "${spec%%:*}" "${spec##*:}"
     done
+    # x509-env: every test fn guards on its OXL_SSL_* scenario — an
+    # unset-env run skips all four and reports vacuous parity. Run the
+    # comparison once per explicit config (same four the C-binary
+    # checks use below).
+    nat_tpar_x509() {
+        local cfg cf cd cout nout crc nrc
+        for cfg in \
+            "tests/fixtures/x509/roots.pem|" \
+            "|tests/fixtures/x509/dir" \
+            "tests/fixtures/x509/does-not-exist.pem|" \
+            "|tests/fixtures/x509/dirbad"; do
+            cf=${cfg%%|*}; cd=${cfg##*|}
+            cout=$(OXL_SSL_CERT_FILE="$cf" OXL_SSL_CERT_DIR="$cd" with_timeout 120 "$OXL" test tests/x509_env_test.oxl 2>/dev/null) && crc=0 || crc=$?
+            nout=$(OXL_SSL_CERT_FILE="$cf" OXL_SSL_CERT_DIR="$cd" with_timeout 120 "$OXL" test --target native tests/x509_env_test.oxl 2>/dev/null) && nrc=0 || nrc=$?
+            { [ "$crc" = 124 ] || [ "$nrc" = 124 ]; } && { echo "FAIL native-test x509-env timeout: c=$crc native=$nrc"; return 1; }
+            [ "$crc" = "$nrc" ] || { echo "FAIL native-test x509-env rc ($cf/$cd): c=$crc native=$nrc"; return 1; }
+            cout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$cout")
+            nout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$nout")
+            [ "$cout" = "$nout" ] || { echo "FAIL native-test x509-env out ($cf/$cd):"; diff <(echo "$cout") <(echo "$nout") | head -10; return 1; }
+        done
+        echo "  native-test parity: x509-env ok"
+    }
+    par "tpar-x509-env" nat_tpar_x509
     par_join "native-test parity" || exit 1
     echo "  native-test parity: 26 files"
     # carve: each tagged file must refuse the native build — a silent

@@ -1427,7 +1427,7 @@ OxlStr o_f_native_sarm_name(struct o_en_parser_Node* n);
 int64_t o_f_native_lspawn(struct o_s_native_L* lx, OxlStr kind, struct o_en_parser_Node* sc, struct o_en_parser_Node* e);
 int64_t o_f_native_lspawn_susp(struct o_s_native_L* lx, OxlStr kind, struct o_en_parser_Node* sc, struct o_en_parser_Node* f, struct o_s_parser_NList* args, OxlStr base, int64_t iv);
 int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_en_parser_Node* sc, struct o_en_parser_Node* f, struct o_s_parser_NList* args, OxlStr base, int64_t iv);
-void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, int64_t has_sc, int64_t has_iv, RtSlice aspec, RtSlice wspec, int64_t xtern);
+void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, int64_t has_sc, int64_t has_iv, RtSlice aspec, RtSlice wspec, int64_t xtern, int64_t sretk, int64_t sret1);
 void o_f_native_lsusp_ret(struct o_s_native_L* lx, struct o_s_parser_NList* vals);
 void o_f_native_lfn_susp_head(struct o_s_native_L* lx, int64_t retk, int64_t ret1);
 void o_f_native_lfn_susp_tail(struct o_s_native_L* lx);
@@ -36344,6 +36344,10 @@ int64_t o_f_native_lsusp_leaf(struct o_s_native_L* lx, OxlStr name, struct o_s_p
     argv2 = ({ int64_t _pv = ({ int64_t __rc; struct o_en_parser_Node* _ba1925 = al->f_v; rt_borrow_read(_ba1925); __rc = o_f_native_lexpr(lx, _ba1925); rt_unborrow(_ba1925); __rc; }); rt_slice_push(argv2, sizeof(int64_t), &_pv); });
     al = al->f_next;
     }
+    int64_t shold = (-1LL);
+    if (((rt_streq(name, rt_str_lit("sjoin"))) && ((argv2).len > 0LL))) {
+    shold = o_f_native_lsusp_hold(lx, (*({ RtSlice _ms = argv2; int64_t _mi = 0LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })), o_f_native_w64());
+    }
     if ((!rt_streq(name, rt_str_lit("sjoin")))) {
     o_f_native_lcancel_chk(lx);
     }
@@ -36358,7 +36362,11 @@ int64_t o_f_native_lsusp_leaf(struct o_s_native_L* lx, OxlStr name, struct o_s_p
     o_f_native_lpoll_split(lx, p);
     if ((rt_streq(name, rt_str_lit("sjoin")))) {
     if (((argv2).len > 0LL)) {
-    RtSlice fv = ({ int64_t _pv = (*({ RtSlice _ms = argv2; int64_t _mi = 0LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })); rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
+    int64_t sv = o_f_native_lsusp_take(lx, shold, o_f_native_w64());
+    if ((sv < 0LL)) {
+    sv = (*({ RtSlice _ms = argv2; int64_t _mi = 0LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
+    }
+    RtSlice fv = ({ int64_t _pv = sv; rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
     rt_defer_drain_to(_dmark);
     return o_f_native_lrt(lx, rt_str_lit("rt_scope_finish_named"), fv, o_f_native_w64());
     }
@@ -36462,17 +36470,20 @@ void o_f_native_lselect(struct o_s_native_L* lx, struct o_s_parser_NList* arms) 
     int64_t sarr = o_f_native_lnewslot(lx, ((int64_t)((uint64_t)(((int64_t)((uint64_t)(ncv) * (uint64_t)(8LL)))) + (uint64_t)(8LL))));
     int64_t sa = o_f_native_lslotaddr(lx, sarr);
     int64_t tmo = o_f_native_limm(lx, (-1LL), o_f_native_w64());
+    int64_t tmos = (-1LL);
     int64_t he = 0LL;
     int64_t j = 0LL;
     a = arms;
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* ms = (*_ms).u.v47.f_ms; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     if ((rt_streq(kind, rt_str_lit("recv")))) {
     int64_t cv = ({ int64_t __rc; struct o_en_parser_Node* _ba1926 = ch; rt_borrow_read(_ba1926); __rc = o_f_native_lexpr(lx, _ba1926); rt_unborrow(_ba1926); __rc; });
+    sa = o_f_native_lslotaddr(lx, sarr);
     o_f_native_lstore(lx, sa, ((int64_t)((uint64_t)(j) * (uint64_t)(8LL))), cv, o_f_native_w64());
     j = ((int64_t)((uint64_t)(j) + (uint64_t)(1LL)));
     }
     if ((rt_streq(kind, rt_str_lit("timeout")))) {
     tmo = ({ int64_t __rc; struct o_en_parser_Node* _ba1927 = ms; rt_borrow_read(_ba1927); __rc = o_f_native_lexpr(lx, _ba1927); rt_unborrow(_ba1927); __rc; });
+    tmos = o_f_native_lsusp_hold(lx, tmo, o_f_native_w64());
     }
     if ((rt_streq(kind, rt_str_lit("else")))) {
     he = 1LL;
@@ -36482,6 +36493,10 @@ void o_f_native_lselect(struct o_s_native_L* lx, struct o_s_parser_NList* arms) 
     }
     o_f_native_lcancel_chk(lx);
     o_f_native_lpark_emit(lx);
+    sa = o_f_native_lslotaddr(lx, sarr);
+    if ((tmos >= 0LL)) {
+    tmo = o_f_native_lsusp_take(lx, tmos, o_f_native_w64());
+    }
     RtSlice pv = rt_mkslice(0LL, sizeof(int64_t));
     pv = ({ int64_t _pv = sa; rt_slice_push(pv, sizeof(int64_t), &_pv); });
     pv = ({ int64_t _pv = o_f_native_limm(lx, ncv, o_f_native_w64()); rt_slice_push(pv, sizeof(int64_t), &_pv); });
@@ -36718,14 +36733,36 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     lx->f_nclos = ((int64_t)((uint64_t)(lx->f_nclos) + (uint64_t)(1LL)));
     OxlStr tsym = rt_strcat(rt_str_lit("l_tr_"), rt_itoa(id));
     int64_t xtern = 0LL;
+    int64_t sfi = (-1LL);
+    int64_t sretk = 0LL;
+    int64_t sret1 = (-1LL);
     struct o_s_check_IList* xpl = 0;
+    struct o_s_collections_Map* sbind = 0;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_fns, base); })) {
     struct o_ret_collections_map_get _r1945 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba1946 = lx->f_ck->f_fns; rt_borrow_read(_ba1946); __rc = o_f_collections_map_get(_ba1946, base); rt_unborrow(_ba1946); __rc; });
     int64_t xfi = _r1945.val;
     int64_t xe = _r1945.err;
-    if (((*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = xfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_is_extern == 1LL)) {
+    sfi = xfi;
+    struct o_s_check_FnSig xs = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = xfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
+    xpl = xs.f_params;
+    if (((iv >= 0LL) && (xpl != 0))) {
+    xpl = xpl->f_next;
+    }
+    if ((xs.f_is_extern == 1LL)) {
     xtern = 1LL;
-    xpl = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = xfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_params;
+    }
+    if ((xs.f_typarams != 0)) {
+    sbind = o_f_native_lcall_bindr(lx, xfi, 0, args);
+    sretk = xs.f_retk;
+    if ((xs.f_ret1 >= 0LL)) {
+    sret1 = o_f_native_lsub(lx, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, xs.f_ret1, sbind); }));
+    }
+    base = ({ OxlStr __rc; struct o_s_collections_Map* _ba1947 = sbind; rt_borrow_read(_ba1947); __rc = o_f_native_linst_name(lx, base, xfi, _ba1947); rt_unborrow(_ba1947); __rc; });
+    } else {
+    sretk = xs.f_retk;
+    if ((xs.f_ret1 >= 0LL)) {
+    sret1 = o_f_native_lsub(lx, xs.f_ret1);
+    }
     }
     }
     int64_t n = 0LL;
@@ -36738,11 +36775,14 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     int64_t wt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, lx->f_ck); });
     if ((wl != 0)) {
     wt = wl->f_v;
+    if ((sbind != 0)) {
+    wt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, wt, sbind); });
+    }
     wl = wl->f_next;
     }
     int64_t sz = 8LL;
-    if (((xtern == 1LL) && (({ int64_t __rc; struct o_s_check_Ck* _ba1947 = lx->f_ck; rt_borrow_read(_ba1947); __rc = o_f_native_lw(_ba1947, wt); rt_unborrow(_ba1947); __rc; }) == 0LL))) {
-    sz = ({ int64_t __rc; struct o_s_check_Ck* _ba1948 = lx->f_ck; rt_borrow_read(_ba1948); __rc = o_f_native_lsize(_ba1948, wt); rt_unborrow(_ba1948); __rc; });
+    if ((({ int64_t __rc; struct o_s_check_Ck* _ba1948 = lx->f_ck; rt_borrow_read(_ba1948); __rc = o_f_native_lw(_ba1948, wt); rt_unborrow(_ba1948); __rc; }) == 0LL)) {
+    sz = o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1949 = lx->f_ck; rt_borrow_read(_ba1949); __rc = o_f_native_lsize(_ba1949, wt); rt_unborrow(_ba1949); __rc; }));
     }
     n = ((int64_t)((uint64_t)(n) + (uint64_t)((sz / 8LL))));
     al = al->f_next;
@@ -36771,16 +36811,23 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     al = args;
     wl = xpl;
     while ((al != 0)) {
-    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1949 = al->f_v; rt_borrow_read(_ba1949); __rc = o_f_native_lexpr(lx, _ba1949); rt_unborrow(_ba1949); __rc; });
+    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1950 = al->f_v; rt_borrow_read(_ba1950); __rc = o_f_native_lexpr(lx, _ba1950); rt_unborrow(_ba1950); __rc; });
     int64_t wt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, lx->f_ck); });
     if ((wl != 0)) {
     wt = wl->f_v;
+    if ((sbind != 0)) {
+    wt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, wt, sbind); });
+    }
     wl = wl->f_next;
     } else {
-    wt = o_f_native_lsub(lx, ({ int64_t __rc; struct o_en_parser_Node* _ba1950 = al->f_v; rt_borrow_read(_ba1950); __rc = o_f_native_lty(lx, _ba1950); rt_unborrow(_ba1950); __rc; }));
+    wt = o_f_native_lsub(lx, ({ int64_t __rc; struct o_en_parser_Node* _ba1951 = al->f_v; rt_borrow_read(_ba1951); __rc = o_f_native_lty(lx, _ba1951); rt_unborrow(_ba1951); __rc; }));
     }
-    if (((xtern == 1LL) && (({ int64_t __rc; struct o_s_check_Ck* _ba1951 = lx->f_ck; rt_borrow_read(_ba1951); __rc = o_f_native_lw(_ba1951, wt); rt_unborrow(_ba1951); __rc; }) == 0LL))) {
-    int64_t sz = ({ int64_t __rc; struct o_s_check_Ck* _ba1952 = lx->f_ck; rt_borrow_read(_ba1952); __rc = o_f_native_lsize(_ba1952, wt); rt_unborrow(_ba1952); __rc; });
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1952 = al->f_v; rt_borrow_read(_ba1952); __rc = o_f_native_lconv_if(lx, _ba1952, v, wt); rt_unborrow(_ba1952); __rc; });
+    if ((({ int64_t __rc; struct o_s_check_Ck* _ba1953 = lx->f_ck; rt_borrow_read(_ba1953); __rc = o_f_native_lw(_ba1953, wt); rt_unborrow(_ba1953); __rc; }) == 0LL)) {
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1955 = al->f_v; rt_borrow_read(_ba1955); __rc = o_f_native_lnil_agg(lx, _ba1955, ({ int64_t __rc; struct o_s_check_Ck* _ba1954 = lx->f_ck; rt_borrow_read(_ba1954); __rc = o_f_native_lsize(_ba1954, wt); rt_unborrow(_ba1954); __rc; }), v); rt_unborrow(_ba1955); __rc; });
+    }
+    if (((xtern == 1LL) && (({ int64_t __rc; struct o_s_check_Ck* _ba1956 = lx->f_ck; rt_borrow_read(_ba1956); __rc = o_f_native_lw(_ba1956, wt); rt_unborrow(_ba1956); __rc; }) == 0LL))) {
+    int64_t sz = ({ int64_t __rc; struct o_s_check_Ck* _ba1957 = lx->f_ck; rt_borrow_read(_ba1957); __rc = o_f_native_lsize(_ba1957, wt); rt_unborrow(_ba1957); __rc; });
     RtSlice fv = o_f_native_lsplitv(lx, rt_mkslice(0LL, sizeof(int64_t)), v, sz);
     int64_t i2 = 0LL;
     while ((i2 < (fv).len)) {
@@ -36790,8 +36837,22 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     }
     aspec = ({ int64_t _pv = ((int64_t)((uint64_t)((fv).len) * (uint64_t)(8LL))); rt_slice_push(aspec, sizeof(int64_t), &_pv); });
     wspec = ({ int64_t _pv = o_f_native_w64(); rt_slice_push(wspec, sizeof(int64_t), &_pv); });
+    } else     if ((({ int64_t __rc; struct o_s_check_Ck* _ba1958 = lx->f_ck; rt_borrow_read(_ba1958); __rc = o_f_native_lw(_ba1958, wt); rt_unborrow(_ba1958); __rc; }) == 0LL)) {
+    int64_t sz2 = o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1959 = lx->f_ck; rt_borrow_read(_ba1959); __rc = o_f_native_lsize(_ba1959, wt); rt_unborrow(_ba1959); __rc; }));
+    int64_t ba = o_f_native_lnewv(lx, o_f_native_w64());
+    struct o_s_native_LirOp bo = o_f_native_lop(o_f_native_k_bin());
+    bo.f_s = rt_str_lit("add");
+    bo.f_w = o_f_native_w64();
+    bo.f_dst = ba;
+    bo.f_a = o_f_native_lload(lx, o_f_native_lslotaddr(lx, bslot), 0LL, o_f_native_w64());
+    bo.f_b = o_f_native_limm(lx, o, o_f_native_w64());
+    o_f_native_lemit(lx, bo);
+    o_f_native_lcopy(lx, ba, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1960 = lx->f_ck; rt_borrow_read(_ba1960); __rc = o_f_native_lsize(_ba1960, wt); rt_unborrow(_ba1960); __rc; }));
+    o = ((int64_t)((uint64_t)(o) + (uint64_t)(sz2)));
+    aspec = ({ int64_t _pv = ((int64_t)((uint64_t)(0LL) - (uint64_t)(sz2))); rt_slice_push(aspec, sizeof(int64_t), &_pv); });
+    wspec = ({ int64_t _pv = o_f_native_w64(); rt_slice_push(wspec, sizeof(int64_t), &_pv); });
     } else {
-    int64_t aw = ({ int64_t __rc; struct o_s_check_Ck* _ba1953 = lx->f_ck; rt_borrow_read(_ba1953); __rc = o_f_native_lw(_ba1953, wt); rt_unborrow(_ba1953); __rc; });
+    int64_t aw = ({ int64_t __rc; struct o_s_check_Ck* _ba1961 = lx->f_ck; rt_borrow_read(_ba1961); __rc = o_f_native_lw(_ba1961, wt); rt_unborrow(_ba1961); __rc; });
     if ((aw == 0LL)) {
     aw = o_f_native_w64();
     }
@@ -36802,6 +36863,9 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     }
     al = al->f_next;
     }
+    if ((sbind != 0)) {
+    o_f_native_lqueue_inst(lx, base, sfi, sbind);
+    }
     int64_t hsc = 0LL;
     if ((sc != 0)) {
     hsc = 1LL;
@@ -36810,7 +36874,7 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     if ((iv >= 0LL)) {
     hiv = 1LL;
     }
-    o_f_native_lspawn_tramp(lx, tsym, base, hsc, hiv, aspec, wspec, xtern);
+    o_f_native_lspawn_tramp(lx, tsym, base, hsc, hiv, aspec, wspec, xtern, sretk, sret1);
     int64_t tg = o_f_native_lnewv(lx, o_f_native_w64());
     struct o_s_native_LirOp otg = o_f_native_lop(o_f_native_k_leag());
     otg.f_dst = tg;
@@ -36829,7 +36893,7 @@ int64_t o_f_native_lspawn_plain(struct o_s_native_L* lx, OxlStr kind, struct o_e
     rt_defer_drain_to(_dmark);
 }
 
-void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, int64_t has_sc, int64_t has_iv, RtSlice aspec, RtSlice wspec, int64_t xtern) {
+void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, int64_t has_sc, int64_t has_iv, RtSlice aspec, RtSlice wspec, int64_t xtern, int64_t sretk, int64_t sret1) {
     RtDefer *_dmark = rt_defer_mark();
     struct o_s_native_LirFn save = lx->f_f;
     int64_t savec = lx->f_cur;
@@ -36856,7 +36920,19 @@ void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, 
     int64_t i = 0LL;
     while ((i < (aspec).len)) {
     int64_t a = (*({ RtSlice _ms = aspec; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
-    if ((a > 16LL)) {
+    if ((a < 0LL)) {
+    int64_t pa = o_f_native_lnewv(lx, o_f_native_w64());
+    struct o_s_native_LirOp oa = o_f_native_lop(o_f_native_k_bin());
+    oa.f_s = rt_str_lit("add");
+    oa.f_w = o_f_native_w64();
+    oa.f_dst = pa;
+    oa.f_a = ap;
+    oa.f_b = o_f_native_limm(lx, o, o_f_native_w64());
+    o_f_native_lemit(lx, oa);
+    cv = ({ int64_t _pv = pa; rt_slice_push(cv, sizeof(int64_t), &_pv); });
+    cvt = ({ int64_t _pv = 0LL; rt_slice_push(cvt, sizeof(int64_t), &_pv); });
+    o = ((int64_t)((uint64_t)(o) + (uint64_t)(((int64_t)((uint64_t)(0LL) - (uint64_t)(a))))));
+    } else     if ((a > 16LL)) {
     int64_t pa = o_f_native_lnewv(lx, o_f_native_w64());
     struct o_s_native_LirOp oa = o_f_native_lop(o_f_native_k_bin());
     oa.f_s = rt_str_lit("add");
@@ -36886,16 +36962,8 @@ void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, 
     if ((xtern == 1LL)) {
     struct o_s_native_LirOp co = o_f_native_lop(o_f_native_k_call());
     co.f_s = base;
-    if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_fns, base); })) {
-    struct o_ret_collections_map_get _r1954 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba1955 = lx->f_ck->f_fns; rt_borrow_read(_ba1955); __rc = o_f_collections_map_get(_ba1955, base); rt_unborrow(_ba1955); __rc; });
-    int64_t xfi2 = _r1954.val;
-    int64_t xe2 = _r1954.err;
-    if ((xe2 == 0LL)) {
-    struct o_s_check_FnSig xsig = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = xfi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
-    if (((xsig.f_retk == 1LL) && (xsig.f_ret1 >= 0LL))) {
-    int64_t xr = o_f_native_lsub(lx, xsig.f_ret1);
-    if ((((xr >= 0LL) && (({ int64_t __rc; struct o_s_check_Ck* _ba1956 = lx->f_ck; rt_borrow_read(_ba1956); __rc = o_f_native_lw(_ba1956, xr); rt_unborrow(_ba1956); __rc; }) == 0LL)) && (({ int64_t __rc; struct o_s_check_Ck* _ba1957 = lx->f_ck; rt_borrow_read(_ba1957); __rc = o_f_native_lsize(_ba1957, xr); rt_unborrow(_ba1957); __rc; }) > 16LL))) {
-    int64_t xsl = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba1958 = lx->f_ck; rt_borrow_read(_ba1958); __rc = o_f_native_lsize(_ba1958, xr); rt_unborrow(_ba1958); __rc; }));
+    if (((((sretk == 1LL) && (sret1 >= 0LL)) && (({ int64_t __rc; struct o_s_check_Ck* _ba1962 = lx->f_ck; rt_borrow_read(_ba1962); __rc = o_f_native_lw(_ba1962, sret1); rt_unborrow(_ba1962); __rc; }) == 0LL)) && (({ int64_t __rc; struct o_s_check_Ck* _ba1963 = lx->f_ck; rt_borrow_read(_ba1963); __rc = o_f_native_lsize(_ba1963, sret1); rt_unborrow(_ba1963); __rc; }) > 16LL))) {
+    int64_t xsl = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba1964 = lx->f_ck; rt_borrow_read(_ba1964); __rc = o_f_native_lsize(_ba1964, sret1); rt_unborrow(_ba1964); __rc; }));
     int64_t xd = o_f_native_lslotaddr(lx, xsl);
     RtSlice cv2 = ({ int64_t _pv = xd; rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
     int64_t i2 = 0LL;
@@ -36912,23 +36980,14 @@ void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, 
     }
     cvt = cvt2;
     }
-    }
-    }
-    }
     co.f_v = cv;
     co.f_vt = cvt;
     co.f_aux = 0LL;
     co.f_w = 1LL;
     o_f_native_lemit(lx, co);
     } else {
-    if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_fns, base); })) {
-    struct o_ret_collections_map_get _r1959 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba1960 = lx->f_ck->f_fns; rt_borrow_read(_ba1960); __rc = o_f_collections_map_get(_ba1960, base); rt_unborrow(_ba1960); __rc; });
-    int64_t xfi3 = _r1959.val;
-    int64_t xe3 = _r1959.err;
-    if ((xe3 == 0LL)) {
-    struct o_s_check_FnSig xsig2 = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = xfi3; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
-    if (((((xsig2.f_retk > 0LL) && (xsig2.f_ret1 >= 0LL)) && (xsig2.f_ret1 < (lx->f_ck->f_tyv).len)) && (({ int64_t __rc; struct o_s_check_Ck* _ba1961 = lx->f_ck; rt_borrow_read(_ba1961); __rc = o_f_native_lw(_ba1961, xsig2.f_ret1); rt_unborrow(_ba1961); __rc; }) == 0LL))) {
-    int64_t xsl2 = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba1962 = lx->f_ck; rt_borrow_read(_ba1962); __rc = o_f_native_lsize(_ba1962, xsig2.f_ret1); rt_unborrow(_ba1962); __rc; }));
+    if ((((sretk > 0LL) && (sret1 >= 0LL)) && (({ int64_t __rc; struct o_s_check_Ck* _ba1965 = lx->f_ck; rt_borrow_read(_ba1965); __rc = o_f_native_lw(_ba1965, sret1); rt_unborrow(_ba1965); __rc; }) == 0LL))) {
+    int64_t xsl2 = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba1966 = lx->f_ck; rt_borrow_read(_ba1966); __rc = o_f_native_lsize(_ba1966, sret1); rt_unborrow(_ba1966); __rc; }));
     RtSlice cv2 = ({ int64_t _pv = o_f_native_lslotaddr(lx, xsl2); rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
     int64_t i3 = 0LL;
     while ((i3 < (cv).len)) {
@@ -36936,8 +36995,6 @@ void o_f_native_lspawn_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr base, 
     i3 = ((int64_t)((uint64_t)(i3) + (uint64_t)(1LL)));
     }
     cv = cv2;
-    }
-    }
     }
     o_f_native_lrt(lx, base, cv, 0LL);
     }
@@ -36963,39 +37020,51 @@ void o_f_native_lsusp_ret(struct o_s_native_L* lx, struct o_s_parser_NList* vals
     o_f_native_lrt(lx, rt_str_lit("rt_defer_drain_to"), dv, 0LL);
     if ((vals != 0)) {
     if ((lx->f_fretk == 2LL)) {
-    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1963 = vals->f_v; rt_borrow_read(_ba1963); __rc = o_f_native_lexpr(lx, _ba1963); rt_unborrow(_ba1963); __rc; });
+    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1967 = vals->f_v; rt_borrow_read(_ba1967); __rc = o_f_native_lexpr(lx, _ba1967); rt_unborrow(_ba1967); __rc; });
+    int64_t errv = (-1LL);
+    if (((vals->f_next == 0) && (lx->f_last2 < 0LL))) {
+    int64_t bi = ((int64_t)((uint64_t)(((*({ RtSlice _ms = lx->f_f.f_blocks; int64_t _mi = lx->f_cur; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_native_LirBlock*)_ms.ptr + _mi; })).f_ops).len) - (uint64_t)(1LL)));
+    if ((bi >= 0LL)) {
+    struct o_s_native_LirOp lo = (*({ RtSlice _ms = (*({ RtSlice _ms = lx->f_f.f_blocks; int64_t _mi = lx->f_cur; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_native_LirBlock*)_ms.ptr + _mi; })).f_ops; int64_t _mi = bi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_native_LirOp*)_ms.ptr + _mi; }));
+    if (((lo.f_k == o_f_native_k_call()) || (lo.f_k == o_f_native_k_callv()))) {
+    errv = lo.f_b;
+    }
+    }
+    }
     if (((lx->f_fret1 >= 0LL) && (lx->f_fret1 < (lx->f_ck->f_tyv).len))) {
     if (((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = lx->f_fret1; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_iface }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1964 = vals->f_v; rt_borrow_read(_ba1964); __rc = o_f_native_lconv_if(lx, _ba1964, v, lx->f_fret1); rt_unborrow(_ba1964); __rc; });
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1968 = vals->f_v; rt_borrow_read(_ba1968); __rc = o_f_native_lconv_if(lx, _ba1968, v, lx->f_fret1); rt_unborrow(_ba1968); __rc; });
     }
     }
-    int64_t lwv = ({ int64_t __rc; struct o_s_check_Ck* _ba1965 = lx->f_ck; rt_borrow_read(_ba1965); __rc = o_f_native_lw(_ba1965, lx->f_fret1); rt_unborrow(_ba1965); __rc; });
+    int64_t lwv = ({ int64_t __rc; struct o_s_check_Ck* _ba1969 = lx->f_ck; rt_borrow_read(_ba1969); __rc = o_f_native_lw(_ba1969, lx->f_fret1); rt_unborrow(_ba1969); __rc; });
     if ((lwv == 0LL)) {
     int64_t d = o_f_native_lfld(lx, 32LL);
-    o_f_native_lcopy(lx, d, ({ int64_t __rc; struct o_en_parser_Node* _ba1967 = vals->f_v; rt_borrow_read(_ba1967); __rc = o_f_native_lnil_agg(lx, _ba1967, ({ int64_t __rc; struct o_s_check_Ck* _ba1966 = lx->f_ck; rt_borrow_read(_ba1966); __rc = o_f_native_lsize(_ba1966, lx->f_fret1); rt_unborrow(_ba1966); __rc; }), v); rt_unborrow(_ba1967); __rc; }), ({ int64_t __rc; struct o_s_check_Ck* _ba1968 = lx->f_ck; rt_borrow_read(_ba1968); __rc = o_f_native_lsize(_ba1968, lx->f_fret1); rt_unborrow(_ba1968); __rc; }));
+    o_f_native_lcopy(lx, d, ({ int64_t __rc; struct o_en_parser_Node* _ba1971 = vals->f_v; rt_borrow_read(_ba1971); __rc = o_f_native_lnil_agg(lx, _ba1971, ({ int64_t __rc; struct o_s_check_Ck* _ba1970 = lx->f_ck; rt_borrow_read(_ba1970); __rc = o_f_native_lsize(_ba1970, lx->f_fret1); rt_unborrow(_ba1970); __rc; }), v); rt_unborrow(_ba1971); __rc; }), ({ int64_t __rc; struct o_s_check_Ck* _ba1972 = lx->f_ck; rt_borrow_read(_ba1972); __rc = o_f_native_lsize(_ba1972, lx->f_fret1); rt_unborrow(_ba1972); __rc; }));
     } else {
     o_f_native_lstore(lx, lx->f_frv, 32LL, v, lwv);
     }
-    int64_t eoff = ((int64_t)((uint64_t)(32LL) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1969 = lx->f_ck; rt_borrow_read(_ba1969); __rc = o_f_native_lsize(_ba1969, lx->f_fret1); rt_unborrow(_ba1969); __rc; })))));
+    int64_t eoff = ((int64_t)((uint64_t)(32LL) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1973 = lx->f_ck; rt_borrow_read(_ba1973); __rc = o_f_native_lsize(_ba1973, lx->f_fret1); rt_unborrow(_ba1973); __rc; })))));
     if ((vals->f_next != 0)) {
-    int64_t e2 = ({ int64_t __rc; struct o_en_parser_Node* _ba1970 = vals->f_next->f_v; rt_borrow_read(_ba1970); __rc = o_f_native_lexpr(lx, _ba1970); rt_unborrow(_ba1970); __rc; });
+    int64_t e2 = ({ int64_t __rc; struct o_en_parser_Node* _ba1974 = vals->f_next->f_v; rt_borrow_read(_ba1974); __rc = o_f_native_lexpr(lx, _ba1974); rt_unborrow(_ba1974); __rc; });
     o_f_native_lstore(lx, lx->f_frv, eoff, e2, o_f_native_w64());
     } else     if ((lx->f_last2 >= 0LL)) {
     o_f_native_lstore(lx, lx->f_frv, eoff, lx->f_last2, o_f_native_w64());
     lx->f_last2 = (-1LL);
+    } else     if ((errv >= 0LL)) {
+    o_f_native_lstore(lx, lx->f_frv, eoff, errv, o_f_native_w64());
     }
     } else {
-    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1971 = vals->f_v; rt_borrow_read(_ba1971); __rc = o_f_native_lexpr(lx, _ba1971); rt_unborrow(_ba1971); __rc; });
+    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1975 = vals->f_v; rt_borrow_read(_ba1975); __rc = o_f_native_lexpr(lx, _ba1975); rt_unborrow(_ba1975); __rc; });
     if (((lx->f_fret1 >= 0LL) && (lx->f_fret1 < (lx->f_ck->f_tyv).len))) {
     if (((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = lx->f_fret1; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_iface }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1972 = vals->f_v; rt_borrow_read(_ba1972); __rc = o_f_native_lconv_if(lx, _ba1972, v, lx->f_fret1); rt_unborrow(_ba1972); __rc; });
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1976 = vals->f_v; rt_borrow_read(_ba1976); __rc = o_f_native_lconv_if(lx, _ba1976, v, lx->f_fret1); rt_unborrow(_ba1976); __rc; });
     }
-    if ((({ int64_t __rc; struct o_s_check_Ck* _ba1973 = lx->f_ck; rt_borrow_read(_ba1973); __rc = o_f_native_lw(_ba1973, lx->f_fret1); rt_unborrow(_ba1973); __rc; }) == 0LL)) {
-    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1975 = vals->f_v; rt_borrow_read(_ba1975); __rc = o_f_native_lnil_agg(lx, _ba1975, ({ int64_t __rc; struct o_s_check_Ck* _ba1974 = lx->f_ck; rt_borrow_read(_ba1974); __rc = o_f_native_lsize(_ba1974, lx->f_fret1); rt_unborrow(_ba1974); __rc; }), v); rt_unborrow(_ba1975); __rc; });
+    if ((({ int64_t __rc; struct o_s_check_Ck* _ba1977 = lx->f_ck; rt_borrow_read(_ba1977); __rc = o_f_native_lw(_ba1977, lx->f_fret1); rt_unborrow(_ba1977); __rc; }) == 0LL)) {
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1979 = vals->f_v; rt_borrow_read(_ba1979); __rc = o_f_native_lnil_agg(lx, _ba1979, ({ int64_t __rc; struct o_s_check_Ck* _ba1978 = lx->f_ck; rt_borrow_read(_ba1978); __rc = o_f_native_lsize(_ba1978, lx->f_fret1); rt_unborrow(_ba1978); __rc; }), v); rt_unborrow(_ba1979); __rc; });
     int64_t d = o_f_native_lfld(lx, 32LL);
-    o_f_native_lcopy(lx, d, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1976 = lx->f_ck; rt_borrow_read(_ba1976); __rc = o_f_native_lsize(_ba1976, lx->f_fret1); rt_unborrow(_ba1976); __rc; }));
+    o_f_native_lcopy(lx, d, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1980 = lx->f_ck; rt_borrow_read(_ba1980); __rc = o_f_native_lsize(_ba1980, lx->f_fret1); rt_unborrow(_ba1980); __rc; }));
     } else {
-    o_f_native_lstore(lx, lx->f_frv, 32LL, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1977 = lx->f_ck; rt_borrow_read(_ba1977); __rc = o_f_native_lw(_ba1977, lx->f_fret1); rt_unborrow(_ba1977); __rc; }));
+    o_f_native_lstore(lx, lx->f_frv, 32LL, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1981 = lx->f_ck; rt_borrow_read(_ba1981); __rc = o_f_native_lw(_ba1981, lx->f_fret1); rt_unborrow(_ba1981); __rc; }));
     }
     }
     }
@@ -37155,7 +37224,7 @@ void o_f_native_lbindv(struct o_s_native_L* lx, OxlStr n, int64_t t, int64_t v) 
     if ((lx->f_f.f_susp == 1LL)) {
     int64_t s = o_f_native_lnewslot(lx, 8LL);
     int64_t a = o_f_native_lslotaddr(lx, s);
-    o_f_native_lstore(lx, a, 0LL, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1978 = lx->f_ck; rt_borrow_read(_ba1978); __rc = o_f_native_lw(_ba1978, t); rt_unborrow(_ba1978); __rc; }));
+    o_f_native_lstore(lx, a, 0LL, v, ({ int64_t __rc; struct o_s_check_Ck* _ba1982 = lx->f_ck; rt_borrow_read(_ba1982); __rc = o_f_native_lw(_ba1982, t); rt_unborrow(_ba1982); __rc; }));
     o_f_native_lbind(lx, n, t, s, 1LL);
     rt_defer_drain_to(_dmark);
     return;
@@ -37182,9 +37251,9 @@ int64_t o_f_native_lsusp_vcall(struct o_s_native_L* lx, struct o_en_parser_Node*
     struct o_s_parser_NList* al = args;
     while (((al != 0) && (il != 0))) {
     int64_t pt = o_f_native_lsub(lx, il->f_v);
-    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1979 = al->f_v; rt_borrow_read(_ba1979); __rc = o_f_native_lexpr(lx, _ba1979); rt_unborrow(_ba1979); __rc; });
-    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1980 = al->f_v; rt_borrow_read(_ba1980); __rc = o_f_native_lconv_if(lx, _ba1980, v, pt); rt_unborrow(_ba1980); __rc; });
-    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba1981 = lx->f_ck; rt_borrow_read(_ba1981); __rc = o_f_native_lw(_ba1981, pt); rt_unborrow(_ba1981); __rc; });
+    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba1983 = al->f_v; rt_borrow_read(_ba1983); __rc = o_f_native_lexpr(lx, _ba1983); rt_unborrow(_ba1983); __rc; });
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba1984 = al->f_v; rt_borrow_read(_ba1984); __rc = o_f_native_lconv_if(lx, _ba1984, v, pt); rt_unborrow(_ba1984); __rc; });
+    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba1985 = lx->f_ck; rt_borrow_read(_ba1985); __rc = o_f_native_lw(_ba1985, pt); rt_unborrow(_ba1985); __rc; });
     if ((w == 0LL)) {
     w = o_f_native_w64();
     }
@@ -37265,16 +37334,16 @@ int64_t o_f_native_lsusp_vcall(struct o_s_native_L* lx, struct o_en_parser_Node*
     eo2.f_w = o_f_native_w64();
     eo2.f_dst = ea2;
     eo2.f_a = ea;
-    eo2.f_b = o_f_native_limm(lx, o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1982 = lx->f_ck; rt_borrow_read(_ba1982); __rc = o_f_native_lsize(_ba1982, rt1); rt_unborrow(_ba1982); __rc; })), o_f_native_w64());
+    eo2.f_b = o_f_native_limm(lx, o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1986 = lx->f_ck; rt_borrow_read(_ba1986); __rc = o_f_native_lsize(_ba1986, rt1); rt_unborrow(_ba1986); __rc; })), o_f_native_w64());
     o_f_native_lemit(lx, eo2);
     lx->f_last2 = o_f_native_lload(lx, ea2, 0LL, o_f_native_w64());
     }
     if (((im != 0) && (im->f_retk > 0LL))) {
-    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba1983 = lx->f_ck; rt_borrow_read(_ba1983); __rc = o_f_native_lw(_ba1983, rt1); rt_unborrow(_ba1983); __rc; });
+    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba1987 = lx->f_ck; rt_borrow_read(_ba1987); __rc = o_f_native_lw(_ba1987, rt1); rt_unborrow(_ba1987); __rc; });
     if ((w == 0LL)) {
-    int64_t s = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba1984 = lx->f_ck; rt_borrow_read(_ba1984); __rc = o_f_native_lsize(_ba1984, rt1); rt_unborrow(_ba1984); __rc; }));
+    int64_t s = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba1988 = lx->f_ck; rt_borrow_read(_ba1988); __rc = o_f_native_lsize(_ba1988, rt1); rt_unborrow(_ba1988); __rc; }));
     int64_t a = o_f_native_lslotaddr(lx, s);
-    o_f_native_lcopy(lx, a, ea, ({ int64_t __rc; struct o_s_check_Ck* _ba1985 = lx->f_ck; rt_borrow_read(_ba1985); __rc = o_f_native_lsize(_ba1985, rt1); rt_unborrow(_ba1985); __rc; }));
+    o_f_native_lcopy(lx, a, ea, ({ int64_t __rc; struct o_s_check_Ck* _ba1989 = lx->f_ck; rt_borrow_read(_ba1989); __rc = o_f_native_lsize(_ba1989, rt1); rt_unborrow(_ba1989); __rc; }));
     rv = a;
     } else {
     rv = o_f_native_lload(lx, ea, 0LL, w);
@@ -37375,9 +37444,9 @@ OxlStr o_f_native_lbuild_suspdesc(struct o_s_native_L* lx, OxlStr w, OxlStr impl
     rt_defer_drain_to(_dmark);
     return rt_str_lit("l_void");
     }
-    struct o_ret_collections_map_get _r1986 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba1987 = lx->f_ck->f_fns; rt_borrow_read(_ba1987); __rc = o_f_collections_map_get(_ba1987, fname); rt_unborrow(_ba1987); __rc; });
-    int64_t fi = _r1986.val;
-    int64_t e2 = _r1986.err;
+    struct o_ret_collections_map_get _r1990 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba1991 = lx->f_ck->f_fns; rt_borrow_read(_ba1991); __rc = o_f_collections_map_get(_ba1991, fname); rt_unborrow(_ba1991); __rc; });
+    int64_t fi = _r1990.val;
+    int64_t e2 = _r1990.err;
     OxlStr iname = fname;
     struct o_s_collections_Map* bind = 0;
     struct o_s_check_FnSig sig = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
@@ -37388,12 +37457,12 @@ OxlStr o_f_native_lbuild_suspdesc(struct o_s_native_L* lx, OxlStr w, OxlStr impl
     rt_defer_drain_to(_dmark);
     return rt_str_lit("l_void");
     }
-    iname = ({ OxlStr __rc; struct o_s_collections_Map* _ba1988 = bind; rt_borrow_read(_ba1988); __rc = o_f_native_linst_name(lx, fname, fi, _ba1988); rt_unborrow(_ba1988); __rc; });
+    iname = ({ OxlStr __rc; struct o_s_collections_Map* _ba1992 = bind; rt_borrow_read(_ba1992); __rc = o_f_native_linst_name(lx, fname, fi, _ba1992); rt_unborrow(_ba1992); __rc; });
     }
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_susp, fname); })) {
-    ({ struct o_s_collections_Map* _ba1989 = bind; rt_borrow_read(_ba1989); o_f_native_lbuild_susp_make(lx, tag, iname, fi, _ba1989, m); rt_unborrow(_ba1989); });
+    ({ struct o_s_collections_Map* _ba1993 = bind; rt_borrow_read(_ba1993); o_f_native_lbuild_susp_make(lx, tag, iname, fi, _ba1993, m); rt_unborrow(_ba1993); });
     } else {
-    ({ struct o_s_collections_Map* _ba1990 = bind; rt_borrow_read(_ba1990); o_f_native_lbuild_shim_desc(lx, tag, iname, fi, _ba1990, m); rt_unborrow(_ba1990); });
+    ({ struct o_s_collections_Map* _ba1994 = bind; rt_borrow_read(_ba1994); o_f_native_lbuild_shim_desc(lx, tag, iname, fi, _ba1994, m); rt_unborrow(_ba1994); });
     }
     if ((bind != 0)) {
     o_f_native_lqueue_inst(lx, iname, fi, bind);
@@ -37417,7 +37486,7 @@ void o_f_native_lbuild_susp_make(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     RtSlice wv = ({ int64_t _pv = o_f_native_w64(); rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
     struct o_s_check_IList* ilw = m->f_params;
     while ((ilw != 0)) {
-    int64_t pw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba1991 = lx->f_ck; rt_borrow_read(_ba1991); __rc = o_f_native_lw(_ba1991, o_f_native_lsub(lx, ilw->f_v)); rt_unborrow(_ba1991); __rc; });
+    int64_t pw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba1995 = lx->f_ck; rt_borrow_read(_ba1995); __rc = o_f_native_lw(_ba1995, o_f_native_lsub(lx, ilw->f_v)); rt_unborrow(_ba1995); __rc; });
     if ((pw2 == 0LL)) {
     pw2 = o_f_native_w64();
     }
@@ -37443,6 +37512,7 @@ void o_f_native_lbuild_susp_make(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     int64_t mcs = o_f_native_lcursc(lx);
     o_f_native_lstore(lx, child, 0LL, mcs, o_f_native_w64());
     o_f_native_lstore(lx, child, 8LL, o_f_native_limm(lx, 0LL, o_f_native_w32()), o_f_native_w32());
+    o_f_native_lstore(lx, child, 16LL, o_f_native_limm(lx, 0LL, o_f_native_w64()), o_f_native_w64());
     int64_t poff = ((int64_t)((uint64_t)(32LL) + (uint64_t)(o_f_native_lresz(lx, sig.f_retk, rt1))));
     struct o_s_check_IList* il2 = sig.f_params;
     int64_t ai = 0LL;
@@ -37480,8 +37550,8 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     pt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, pt, bind); });
     }
     sz = ((int64_t)((uint64_t)(sz) + (uint64_t)(8LL)));
-    if ((({ int64_t __rc; struct o_s_check_Ck* _ba1992 = lx->f_ck; rt_borrow_read(_ba1992); __rc = o_f_native_lw(_ba1992, pt); rt_unborrow(_ba1992); __rc; }) == 0LL)) {
-    sz = ((int64_t)((uint64_t)(((int64_t)((uint64_t)(sz) - (uint64_t)(8LL)))) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1993 = lx->f_ck; rt_borrow_read(_ba1993); __rc = o_f_native_lsize(_ba1993, pt); rt_unborrow(_ba1993); __rc; })))));
+    if ((({ int64_t __rc; struct o_s_check_Ck* _ba1996 = lx->f_ck; rt_borrow_read(_ba1996); __rc = o_f_native_lw(_ba1996, pt); rt_unborrow(_ba1996); __rc; }) == 0LL)) {
+    sz = ((int64_t)((uint64_t)(((int64_t)((uint64_t)(sz) - (uint64_t)(8LL)))) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1997 = lx->f_ck; rt_borrow_read(_ba1997); __rc = o_f_native_lsize(_ba1997, pt); rt_unborrow(_ba1997); __rc; })))));
     }
     il = il->f_next;
     }
@@ -37497,7 +37567,7 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     RtSlice wv = ({ int64_t _pv = o_f_native_w64(); rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
     struct o_s_check_IList* ilw = m->f_params;
     while ((ilw != 0)) {
-    int64_t pw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba1994 = lx->f_ck; rt_borrow_read(_ba1994); __rc = o_f_native_lw(_ba1994, o_f_native_lsub(lx, ilw->f_v)); rt_unborrow(_ba1994); __rc; });
+    int64_t pw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba1998 = lx->f_ck; rt_borrow_read(_ba1998); __rc = o_f_native_lw(_ba1998, o_f_native_lsub(lx, ilw->f_v)); rt_unborrow(_ba1998); __rc; });
     if ((pw2 == 0LL)) {
     pw2 = o_f_native_w64();
     }
@@ -37531,7 +37601,7 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     RtSlice cv = rt_mkslice(0LL, sizeof(int64_t));
     int64_t rw2 = 0LL;
     if ((m->f_retk == 1LL)) {
-    rw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba1995 = lx->f_ck; rt_borrow_read(_ba1995); __rc = o_f_native_lw(_ba1995, rt1); rt_unborrow(_ba1995); __rc; });
+    rw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba1999 = lx->f_ck; rt_borrow_read(_ba1999); __rc = o_f_native_lw(_ba1999, rt1); rt_unborrow(_ba1999); __rc; });
     if ((rw2 == 0LL)) {
     cv = ({ int64_t _pv = o_f_native_lnewv(lx, o_f_native_w64()); rt_slice_push(cv, sizeof(int64_t), &_pv); });
     struct o_s_native_LirOp ao = o_f_native_lop(o_f_native_k_bin());
@@ -37550,7 +37620,7 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     if ((bind != 0)) {
     pt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, pt, bind); });
     }
-    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba1996 = lx->f_ck; rt_borrow_read(_ba1996); __rc = o_f_native_lw(_ba1996, pt); rt_unborrow(_ba1996); __rc; });
+    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba2000 = lx->f_ck; rt_borrow_read(_ba2000); __rc = o_f_native_lw(_ba2000, pt); rt_unborrow(_ba2000); __rc; });
     if ((w == 0LL)) {
     int64_t pa = o_f_native_lnewv(lx, o_f_native_w64());
     struct o_s_native_LirOp ao = o_f_native_lop(o_f_native_k_bin());
@@ -37561,7 +37631,7 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     ao.f_b = o_f_native_limm(lx, poff, o_f_native_w64());
     o_f_native_lemit(lx, ao);
     cv = ({ int64_t _pv = pa; rt_slice_push(cv, sizeof(int64_t), &_pv); });
-    poff = ((int64_t)((uint64_t)(poff) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1997 = lx->f_ck; rt_borrow_read(_ba1997); __rc = o_f_native_lsize(_ba1997, pt); rt_unborrow(_ba1997); __rc; })))));
+    poff = ((int64_t)((uint64_t)(poff) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2001 = lx->f_ck; rt_borrow_read(_ba2001); __rc = o_f_native_lsize(_ba2001, pt); rt_unborrow(_ba2001); __rc; })))));
     } else {
     cv = ({ int64_t _pv = o_f_native_lload(lx, f0, poff, w); rt_slice_push(cv, sizeof(int64_t), &_pv); });
     poff = ((int64_t)((uint64_t)(poff) + (uint64_t)(8LL)));
@@ -37573,7 +37643,11 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     oc.f_v = cv;
     oc.f_aux = sig.f_retk;
     if ((sig.f_retk == 2LL)) {
-    oc.f_dst = o_f_native_lnewv(lx, o_f_native_w64());
+    int64_t w1 = ({ int64_t __rc; struct o_s_check_Ck* _ba2002 = lx->f_ck; rt_borrow_read(_ba2002); __rc = o_f_native_lw(_ba2002, rt1); rt_unborrow(_ba2002); __rc; });
+    if ((w1 == 0LL)) {
+    w1 = o_f_native_w64();
+    }
+    oc.f_dst = o_f_native_lnewv(lx, w1);
     oc.f_b = o_f_native_lnewv(lx, o_f_native_w64());
     }
     if (((sig.f_retk == 1LL) && (rw2 > 0LL))) {
@@ -37584,13 +37658,13 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
     o_f_native_lstore(lx, f0, 32LL, oc.f_dst, rw2);
     }
     if ((m->f_retk == 2LL)) {
-    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba1998 = lx->f_ck; rt_borrow_read(_ba1998); __rc = o_f_native_lw(_ba1998, rt1); rt_unborrow(_ba1998); __rc; });
+    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba2003 = lx->f_ck; rt_borrow_read(_ba2003); __rc = o_f_native_lw(_ba2003, rt1); rt_unborrow(_ba2003); __rc; });
     if ((w == 0LL)) {
     o_f_native_ldiag(lx, rt_strcat(rt_strcat(rt_str_lit("susp shim "), tag), rt_str_lit(": pair return with aggregate first element")));
     } else {
     o_f_native_lstore(lx, f0, 32LL, oc.f_dst, w);
     }
-    o_f_native_lstore(lx, f0, ((int64_t)((uint64_t)(32LL) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba1999 = lx->f_ck; rt_borrow_read(_ba1999); __rc = o_f_native_lsize(_ba1999, rt1); rt_unborrow(_ba1999); __rc; }))))), oc.f_b, o_f_native_w64());
+    o_f_native_lstore(lx, f0, ((int64_t)((uint64_t)(32LL) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2004 = lx->f_ck; rt_borrow_read(_ba2004); __rc = o_f_native_lsize(_ba2004, rt1); rt_unborrow(_ba2004); __rc; }))))), oc.f_b, o_f_native_w64());
     }
     o_f_native_lvsd_exit(lx, o_f_native_limm(lx, 0LL, o_f_native_w64()), save, savec, savefo);
     int64_t roff = 0LL;
@@ -37603,7 +37677,7 @@ void o_f_native_lbuild_shim_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr ina
 
 void o_f_native_lbuild_rewrap_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr w2, struct o_s_check_IMethod* m) {
     RtDefer *_dmark = rt_defer_mark();
-    int64_t j2 = ({ int64_t __rc; struct o_s_check_Ck* _ba2000 = lx->f_ck; rt_borrow_read(_ba2000); __rc = o_f_native_limidx(_ba2000, w2, m->f_n); rt_unborrow(_ba2000); __rc; });
+    int64_t j2 = ({ int64_t __rc; struct o_s_check_Ck* _ba2005 = lx->f_ck; rt_borrow_read(_ba2005); __rc = o_f_native_limidx(_ba2005, w2, m->f_n); rt_unborrow(_ba2005); __rc; });
     int64_t rt1 = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, lx->f_ck); });
     if ((m->f_ret1 >= 0LL)) {
     rt1 = o_f_native_lsub(lx, m->f_ret1);
@@ -37621,7 +37695,7 @@ void o_f_native_lbuild_rewrap_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr w
     RtSlice wv = ({ int64_t _pv = o_f_native_w64(); rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); });
     struct o_s_check_IList* ilw = m->f_params;
     while ((ilw != 0)) {
-    int64_t pw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba2001 = lx->f_ck; rt_borrow_read(_ba2001); __rc = o_f_native_lw(_ba2001, o_f_native_lsub(lx, ilw->f_v)); rt_unborrow(_ba2001); __rc; });
+    int64_t pw2 = ({ int64_t __rc; struct o_s_check_Ck* _ba2006 = lx->f_ck; rt_borrow_read(_ba2006); __rc = o_f_native_lw(_ba2006, o_f_native_lsub(lx, ilw->f_v)); rt_unborrow(_ba2006); __rc; });
     if ((pw2 == 0LL)) {
     pw2 = o_f_native_w64();
     }
@@ -37728,20 +37802,26 @@ void o_f_native_lbuild_rewrap_desc(struct o_s_native_L* lx, OxlStr tag, OxlStr w
 
 void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* call) {
     RtDefer *_dmark = rt_defer_mark();
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int64_t kind = ({ int64_t __rc; struct o_en_parser_Node* _ba2002 = f; rt_borrow_read(_ba2002); __rc = o_f_native_lcallee(lx, _ba2002); rt_unborrow(_ba2002); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int64_t kind = ({ int64_t __rc; struct o_en_parser_Node* _ba2007 = f; rt_borrow_read(_ba2007); __rc = o_f_native_lcallee(lx, _ba2007); rt_unborrow(_ba2007); __rc; });
     OxlStr pay = lx->f_cc_pay;
     int64_t iv = lx->f_cc_iv;
     OxlStr csym = rt_str_lit("");
     int64_t midx = (-1LL);
     int64_t iret = (-1LL);
+    struct o_en_parser_Node* dmobj = 0;
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     dmobj = obj;
+} else { } });
+    int64_t dfi = (-1LL);
+    struct o_s_check_IList* dwl = 0;
+    struct o_s_collections_Map* dbind = 0;
     if (((kind == 0LL) || (kind == 2LL))) {
     csym = pay;
     }
     if ((kind == 3LL)) {
-    csym = ({ OxlStr __rc; struct o_s_parser_NList* _ba2003 = args; rt_borrow_read(_ba2003); __rc = o_f_native_lrt_bname(lx, pay, _ba2003); rt_unborrow(_ba2003); __rc; });
+    csym = ({ OxlStr __rc; struct o_s_parser_NList* _ba2008 = args; rt_borrow_read(_ba2008); __rc = o_f_native_lrt_bname(lx, pay, _ba2008); rt_unborrow(_ba2008); __rc; });
     }
     if ((kind == 2LL)) {
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     int64_t ot2 = ({ int64_t __rc; struct o_s_check_Ck* _ba2005 = lx->f_ck; rt_borrow_read(_ba2005); __rc = o_f_native_ldt(_ba2005, o_f_native_lsub(lx, ({ int64_t __rc; struct o_en_parser_Node* _ba2004 = obj; rt_borrow_read(_ba2004); __rc = o_f_native_lty(lx, _ba2004); rt_unborrow(_ba2004); __rc; }))); rt_unborrow(_ba2005); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     int64_t ot2 = ({ int64_t __rc; struct o_s_check_Ck* _ba2010 = lx->f_ck; rt_borrow_read(_ba2010); __rc = o_f_native_ldt(_ba2010, o_f_native_lsub(lx, ({ int64_t __rc; struct o_en_parser_Node* _ba2009 = obj; rt_borrow_read(_ba2009); __rc = o_f_native_lty(lx, _ba2009); rt_unborrow(_ba2009); __rc; }))); rt_unborrow(_ba2010); __rc; });
     if ((((ot2 >= 0LL) && (ot2 < (lx->f_ck->f_tyv).len)) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = ot2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_iface }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     int64_t ii = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_iface_ent }; ((int64_t (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, lx->f_ck, (*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = ot2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); });
     if ((ii >= 0LL)) {
@@ -37759,6 +37839,9 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     if (((ml2 != 0) && (ml2->f_v->f_retk > 0LL))) {
     iret = o_f_native_lsub(lx, ml2->f_v->f_ret1);
     }
+    if ((ml2 != 0)) {
+    dwl = ml2->f_v->f_params;
+    }
     if ((ml2 == 0)) {
     midx = (-1LL);
     }
@@ -37772,20 +37855,34 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     return;
     }
     if (((kind == 0LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_fns, pay); }))) {
-    struct o_ret_collections_map_get _r2006 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2007 = lx->f_ck->f_fns; rt_borrow_read(_ba2007); __rc = o_f_collections_map_get(_ba2007, pay); rt_unborrow(_ba2007); __rc; });
-    int64_t fxx = _r2006.val;
-    int64_t exx = _r2006.err;
+    struct o_ret_collections_map_get _r2011 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2012 = lx->f_ck->f_fns; rt_borrow_read(_ba2012); __rc = o_f_collections_map_get(_ba2012, pay); rt_unborrow(_ba2012); __rc; });
+    int64_t fxx = _r2011.val;
+    int64_t exx = _r2011.err;
+    if ((exx == 0)) {
+    dfi = fxx;
+    dwl = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = fxx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_params;
+    if (((iv >= 0LL) && (dwl != 0))) {
+    dwl = dwl->f_next;
+    }
+    if (((*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = fxx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0)) {
+    dbind = ({ struct o_s_collections_Map* __rc; struct o_s_parser_NList* _ba2013 = args; rt_borrow_read(_ba2013); __rc = o_f_native_lcall_bindr(lx, fxx, dmobj, _ba2013); rt_unborrow(_ba2013); __rc; });
+    struct o_s_check_FnSig dsig = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = fxx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
+    if (((dsig.f_retk > 0LL) && (dsig.f_ret1 >= 0LL))) {
+    iret = o_f_native_lsub(lx, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, dsig.f_ret1, dbind); }));
+    }
+    }
+    }
     if (((exx == 0) && ((*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = fxx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_is_extern == 1LL))) {
     struct o_s_check_FnSig sigx = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = fxx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
     int64_t ok = 1LL;
     struct o_s_check_IList* pl = sigx.f_params;
     while ((pl != 0)) {
-    if ((({ int64_t __rc; struct o_s_check_Ck* _ba2008 = lx->f_ck; rt_borrow_read(_ba2008); __rc = o_f_native_lw(_ba2008, pl->f_v); rt_unborrow(_ba2008); __rc; }) == 0LL)) {
+    if ((({ int64_t __rc; struct o_s_check_Ck* _ba2014 = lx->f_ck; rt_borrow_read(_ba2014); __rc = o_f_native_lw(_ba2014, pl->f_v); rt_unborrow(_ba2014); __rc; }) == 0LL)) {
     ok = 0LL;
     }
     pl = pl->f_next;
     }
-    if (((sigx.f_retk != 0LL) && (({ int64_t __rc; struct o_s_check_Ck* _ba2009 = lx->f_ck; rt_borrow_read(_ba2009); __rc = o_f_native_lw(_ba2009, sigx.f_ret1); rt_unborrow(_ba2009); __rc; }) == 0LL))) {
+    if (((sigx.f_retk != 0LL) && (({ int64_t __rc; struct o_s_check_Ck* _ba2015 = lx->f_ck; rt_borrow_read(_ba2015); __rc = o_f_native_lw(_ba2015, sigx.f_ret1); rt_unborrow(_ba2015); __rc; }) == 0LL))) {
     ok = 0LL;
     }
     if ((ok == 0LL)) {
@@ -37807,12 +37904,11 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     }
     }
     }
-    if (((rt_len(csym) < 3LL) || (((kind != 0LL) && (kind != 3LL)) && (kind != 2LL)))) {
+    if (((rt_len(csym) == 0LL) || (((kind != 0LL) && (kind != 3LL)) && (kind != 2LL)))) {
     o_f_native_ldiag(lx, rt_strcat(rt_strcat(rt_str_lit("defer callee `"), pay), rt_str_lit("` unsupported in susp fn")));
     rt_defer_drain_to(_dmark);
     return;
     }
-    RtSlice av = rt_mkslice(0LL, sizeof(int64_t));
     RtSlice avs = rt_mkslice(0LL, sizeof(int64_t));
     RtSlice at = rt_mkslice(0LL, sizeof(int64_t));
     if (((iv >= 0LL) && (kind == 0LL))) {
@@ -37833,10 +37929,21 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     }
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba2010 = al->f_v; rt_borrow_read(_ba2010); __rc = o_f_native_lexpr(lx, _ba2010); rt_unborrow(_ba2010); __rc; });
-    int64_t tt = o_f_native_lsub(lx, ({ int64_t __rc; struct o_en_parser_Node* _ba2011 = al->f_v; rt_borrow_read(_ba2011); __rc = o_f_native_lty(lx, _ba2011); rt_unborrow(_ba2011); __rc; }));
+    int64_t v = ({ int64_t __rc; struct o_en_parser_Node* _ba2016 = al->f_v; rt_borrow_read(_ba2016); __rc = o_f_native_lexpr(lx, _ba2016); rt_unborrow(_ba2016); __rc; });
+    int64_t tt = o_f_native_lsub(lx, ({ int64_t __rc; struct o_en_parser_Node* _ba2017 = al->f_v; rt_borrow_read(_ba2017); __rc = o_f_native_lty(lx, _ba2017); rt_unborrow(_ba2017); __rc; }));
+    if ((dwl != 0)) {
+    tt = dwl->f_v;
+    if ((dbind != 0)) {
+    tt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, lx->f_ck, tt, dbind); });
+    }
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba2018 = al->f_v; rt_borrow_read(_ba2018); __rc = o_f_native_lconv_if(lx, _ba2018, v, tt); rt_unborrow(_ba2018); __rc; });
+    if ((({ int64_t __rc; struct o_s_check_Ck* _ba2019 = lx->f_ck; rt_borrow_read(_ba2019); __rc = o_f_native_lw(_ba2019, tt); rt_unborrow(_ba2019); __rc; }) == 0LL)) {
+    v = ({ int64_t __rc; struct o_en_parser_Node* _ba2021 = al->f_v; rt_borrow_read(_ba2021); __rc = o_f_native_lnil_agg(lx, _ba2021, ({ int64_t __rc; struct o_s_check_Ck* _ba2020 = lx->f_ck; rt_borrow_read(_ba2020); __rc = o_f_native_lsize(_ba2020, tt); rt_unborrow(_ba2020); __rc; }), v); rt_unborrow(_ba2021); __rc; });
+    }
+    dwl = dwl->f_next;
+    }
     at = ({ int64_t _pv = tt; rt_slice_push(at, sizeof(int64_t), &_pv); });
-    int64_t aw = ({ int64_t __rc; struct o_s_check_Ck* _ba2012 = lx->f_ck; rt_borrow_read(_ba2012); __rc = o_f_native_lw(_ba2012, tt); rt_unborrow(_ba2012); __rc; });
+    int64_t aw = ({ int64_t __rc; struct o_s_check_Ck* _ba2022 = lx->f_ck; rt_borrow_read(_ba2022); __rc = o_f_native_lw(_ba2022, tt); rt_unborrow(_ba2022); __rc; });
     if ((aw == 0LL)) {
     aw = o_f_native_w64();
     }
@@ -37847,8 +37954,8 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     }
     int64_t bsz = 0LL;
     int64_t i = 0LL;
-    while ((i < (av).len)) {
-    bsz = ((int64_t)((uint64_t)(bsz) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2013 = lx->f_ck; rt_borrow_read(_ba2013); __rc = o_f_native_lsize(_ba2013, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2013); __rc; })))));
+    while ((i < (at).len)) {
+    bsz = ((int64_t)((uint64_t)(bsz) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2023 = lx->f_ck; rt_borrow_read(_ba2023); __rc = o_f_native_lsize(_ba2023, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2023); __rc; })))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     if ((bsz == 0LL)) {
@@ -37858,7 +37965,7 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     int64_t off = 0LL;
     i = 0LL;
     while ((i < (at).len)) {
-    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba2014 = lx->f_ck; rt_borrow_read(_ba2014); __rc = o_f_native_lw(_ba2014, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2014); __rc; });
+    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba2024 = lx->f_ck; rt_borrow_read(_ba2024); __rc = o_f_native_lw(_ba2024, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2024); __rc; });
     int64_t rw = w;
     if ((rw == 0LL)) {
     rw = o_f_native_w64();
@@ -37873,12 +37980,16 @@ void o_f_native_ldefer_susp(struct o_s_native_L* lx, struct o_en_parser_Node* ca
     oa.f_a = env;
     oa.f_b = o_f_native_limm(lx, off, o_f_native_w64());
     o_f_native_lemit(lx, oa);
-    o_f_native_lcopy(lx, d, v, ({ int64_t __rc; struct o_s_check_Ck* _ba2015 = lx->f_ck; rt_borrow_read(_ba2015); __rc = o_f_native_lsize(_ba2015, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2015); __rc; }));
+    o_f_native_lcopy(lx, d, v, ({ int64_t __rc; struct o_s_check_Ck* _ba2025 = lx->f_ck; rt_borrow_read(_ba2025); __rc = o_f_native_lsize(_ba2025, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2025); __rc; }));
     } else {
     o_f_native_lstore(lx, env, off, v, w);
     }
-    off = ((int64_t)((uint64_t)(off) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2016 = lx->f_ck; rt_borrow_read(_ba2016); __rc = o_f_native_lsize(_ba2016, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2016); __rc; })))));
+    off = ((int64_t)((uint64_t)(off) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2026 = lx->f_ck; rt_borrow_read(_ba2026); __rc = o_f_native_lsize(_ba2026, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2026); __rc; })))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
+    }
+    if (((kind == 0LL) && (dbind != 0))) {
+    csym = ({ OxlStr __rc; struct o_s_collections_Map* _ba2027 = dbind; rt_borrow_read(_ba2027); __rc = o_f_native_linst_name(lx, pay, dfi, _ba2027); rt_unborrow(_ba2027); __rc; });
+    o_f_native_lqueue_inst(lx, csym, dfi, dbind);
     }
     OxlStr tsym = rt_strcat(rt_strcat(lx->f_f.f_qn, rt_str_lit("$d")), rt_itoa(lx->f_ndth));
     lx->f_ndth = ((int64_t)((uint64_t)(lx->f_ndth) + (uint64_t)(1LL)));
@@ -37912,7 +38023,7 @@ void o_f_native_ldefer_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr csym, 
     RtSlice cv = rt_mkslice(0LL, sizeof(int64_t));
     int64_t i = 0LL;
     while ((i < (at).len)) {
-    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba2017 = lx->f_ck; rt_borrow_read(_ba2017); __rc = o_f_native_lw(_ba2017, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2017); __rc; });
+    int64_t w = ({ int64_t __rc; struct o_s_check_Ck* _ba2028 = lx->f_ck; rt_borrow_read(_ba2028); __rc = o_f_native_lw(_ba2028, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2028); __rc; });
     if ((w == 0LL)) {
     int64_t d = o_f_native_lnewv(lx, o_f_native_w64());
     struct o_s_native_LirOp oa = o_f_native_lop(o_f_native_k_bin());
@@ -37926,23 +38037,21 @@ void o_f_native_ldefer_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr csym, 
     } else {
     cv = ({ int64_t _pv = o_f_native_lload(lx, ap, off, w); rt_slice_push(cv, sizeof(int64_t), &_pv); });
     }
-    off = ((int64_t)((uint64_t)(off) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2018 = lx->f_ck; rt_borrow_read(_ba2018); __rc = o_f_native_lsize(_ba2018, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2018); __rc; })))));
+    off = ((int64_t)((uint64_t)(off) + (uint64_t)(o_f_native_lal8(({ int64_t __rc; struct o_s_check_Ck* _ba2029 = lx->f_ck; rt_borrow_read(_ba2029); __rc = o_f_native_lsize(_ba2029, (*({ RtSlice _ms = at; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))); rt_unborrow(_ba2029); __rc; })))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     int64_t sretv = (-1LL);
-    if ((midx >= 0LL)) {
-    if ((((((irt >= 0LL) && (irt < (lx->f_ck->f_tyv).len)) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = irt; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = irt; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_unk }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (({ int64_t __rc; struct o_s_check_Ck* _ba2019 = lx->f_ck; rt_borrow_read(_ba2019); __rc = o_f_native_lw(_ba2019, irt); rt_unborrow(_ba2019); __rc; }) == 0LL))) {
-    int64_t dsl2 = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba2020 = lx->f_ck; rt_borrow_read(_ba2020); __rc = o_f_native_lsize(_ba2020, irt); rt_unborrow(_ba2020); __rc; }));
+    if ((((((irt >= 0LL) && (irt < (lx->f_ck->f_tyv).len)) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = irt; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = irt; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_unk }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (({ int64_t __rc; struct o_s_check_Ck* _ba2030 = lx->f_ck; rt_borrow_read(_ba2030); __rc = o_f_native_lw(_ba2030, irt); rt_unborrow(_ba2030); __rc; }) == 0LL))) {
+    int64_t dsl2 = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba2031 = lx->f_ck; rt_borrow_read(_ba2031); __rc = o_f_native_lsize(_ba2031, irt); rt_unborrow(_ba2031); __rc; }));
     sretv = o_f_native_lslotaddr(lx, dsl2);
-    }
     } else     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_fns, csym); })) {
-    struct o_ret_collections_map_get _r2021 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2022 = lx->f_ck->f_fns; rt_borrow_read(_ba2022); __rc = o_f_collections_map_get(_ba2022, csym); rt_unborrow(_ba2022); __rc; });
-    int64_t dfr = _r2021.val;
-    int64_t dfe = _r2021.err;
+    struct o_ret_collections_map_get _r2032 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2033 = lx->f_ck->f_fns; rt_borrow_read(_ba2033); __rc = o_f_collections_map_get(_ba2033, csym); rt_unborrow(_ba2033); __rc; });
+    int64_t dfr = _r2032.val;
+    int64_t dfe = _r2032.err;
     if ((dfe == 0LL)) {
     struct o_s_check_FnSig dsig = (*({ RtSlice _ms = lx->f_ck->f_fnsv; int64_t _mi = dfr; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
-    if (((((dsig.f_retk > 0LL) && (dsig.f_ret1 >= 0LL)) && (dsig.f_ret1 < (lx->f_ck->f_tyv).len)) && (({ int64_t __rc; struct o_s_check_Ck* _ba2023 = lx->f_ck; rt_borrow_read(_ba2023); __rc = o_f_native_lw(_ba2023, dsig.f_ret1); rt_unborrow(_ba2023); __rc; }) == 0LL))) {
-    int64_t dsl = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba2024 = lx->f_ck; rt_borrow_read(_ba2024); __rc = o_f_native_lsize(_ba2024, dsig.f_ret1); rt_unborrow(_ba2024); __rc; }));
+    if (((((dsig.f_retk > 0LL) && (dsig.f_ret1 >= 0LL)) && (dsig.f_ret1 < (lx->f_ck->f_tyv).len)) && (({ int64_t __rc; struct o_s_check_Ck* _ba2034 = lx->f_ck; rt_borrow_read(_ba2034); __rc = o_f_native_lw(_ba2034, dsig.f_ret1); rt_unborrow(_ba2034); __rc; }) == 0LL))) {
+    int64_t dsl = o_f_native_lnewslot(lx, ({ int64_t __rc; struct o_s_check_Ck* _ba2035 = lx->f_ck; rt_borrow_read(_ba2035); __rc = o_f_native_lsize(_ba2035, dsig.f_ret1); rt_unborrow(_ba2035); __rc; }));
     sretv = o_f_native_lslotaddr(lx, dsl);
     }
     }
@@ -37990,7 +38099,7 @@ void o_f_native_ldefer_tramp(struct o_s_native_L* lx, OxlStr tsym, OxlStr csym, 
 
 OxlStr o_f_native_ldrop_sym(struct o_s_native_L* lx, int64_t payload) {
     RtDefer *_dmark = rt_defer_mark();
-    int64_t inner = ({ int64_t __rc; struct o_s_check_Ck* _ba2025 = lx->f_ck; rt_borrow_read(_ba2025); __rc = o_f_native_ltyi(_ba2025, payload); rt_unborrow(_ba2025); __rc; });
+    int64_t inner = ({ int64_t __rc; struct o_s_check_Ck* _ba2036 = lx->f_ck; rt_borrow_read(_ba2036); __rc = o_f_native_ltyi(_ba2036, payload); rt_unborrow(_ba2036); __rc; });
     if ((inner < 0LL)) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
@@ -38046,15 +38155,15 @@ void o_f_native_ldrop_emit(struct o_s_native_L* lx, OxlStr sym, OxlStr name, int
     o_f_native_lemit(lx, ro);
     lx->f_cur = nb;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_structs, name); })) {
-    struct o_ret_collections_map_get _r2026 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2027 = lx->f_ck->f_structs; rt_borrow_read(_ba2027); __rc = o_f_collections_map_get(_ba2027, name); rt_unborrow(_ba2027); __rc; });
-    int64_t si = _r2026.val;
-    int64_t e = _r2026.err;
+    struct o_ret_collections_map_get _r2037 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2038 = lx->f_ck->f_structs; rt_borrow_read(_ba2038); __rc = o_f_collections_map_get(_ba2038, name); rt_unborrow(_ba2038); __rc; });
+    int64_t si = _r2037.val;
+    int64_t e = _r2037.err;
     if ((e == 0LL)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = lx->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     while ((fl != 0)) {
     int64_t ft = fl->f_v->f_t;
     if ((((ft >= 0LL) && (ft < (lx->f_ck->f_tyv).len)) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = ft; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
-    int64_t off = ({ int64_t __rc; struct o_s_check_Ck* _ba2028 = lx->f_ck; rt_borrow_read(_ba2028); struct o_s_check_FList* _ba2029 = (*({ RtSlice _ms = lx->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields; rt_borrow_read(_ba2029); __rc = o_f_native_lfoff(_ba2028, _ba2029, fl->f_v->f_n); rt_unborrow(_ba2028); rt_unborrow(_ba2029); __rc; });
+    int64_t off = ({ int64_t __rc; struct o_s_check_Ck* _ba2039 = lx->f_ck; rt_borrow_read(_ba2039); struct o_s_check_FList* _ba2040 = (*({ RtSlice _ms = lx->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields; rt_borrow_read(_ba2040); __rc = o_f_native_lfoff(_ba2039, _ba2040, fl->f_v->f_n); rt_unborrow(_ba2039); rt_unborrow(_ba2040); __rc; });
     int64_t fv = o_f_native_lload(lx, ap, off, o_f_native_w64());
     o_f_native_ldrop_field(lx, ft, fv);
     }
@@ -38063,9 +38172,9 @@ void o_f_native_ldrop_emit(struct o_s_native_L* lx, OxlStr sym, OxlStr name, int
     }
     o_f_native_lrt(lx, rt_str_lit("rt_free"), ({ int64_t _pv = ap; rt_slice_push(rt_mkslice(0LL, sizeof(int64_t)), sizeof(int64_t), &_pv); }), 0LL);
     } else     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, lx->f_ck->f_enums, name); })) {
-    struct o_ret_collections_map_get _r2030 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2031 = lx->f_ck->f_enums; rt_borrow_read(_ba2031); __rc = o_f_collections_map_get(_ba2031, name); rt_unborrow(_ba2031); __rc; });
-    int64_t ei = _r2030.val;
-    int64_t e2 = _r2030.err;
+    struct o_ret_collections_map_get _r2041 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2042 = lx->f_ck->f_enums; rt_borrow_read(_ba2042); __rc = o_f_collections_map_get(_ba2042, name); rt_unborrow(_ba2042); __rc; });
+    int64_t ei = _r2041.val;
+    int64_t e2 = _r2041.err;
     if ((e2 == 0LL)) {
     int64_t join = o_f_native_lnewb(lx);
     int64_t tv = o_f_native_lload(lx, ap, 0LL, o_f_native_w64());
@@ -38100,7 +38209,7 @@ void o_f_native_ldrop_emit(struct o_s_native_L* lx, OxlStr sym, OxlStr name, int
     while ((fl != 0)) {
     int64_t ft = fl->f_v->f_t;
     if ((((ft >= 0LL) && (ft < (lx->f_ck->f_tyv).len)) && ((*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = ft; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
-    int64_t off = ((int64_t)((uint64_t)(8LL) + (uint64_t)(({ int64_t __rc; struct o_s_check_Ck* _ba2032 = lx->f_ck; rt_borrow_read(_ba2032); struct o_s_check_FList* _ba2033 = vl->f_v->f_fields; rt_borrow_read(_ba2033); __rc = o_f_native_lfoff(_ba2032, _ba2033, fl->f_v->f_n); rt_unborrow(_ba2032); rt_unborrow(_ba2033); __rc; }))));
+    int64_t off = ((int64_t)((uint64_t)(8LL) + (uint64_t)(({ int64_t __rc; struct o_s_check_Ck* _ba2043 = lx->f_ck; rt_borrow_read(_ba2043); struct o_s_check_FList* _ba2044 = vl->f_v->f_fields; rt_borrow_read(_ba2044); __rc = o_f_native_lfoff(_ba2043, _ba2044, fl->f_v->f_n); rt_unborrow(_ba2043); rt_unborrow(_ba2044); __rc; }))));
     int64_t fv = o_f_native_lload(lx, ap, off, o_f_native_w64());
     o_f_native_ldrop_field(lx, ft, fv);
     }
@@ -38133,7 +38242,7 @@ void o_f_native_ldrop_emit(struct o_s_native_L* lx, OxlStr sym, OxlStr name, int
 
 void o_f_native_ldrop_field(struct o_s_native_L* lx, int64_t ft, int64_t fv) {
     RtDefer *_dmark = rt_defer_mark();
-    int64_t it = ({ int64_t __rc; struct o_s_check_Ck* _ba2034 = lx->f_ck; rt_borrow_read(_ba2034); __rc = o_f_native_ltyi(_ba2034, ft); rt_unborrow(_ba2034); __rc; });
+    int64_t it = ({ int64_t __rc; struct o_s_check_Ck* _ba2045 = lx->f_ck; rt_borrow_read(_ba2045); __rc = o_f_native_ltyi(_ba2045, ft); rt_unborrow(_ba2045); __rc; });
     int64_t ik = (-1LL);
     if (((it >= 0LL) && (it < (lx->f_ck->f_tyv).len))) {
     ik = (*({ RtSlice _ms = lx->f_ck->f_tyv; int64_t _mi = it; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k;
@@ -38333,9 +38442,9 @@ void o_f_codegen_gdef(struct o_s_codegen_G* g, int64_t u, OxlStr sym) {
     (*({ RtSlice _ms = g->f_units; int64_t _mi = u; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_codegen_GUnit*)_ms.ptr + _mi; })).f_defs = ({ OxlStr _pv = sym; rt_slice_push((*({ RtSlice _ms = g->f_units; int64_t _mi = u; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_codegen_GUnit*)_ms.ptr + _mi; })).f_defs, sizeof(OxlStr), &_pv); });
     int64_t old = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_dpos, sym); })) {
-    struct o_ret_collections_map_get _r2035 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2036 = g->f_dpos; rt_borrow_read(_ba2036); __rc = o_f_collections_map_get(_ba2036, sym); rt_unborrow(_ba2036); __rc; });
-    int64_t v = _r2035.val;
-    int64_t err = _r2035.err;
+    struct o_ret_collections_map_get _r2046 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2047 = g->f_dpos; rt_borrow_read(_ba2047); __rc = o_f_collections_map_get(_ba2047, sym); rt_unborrow(_ba2047); __rc; });
+    int64_t v = _r2046.val;
+    int64_t err = _r2046.err;
     if ((err == 0)) {
     old = v;
     }
@@ -38365,9 +38474,9 @@ void o_f_codegen_gscan(struct o_s_codegen_G* g, OxlStr text) {
     }
     int64_t h = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_dpos, rt_substr(text, st, i)); })) {
-    struct o_ret_collections_map_get _r2037 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2038 = g->f_dpos; rt_borrow_read(_ba2038); __rc = o_f_collections_map_get(_ba2038, rt_substr(text, st, i)); rt_unborrow(_ba2038); __rc; });
-    int64_t v = _r2037.val;
-    int64_t err = _r2037.err;
+    struct o_ret_collections_map_get _r2048 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2049 = g->f_dpos; rt_borrow_read(_ba2049); __rc = o_f_collections_map_get(_ba2049, rt_substr(text, st, i)); rt_unborrow(_ba2049); __rc; });
+    int64_t v = _r2048.val;
+    int64_t err = _r2048.err;
     if ((err == 0)) {
     h = v;
     }
@@ -38419,7 +38528,7 @@ struct o_s_codegen_GAv* o_f_codegen_gav(struct o_s_codegen_G* g, struct o_s_pars
     struct o_s_codegen_GAv* tail = 0;
     struct o_s_parser_NList* l = args;
     while ((l != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2039 = l->f_v; rt_borrow_read(_ba2039); __rc = o_f_codegen_gx(g, _ba2039); rt_unborrow(_ba2039); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2050 = l->f_v; rt_borrow_read(_ba2050); __rc = o_f_codegen_gx(g, _ba2050); rt_unborrow(_ba2050); __rc; });
     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
     c->f_v = v;
     if ((head == 0)) {
@@ -38667,9 +38776,9 @@ struct o_s_codegen_GEV o_f_codegen_gev(struct o_s_codegen_G* g, OxlStr path) {
     rt_defer_drain_to(_dmark);
     return r;
     }
-    struct o_ret_collections_map_get _r2040 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2041 = g->f_ck->f_enums; rt_borrow_read(_ba2041); __rc = o_f_collections_map_get(_ba2041, en); rt_unborrow(_ba2041); __rc; });
-    int64_t ei = _r2040.val;
-    int64_t err = _r2040.err;
+    struct o_ret_collections_map_get _r2051 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2052 = g->f_ck->f_enums; rt_borrow_read(_ba2052); __rc = o_f_collections_map_get(_ba2052, en); rt_unborrow(_ba2052); __rc; });
+    int64_t ei = _r2051.val;
+    int64_t err = _r2051.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return r;
@@ -38699,9 +38808,9 @@ int64_t o_f_codegen_genv_get(struct o_s_check_Env* e, OxlStr n) {
     int64_t i = ((int64_t)((uint64_t)((e->f_scopes).len) - (uint64_t)(1LL)));
     while ((i >= 0LL)) {
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, (*({ RtSlice _ms = e->f_scopes; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_m, n); })) {
-    struct o_ret_collections_map_get _r2042 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2043 = (*({ RtSlice _ms = e->f_scopes; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_m; rt_borrow_read(_ba2043); __rc = o_f_collections_map_get(_ba2043, n); rt_unborrow(_ba2043); __rc; });
-    int64_t v = _r2042.val;
-    int64_t err = _r2042.err;
+    struct o_ret_collections_map_get _r2053 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2054 = (*({ RtSlice _ms = e->f_scopes; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_m; rt_borrow_read(_ba2054); __rc = o_f_collections_map_get(_ba2054, n); rt_unborrow(_ba2054); __rc; });
+    int64_t v = _r2053.val;
+    int64_t err = _r2053.err;
     if ((err == 0)) {
     rt_defer_drain_to(_dmark);
     return v;
@@ -38716,30 +38825,30 @@ int64_t o_f_codegen_genv_get(struct o_s_check_Env* e, OxlStr n) {
 
 int64_t o_f_codegen_gx_lookup(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
-    int64_t t = ({ int64_t __rc; struct o_s_check_Env* _ba2044 = g->f_benv; rt_borrow_read(_ba2044); __rc = o_f_codegen_genv_get(_ba2044, n); rt_unborrow(_ba2044); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_s_check_Env* _ba2055 = g->f_benv; rt_borrow_read(_ba2055); __rc = o_f_codegen_genv_get(_ba2055, n); rt_unborrow(_ba2055); __rc; });
     if ((t >= 0LL)) {
     rt_defer_drain_to(_dmark);
     return t;
     }
-    t = ({ int64_t __rc; struct o_s_check_Env* _ba2045 = g->f_env; rt_borrow_read(_ba2045); __rc = o_f_codegen_genv_get(_ba2045, n); rt_unborrow(_ba2045); __rc; });
+    t = ({ int64_t __rc; struct o_s_check_Env* _ba2056 = g->f_env; rt_borrow_read(_ba2056); __rc = o_f_codegen_genv_get(_ba2056, n); rt_unborrow(_ba2056); __rc; });
     if ((t >= 0LL)) {
     rt_defer_drain_to(_dmark);
     return t;
     }
     OxlStr gn2 = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_cur_mod, n); });
     if (((!rt_streq(gn2, n)) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_globals, gn2); }))) {
-    struct o_ret_collections_map_get _r2046 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2047 = g->f_ck->f_globals; rt_borrow_read(_ba2047); __rc = o_f_collections_map_get(_ba2047, gn2); rt_unborrow(_ba2047); __rc; });
-    int64_t v2 = _r2046.val;
-    int64_t err2 = _r2046.err;
+    struct o_ret_collections_map_get _r2057 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2058 = g->f_ck->f_globals; rt_borrow_read(_ba2058); __rc = o_f_collections_map_get(_ba2058, gn2); rt_unborrow(_ba2058); __rc; });
+    int64_t v2 = _r2057.val;
+    int64_t err2 = _r2057.err;
     if ((err2 == 0)) {
     rt_defer_drain_to(_dmark);
     return v2;
     }
     }
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_globals, n); })) {
-    struct o_ret_collections_map_get _r2048 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2049 = g->f_ck->f_globals; rt_borrow_read(_ba2049); __rc = o_f_collections_map_get(_ba2049, n); rt_unborrow(_ba2049); __rc; });
-    int64_t v = _r2048.val;
-    int64_t err = _r2048.err;
+    struct o_ret_collections_map_get _r2059 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2060 = g->f_ck->f_globals; rt_borrow_read(_ba2060); __rc = o_f_collections_map_get(_ba2060, n); rt_unborrow(_ba2060); __rc; });
+    int64_t v = _r2059.val;
+    int64_t err = _r2059.err;
     if ((err == 0)) {
     rt_defer_drain_to(_dmark);
     return v;
@@ -38753,7 +38862,7 @@ int64_t o_f_codegen_gx_lookup(struct o_s_codegen_G* g, OxlStr n) {
 int o_f_codegen_g_local(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
     rt_defer_drain_to(_dmark);
-    return (({ int64_t __rc; struct o_s_check_Env* _ba2050 = g->f_env; rt_borrow_read(_ba2050); __rc = o_f_codegen_genv_get(_ba2050, n); rt_unborrow(_ba2050); __rc; }) >= 0LL);
+    return (({ int64_t __rc; struct o_s_check_Env* _ba2061 = g->f_env; rt_borrow_read(_ba2061); __rc = o_f_codegen_genv_get(_ba2061, n); rt_unborrow(_ba2061); __rc; }) >= 0LL);
     rt_defer_drain_to(_dmark);
 }
 
@@ -38775,9 +38884,9 @@ int64_t o_f_codegen_gfn(struct o_s_codegen_G* g, OxlStr name) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
     }
-    struct o_ret_collections_map_get _r2051 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2052 = g->f_ck->f_fns; rt_borrow_read(_ba2052); __rc = o_f_collections_map_get(_ba2052, qn); rt_unborrow(_ba2052); __rc; });
-    int64_t fi = _r2051.val;
-    int64_t err = _r2051.err;
+    struct o_ret_collections_map_get _r2062 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2063 = g->f_ck->f_fns; rt_borrow_read(_ba2063); __rc = o_f_collections_map_get(_ba2063, qn); rt_unborrow(_ba2063); __rc; });
+    int64_t fi = _r2062.val;
+    int64_t err = _r2062.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
@@ -38793,9 +38902,9 @@ int64_t o_f_codegen_gfn_item(struct o_s_codegen_G* g, OxlStr qn) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
     }
-    struct o_ret_collections_map_get _r2053 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2054 = g->f_fidx; rt_borrow_read(_ba2054); __rc = o_f_collections_map_get(_ba2054, qn); rt_unborrow(_ba2054); __rc; });
-    int64_t i = _r2053.val;
-    int64_t err = _r2053.err;
+    struct o_ret_collections_map_get _r2064 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2065 = g->f_fidx; rt_borrow_read(_ba2065); __rc = o_f_collections_map_get(_ba2065, qn); rt_unborrow(_ba2065); __rc; });
+    int64_t i = _r2064.val;
+    int64_t err = _r2064.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
@@ -38840,9 +38949,9 @@ struct o_s_codegen_GBnd* o_f_codegen_xpatbinds(struct o_s_codegen_G* g, struct o
     rt_defer_drain_to(_dmark);
     return 0;
     }
-    struct o_ret_collections_map_get _r2055 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2056 = g->f_ck->f_structs; rt_borrow_read(_ba2056); __rc = o_f_collections_map_get(_ba2056, qpath); rt_unborrow(_ba2056); __rc; });
-    int64_t si = _r2055.val;
-    int64_t err = _r2055.err;
+    struct o_ret_collections_map_get _r2066 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2067 = g->f_ck->f_structs; rt_borrow_read(_ba2067); __rc = o_f_collections_map_get(_ba2067, qpath); rt_unborrow(_ba2067); __rc; });
+    int64_t si = _r2066.val;
+    int64_t err = _r2066.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return 0;
@@ -38893,7 +39002,7 @@ int64_t o_f_codegen_xclret_match(struct o_s_codegen_G* g, struct o_en_parser_Nod
     ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms;     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body;     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2057 = body; rt_borrow_read(_ba2057); __rc = o_f_codegen_xclret(g, _ba2057); rt_unborrow(_ba2057); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2068 = body; rt_borrow_read(_ba2068); __rc = o_f_codegen_xclret(g, _ba2068); rt_unborrow(_ba2068); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
@@ -38915,14 +39024,14 @@ int64_t o_f_codegen_xclret(struct o_s_codegen_G* g, struct o_en_parser_Node* b) 
     return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_void }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, b); }) == 21LL)) {
-    ({ struct o_en_parser_Node* _ms = b; if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2058 = then; rt_borrow_read(_ba2058); __rc = o_f_codegen_xclret(g, _ba2058); rt_unborrow(_ba2058); __rc; });
+    ({ struct o_en_parser_Node* _ms = b; if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2069 = then; rt_borrow_read(_ba2069); __rc = o_f_codegen_xclret(g, _ba2069); rt_unborrow(_ba2069); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
     if ((els != 0)) {
     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_en_parser_Node* _ba2059 = els; rt_borrow_read(_ba2059); __rc = o_f_codegen_xclret(g, _ba2059); rt_unborrow(_ba2059); __rc; });
+    return ({ int64_t __rc; struct o_en_parser_Node* _ba2070 = els; rt_borrow_read(_ba2070); __rc = o_f_codegen_xclret(g, _ba2070); rt_unborrow(_ba2070); __rc; });
     }
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -38937,38 +39046,38 @@ int64_t o_f_codegen_xclret(struct o_s_codegen_G* g, struct o_en_parser_Node* b) 
     struct o_en_parser_Node* s = l->f_v;
     ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     if (((vals != 0) && (vals->f_next == 0))) {
     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_en_parser_Node* _ba2060 = vals->f_v; rt_borrow_read(_ba2060); __rc = o_f_codegen_xty(g, _ba2060); rt_unborrow(_ba2060); __rc; });
+    return ({ int64_t __rc; struct o_en_parser_Node* _ba2071 = vals->f_v; rt_borrow_read(_ba2071); __rc = o_f_codegen_xty(g, _ba2071); rt_unborrow(_ba2071); __rc; });
     }
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2061 = then; rt_borrow_read(_ba2061); __rc = o_f_codegen_xclret(g, _ba2061); rt_unborrow(_ba2061); __rc; });
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2072 = then; rt_borrow_read(_ba2072); __rc = o_f_codegen_xclret(g, _ba2072); rt_unborrow(_ba2072); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
     if ((els != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2062 = els; rt_borrow_read(_ba2062); __rc = o_f_codegen_xclret(g, _ba2062); rt_unborrow(_ba2062); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2073 = els; rt_borrow_read(_ba2073); __rc = o_f_codegen_xclret(g, _ba2073); rt_unborrow(_ba2073); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
     }
-} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2063 = body; rt_borrow_read(_ba2063); __rc = o_f_codegen_xclret(g, _ba2063); rt_unborrow(_ba2063); __rc; });
+} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2074 = body; rt_borrow_read(_ba2074); __rc = o_f_codegen_xclret(g, _ba2074); rt_unborrow(_ba2074); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
-} else if ((*_ms).tag == 17) { struct o_en_parser_Node* body = (*_ms).u.v17.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2064 = body; rt_borrow_read(_ba2064); __rc = o_f_codegen_xclret(g, _ba2064); rt_unborrow(_ba2064); __rc; });
+} else if ((*_ms).tag == 17) { struct o_en_parser_Node* body = (*_ms).u.v17.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2075 = body; rt_borrow_read(_ba2075); __rc = o_f_codegen_xclret(g, _ba2075); rt_unborrow(_ba2075); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
-} else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2065 = body; rt_borrow_read(_ba2065); __rc = o_f_codegen_xclret(g, _ba2065); rt_unborrow(_ba2065); __rc; });
+} else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2076 = body; rt_borrow_read(_ba2076); __rc = o_f_codegen_xclret(g, _ba2076); rt_unborrow(_ba2076); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
 } else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     struct o_s_parser_NList* sa = arms;
     while ((sa != 0)) {
-    ({ struct o_en_parser_Node* _ms = sa->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2066 = body; rt_borrow_read(_ba2066); __rc = o_f_codegen_xclret(g, _ba2066); rt_unborrow(_ba2066); __rc; });
+    ({ struct o_en_parser_Node* _ms = sa->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2077 = body; rt_borrow_read(_ba2077); __rc = o_f_codegen_xclret(g, _ba2077); rt_unborrow(_ba2077); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
@@ -38976,17 +39085,17 @@ int64_t o_f_codegen_xclret(struct o_s_codegen_G* g, struct o_en_parser_Node* b) 
 } else { } });
     sa = sa->f_next;
     }
-} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2067 = e; rt_borrow_read(_ba2067); __rc = o_f_codegen_xclret_match(g, _ba2067); rt_unborrow(_ba2067); __rc; });
+} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2078 = e; rt_borrow_read(_ba2078); __rc = o_f_codegen_xclret_match(g, _ba2078); rt_unborrow(_ba2078); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
-} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2068 = init; rt_borrow_read(_ba2068); __rc = o_f_codegen_xclret_match(g, _ba2068); rt_unborrow(_ba2068); __rc; });
+} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2079 = init; rt_borrow_read(_ba2079); __rc = o_f_codegen_xclret_match(g, _ba2079); rt_unborrow(_ba2079); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
     }
-} else if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2069 = init; rt_borrow_read(_ba2069); __rc = o_f_codegen_xclret_match(g, _ba2069); rt_unborrow(_ba2069); __rc; });
+} else if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2080 = init; rt_borrow_read(_ba2080); __rc = o_f_codegen_xclret_match(g, _ba2080); rt_unborrow(_ba2080); __rc; });
     if ((o_f_codegen_tyk(g, t) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_void }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return t;
@@ -39026,7 +39135,7 @@ int64_t o_f_codegen_xty(struct o_s_codegen_G* g, struct o_en_parser_Node* e) {
     rt_defer_drain_to(_dmark);
     return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     }
-    int64_t t = ({ struct o_en_parser_Node* _ms = e; int64_t _mr; if ((*_ms).tag == 0) { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } else if ((*_ms).tag == 1) { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_tk }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_float }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })); }); } else if ((*_ms).tag == 2) { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_str }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_xty_name(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2070 = f; rt_borrow_read(_ba2070); struct o_s_parser_NList* _ba2071 = args; rt_borrow_read(_ba2071); __rc = o_f_codegen_xty_call(g, _ba2070, _ba2071); rt_unborrow(_ba2070); rt_unborrow(_ba2071); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2072 = obj; rt_borrow_read(_ba2072); __rc = o_f_codegen_xty_field(g, _ba2072, name); rt_unborrow(_ba2072); __rc; }); } else if ((*_ms).tag == 8) { struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2073 = obj; rt_borrow_read(_ba2073); __rc = o_f_codegen_xty_lit(g, _ba2073); rt_unborrow(_ba2073); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2074 = ty; rt_borrow_read(_ba2074); __rc = o_f_codegen_xty_as(g, _ba2074); rt_unborrow(_ba2074); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2075 = e; rt_borrow_read(_ba2075); struct o_s_parser_NList* _ba2076 = arms; rt_borrow_read(_ba2076); __rc = o_f_codegen_xty_match(g, _ba2075, _ba2076); rt_unborrow(_ba2075); rt_unborrow(_ba2076); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2077 = obj; rt_borrow_read(_ba2077); __rc = o_f_codegen_xsel(g, _ba2077); rt_unborrow(_ba2077); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2078 = obj; rt_borrow_read(_ba2078); __rc = o_f_codegen_xty_slice(g, _ba2078); rt_unborrow(_ba2078); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ int64_t __rc; struct o_s_parser_NList* _ba2079 = params; rt_borrow_read(_ba2079); struct o_en_parser_Node* _ba2080 = body; rt_borrow_read(_ba2080); __rc = o_f_codegen_xty_closure(g, _ba2079, _ba2080); rt_unborrow(_ba2079); rt_unborrow(_ba2080); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2081 = l; rt_borrow_read(_ba2081); struct o_en_parser_Node* _ba2082 = r; rt_borrow_read(_ba2082); __rc = o_f_codegen_xty_bin(g, op, _ba2081, _ba2082); rt_unborrow(_ba2081); rt_unborrow(_ba2082); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2083 = e; rt_borrow_read(_ba2083); __rc = o_f_codegen_xty_un(g, op, _ba2083); rt_unborrow(_ba2083); __rc; }); } else if ((*_ms).tag == 4) { OxlStr f0 = (*_ms).u.v4.f_f0; _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_void }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } else { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } _mr; });
+    int64_t t = ({ struct o_en_parser_Node* _ms = e; int64_t _mr; if ((*_ms).tag == 0) { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } else if ((*_ms).tag == 1) { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_tk }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_float }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })); }); } else if ((*_ms).tag == 2) { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_str }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_xty_name(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2081 = f; rt_borrow_read(_ba2081); struct o_s_parser_NList* _ba2082 = args; rt_borrow_read(_ba2082); __rc = o_f_codegen_xty_call(g, _ba2081, _ba2082); rt_unborrow(_ba2081); rt_unborrow(_ba2082); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2083 = obj; rt_borrow_read(_ba2083); __rc = o_f_codegen_xty_field(g, _ba2083, name); rt_unborrow(_ba2083); __rc; }); } else if ((*_ms).tag == 8) { struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2084 = obj; rt_borrow_read(_ba2084); __rc = o_f_codegen_xty_lit(g, _ba2084); rt_unborrow(_ba2084); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2085 = ty; rt_borrow_read(_ba2085); __rc = o_f_codegen_xty_as(g, _ba2085); rt_unborrow(_ba2085); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2086 = e; rt_borrow_read(_ba2086); struct o_s_parser_NList* _ba2087 = arms; rt_borrow_read(_ba2087); __rc = o_f_codegen_xty_match(g, _ba2086, _ba2087); rt_unborrow(_ba2086); rt_unborrow(_ba2087); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2088 = obj; rt_borrow_read(_ba2088); __rc = o_f_codegen_xsel(g, _ba2088); rt_unborrow(_ba2088); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2089 = obj; rt_borrow_read(_ba2089); __rc = o_f_codegen_xty_slice(g, _ba2089); rt_unborrow(_ba2089); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ int64_t __rc; struct o_s_parser_NList* _ba2090 = params; rt_borrow_read(_ba2090); struct o_en_parser_Node* _ba2091 = body; rt_borrow_read(_ba2091); __rc = o_f_codegen_xty_closure(g, _ba2090, _ba2091); rt_unborrow(_ba2090); rt_unborrow(_ba2091); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2092 = l; rt_borrow_read(_ba2092); struct o_en_parser_Node* _ba2093 = r; rt_borrow_read(_ba2093); __rc = o_f_codegen_xty_bin(g, op, _ba2092, _ba2093); rt_unborrow(_ba2092); rt_unborrow(_ba2093); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ int64_t __rc; struct o_en_parser_Node* _ba2094 = e; rt_borrow_read(_ba2094); __rc = o_f_codegen_xty_un(g, op, _ba2094); rt_unborrow(_ba2094); __rc; }); } else if ((*_ms).tag == 4) { OxlStr f0 = (*_ms).u.v4.f_f0; _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_void }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } else { _mr = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }); } _mr; });
     rt_defer_drain_to(_dmark);
     return t;
     rt_defer_drain_to(_dmark);
@@ -39085,7 +39194,7 @@ int64_t o_f_codegen_xty_call(struct o_s_codegen_G* g, struct o_en_parser_Node* f
     }
     if ((args == 0)) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     if ((rt_streq(name, rt_str_lit("kind")))) {
-    int64_t ot = ({ int64_t __rc; struct o_en_parser_Node* _ba2084 = obj; rt_borrow_read(_ba2084); __rc = o_f_codegen_xty(g, _ba2084); rt_unborrow(_ba2084); __rc; });
+    int64_t ot = ({ int64_t __rc; struct o_en_parser_Node* _ba2095 = obj; rt_borrow_read(_ba2095); __rc = o_f_codegen_xty(g, _ba2095); rt_unborrow(_ba2095); __rc; });
     if ((o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
@@ -39148,7 +39257,7 @@ int64_t o_f_codegen_xty_call(struct o_s_codegen_G* g, struct o_en_parser_Node* f
     }
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, a); }) == 3LL)) {
-    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2085 = a; rt_borrow_read(_ba2085); __rc = o_f_codegen_gty(g, _ba2085); rt_unborrow(_ba2085); __rc; });
+    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2096 = a; rt_borrow_read(_ba2096); __rc = o_f_codegen_gty(g, _ba2096); rt_unborrow(_ba2096); __rc; });
     }
     }
     rt_defer_drain_to(_dmark);
@@ -39172,11 +39281,11 @@ int64_t o_f_codegen_xty_call(struct o_s_codegen_G* g, struct o_en_parser_Node* f
     }
     if (((rt_streq(name, rt_str_lit("push"))) && (args != 0))) {
     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_en_parser_Node* _ba2086 = args->f_v; rt_borrow_read(_ba2086); __rc = o_f_codegen_xty(g, _ba2086); rt_unborrow(_ba2086); __rc; });
+    return ({ int64_t __rc; struct o_en_parser_Node* _ba2097 = args->f_v; rt_borrow_read(_ba2097); __rc = o_f_codegen_xty(g, _ba2097); rt_unborrow(_ba2097); __rc; });
     }
     if ((rt_streq(name, rt_str_lit("recv")))) {
     if ((args != 0)) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2087 = args->f_v; rt_borrow_read(_ba2087); __rc = o_f_codegen_xty(g, _ba2087); rt_unborrow(_ba2087); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2098 = args->f_v; rt_borrow_read(_ba2098); __rc = o_f_codegen_xty(g, _ba2098); rt_unborrow(_ba2098); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     rt_defer_drain_to(_dmark);
     return o_f_codegen_tyi(g, ct);
@@ -39244,9 +39353,9 @@ int64_t o_f_codegen_xty_call(struct o_s_codegen_G* g, struct o_en_parser_Node* f
     }
     if ((rt_len(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ty_str }; ((OxlStr (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, a); })) > 0LL)) {
     rt_defer_drain_to(_dmark);
-    return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ti }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), ({ int64_t __rc; struct o_en_parser_Node* _ba2088 = a; rt_borrow_read(_ba2088); __rc = o_f_codegen_gty(g, _ba2088); rt_unborrow(_ba2088); __rc; })); });
+    return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ti }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), ({ int64_t __rc; struct o_en_parser_Node* _ba2099 = a; rt_borrow_read(_ba2099); __rc = o_f_codegen_gty(g, _ba2099); rt_unborrow(_ba2099); __rc; })); });
     }
-    int64_t at = ({ int64_t __rc; struct o_en_parser_Node* _ba2089 = a; rt_borrow_read(_ba2089); __rc = o_f_codegen_xty(g, _ba2089); rt_unborrow(_ba2089); __rc; });
+    int64_t at = ({ int64_t __rc; struct o_en_parser_Node* _ba2100 = a; rt_borrow_read(_ba2100); __rc = o_f_codegen_xty(g, _ba2100); rt_unborrow(_ba2100); __rc; });
     rt_defer_drain_to(_dmark);
     return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ti }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), at); });
     }
@@ -39282,9 +39391,9 @@ int64_t o_f_codegen_xty_field(struct o_s_codegen_G* g, struct o_en_parser_Node* 
     }
     OxlStr gq = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, rt_strcat(rt_strcat(base, rt_str_lit(".")), name)); });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_globals, gq); })) {
-    struct o_ret_collections_map_get _r2090 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2091 = g->f_ck->f_globals; rt_borrow_read(_ba2091); __rc = o_f_collections_map_get(_ba2091, gq); rt_unborrow(_ba2091); __rc; });
-    int64_t gt2 = _r2090.val;
-    int64_t gerr2 = _r2090.err;
+    struct o_ret_collections_map_get _r2101 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2102 = g->f_ck->f_globals; rt_borrow_read(_ba2102); __rc = o_f_collections_map_get(_ba2102, gq); rt_unborrow(_ba2102); __rc; });
+    int64_t gt2 = _r2101.val;
+    int64_t gerr2 = _r2101.err;
     if ((gerr2 == 0)) {
     rt_defer_drain_to(_dmark);
     return gt2;
@@ -39311,9 +39420,9 @@ int64_t o_f_codegen_xty_field(struct o_s_codegen_G* g, struct o_en_parser_Node* 
     rt_defer_drain_to(_dmark);
     return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     }
-    struct o_ret_collections_map_get _r2092 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2093 = g->f_ck->f_structs; rt_borrow_read(_ba2093); __rc = o_f_collections_map_get(_ba2093, sn); rt_unborrow(_ba2093); __rc; });
-    int64_t si = _r2092.val;
-    int64_t err = _r2092.err;
+    struct o_ret_collections_map_get _r2103 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2104 = g->f_ck->f_structs; rt_borrow_read(_ba2104); __rc = o_f_collections_map_get(_ba2104, sn); rt_unborrow(_ba2104); __rc; });
+    int64_t si = _r2103.val;
+    int64_t err = _r2103.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
@@ -39356,12 +39465,12 @@ int64_t o_f_codegen_xty_match(struct o_s_codegen_G* g, struct o_en_parser_Node* 
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) != 23LL))) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_benv); });
-    struct o_s_codegen_GBnd* pb = ({ struct o_s_codegen_GBnd* __rc; struct o_en_parser_Node* _ba2094 = pat; rt_borrow_read(_ba2094); __rc = o_f_codegen_xpatbinds(g, _ba2094, st); rt_unborrow(_ba2094); __rc; });
+    struct o_s_codegen_GBnd* pb = ({ struct o_s_codegen_GBnd* __rc; struct o_en_parser_Node* _ba2105 = pat; rt_borrow_read(_ba2105); __rc = o_f_codegen_xpatbinds(g, _ba2105, st); rt_unborrow(_ba2105); __rc; });
     while ((pb != 0)) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_benv, pb->f_n, pb->f_t); });
     pb = pb->f_next;
     }
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2095 = body; rt_borrow_read(_ba2095); __rc = o_f_codegen_xty(g, _ba2095); rt_unborrow(_ba2095); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2106 = body; rt_borrow_read(_ba2106); __rc = o_f_codegen_xty(g, _ba2106); rt_unborrow(_ba2106); __rc; });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_benv); });
     rt_defer_drain_to(_dmark);
     return t;
@@ -39399,7 +39508,7 @@ int64_t o_f_codegen_xty_closure(struct o_s_codegen_G* g, struct o_s_parser_NList
     struct o_s_check_IList* ps = 0;
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty;     ps = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_icons }; ((struct o_s_check_IList* (*)(void*, int64_t, struct o_s_check_IList*))_fv.fp)(_fv.env, ({ int64_t __rc; struct o_en_parser_Node* _ba2096 = ty; rt_borrow_read(_ba2096); __rc = o_f_codegen_gty(g, _ba2096); rt_unborrow(_ba2096); __rc; }), ps); });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty;     ps = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_icons }; ((struct o_s_check_IList* (*)(void*, int64_t, struct o_s_check_IList*))_fv.fp)(_fv.env, ({ int64_t __rc; struct o_en_parser_Node* _ba2107 = ty; rt_borrow_read(_ba2107); __rc = o_f_codegen_gty(g, _ba2107); rt_unborrow(_ba2107); __rc; }), ps); });
 } else { } });
     pl = pl->f_next;
     }
@@ -39485,9 +39594,9 @@ int64_t o_f_codegen_gdesc(struct o_s_codegen_G* g, int64_t t) {
     t = o_f_codegen_gdesc_base(g, t);
     OxlStr key = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ty_name }; ((OxlStr (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, t); });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_dmap, key); })) {
-    struct o_ret_collections_map_get _r2097 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2098 = g->f_dmap; rt_borrow_read(_ba2098); __rc = o_f_collections_map_get(_ba2098, key); rt_unborrow(_ba2098); __rc; });
-    int64_t v = _r2097.val;
-    int64_t err = _r2097.err;
+    struct o_ret_collections_map_get _r2108 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2109 = g->f_dmap; rt_borrow_read(_ba2109); __rc = o_f_collections_map_get(_ba2109, key); rt_unborrow(_ba2109); __rc; });
+    int64_t v = _r2108.val;
+    int64_t err = _r2108.err;
     if ((err == 0)) {
     rt_defer_drain_to(_dmark);
     return v;
@@ -39579,9 +39688,9 @@ void o_f_codegen_gemit_descs(struct o_s_codegen_G* g) {
     if ((k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     OxlStr sn = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, sn); })) {
-    struct o_ret_collections_map_get _r2099 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2100 = g->f_ck->f_structs; rt_borrow_read(_ba2100); __rc = o_f_collections_map_get(_ba2100, sn); rt_unborrow(_ba2100); __rc; });
-    int64_t si = _r2099.val;
-    int64_t serr = _r2099.err;
+    struct o_ret_collections_map_get _r2110 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2111 = g->f_ck->f_structs; rt_borrow_read(_ba2111); __rc = o_f_collections_map_get(_ba2111, sn); rt_unborrow(_ba2111); __rc; });
+    int64_t si = _r2110.val;
+    int64_t serr = _r2110.err;
     if ((serr == 0)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     if ((fl != 0)) {
@@ -39629,9 +39738,9 @@ void o_f_codegen_gemit_descs(struct o_s_codegen_G* g) {
     OxlStr en = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name;
     vb = rt_strcat(rt_strcat(rt_str_lit("offsetof("), cty), rt_str_lit(", u)"));
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, en); })) {
-    struct o_ret_collections_map_get _r2101 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2102 = g->f_ck->f_enums; rt_borrow_read(_ba2102); __rc = o_f_collections_map_get(_ba2102, en); rt_unborrow(_ba2102); __rc; });
-    int64_t ei = _r2101.val;
-    int64_t eerr = _r2101.err;
+    struct o_ret_collections_map_get _r2112 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2113 = g->f_ck->f_enums; rt_borrow_read(_ba2113); __rc = o_f_collections_map_get(_ba2113, en); rt_unborrow(_ba2113); __rc; });
+    int64_t ei = _r2112.val;
+    int64_t eerr = _r2112.err;
     if ((eerr == 0)) {
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
     int64_t vi = 0LL;
@@ -39667,7 +39776,7 @@ void o_f_codegen_gemit_descs(struct o_s_codegen_G* g) {
     }
     }
     }
-    rows = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rows, rt_str_lit("    { \"")), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ty_name }; ((OxlStr (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, t); })), rt_str_lit("\", ")), rt_itoa(({ int64_t __rc; struct o_s_check_Ck* _ba2103 = g->f_ck; rt_borrow_read(_ba2103); __rc = o_f_codegen_gdesc_kind(_ba2103, t); rt_unborrow(_ba2103); __rc; }))), rt_str_lit(", sizeof(")), cty), rt_str_lit("), _Alignof(")), cty), rt_str_lit("), ")), rt_itoa(nf)), rt_str_lit(", ")), fp), rt_str_lit(", ")), rt_itoa(el)), rt_str_lit(", ")), rt_itoa(ep)), rt_str_lit(", ")), rt_itoa(nv)), rt_str_lit(", ")), vp), rt_str_lit(", ")), vb), rt_str_lit(" },\n"));
+    rows = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rows, rt_str_lit("    { \"")), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_ty_name }; ((OxlStr (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, t); })), rt_str_lit("\", ")), rt_itoa(({ int64_t __rc; struct o_s_check_Ck* _ba2114 = g->f_ck; rt_borrow_read(_ba2114); __rc = o_f_codegen_gdesc_kind(_ba2114, t); rt_unborrow(_ba2114); __rc; }))), rt_str_lit(", sizeof(")), cty), rt_str_lit("), _Alignof(")), cty), rt_str_lit("), ")), rt_itoa(nf)), rt_str_lit(", ")), fp), rt_str_lit(", ")), rt_itoa(el)), rt_str_lit(", ")), rt_itoa(ep)), rt_str_lit(", ")), rt_itoa(nv)), rt_str_lit(", ")), vp), rt_str_lit(", ")), vb), rt_str_lit(" },\n"));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     if ((rt_len(rows) == 0LL)) {
@@ -39705,9 +39814,9 @@ OxlStr o_f_codegen_ginst_name(struct o_s_codegen_G* g, OxlStr q, struct o_s_chec
     while ((tp != 0)) {
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, bind, tp->f_v->f_n); })) {
-    struct o_ret_collections_map_get _r2104 = o_f_collections_map_get(bind, tp->f_v->f_n);
-    int64_t v = _r2104.val;
-    int64_t err = _r2104.err;
+    struct o_ret_collections_map_get _r2115 = o_f_collections_map_get(bind, tp->f_v->f_n);
+    int64_t v = _r2115.val;
+    int64_t err = _r2115.err;
     if ((err == 0)) {
     t = v;
     }
@@ -39722,7 +39831,7 @@ OxlStr o_f_codegen_ginst_name(struct o_s_codegen_G* g, OxlStr q, struct o_s_chec
 
 OxlStr o_f_codegen_ginst_queue(struct o_s_codegen_G* g, OxlStr q, struct o_s_check_TPList* tpl, struct o_s_collections_Map* bind) {
     RtDefer *_dmark = rt_defer_mark();
-    OxlStr m = ({ OxlStr __rc; struct o_s_collections_Map* _ba2105 = bind; rt_borrow_read(_ba2105); __rc = o_f_codegen_ginst_name(g, q, tpl, _ba2105); rt_unborrow(_ba2105); __rc; });
+    OxlStr m = ({ OxlStr __rc; struct o_s_collections_Map* _ba2116 = bind; rt_borrow_read(_ba2116); __rc = o_f_codegen_ginst_name(g, q, tpl, _ba2116); rt_unborrow(_ba2116); __rc; });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_inst_done, m); })) {
     rt_defer_drain_to(_dmark);
     return m;
@@ -39743,9 +39852,9 @@ void o_f_codegen_ginst_head(struct o_s_codegen_G* g, OxlStr q, OxlStr m, struct 
     RtDefer *_dmark = rt_defer_mark();
     int64_t fi = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, q); })) {
-    struct o_ret_collections_map_get _r2106 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2107 = g->f_ck->f_fns; rt_borrow_read(_ba2107); __rc = o_f_collections_map_get(_ba2107, q); rt_unborrow(_ba2107); __rc; });
-    int64_t fi2 = _r2106.val;
-    int64_t fe = _r2106.err;
+    struct o_ret_collections_map_get _r2117 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2118 = g->f_ck->f_fns; rt_borrow_read(_ba2118); __rc = o_f_collections_map_get(_ba2118, q); rt_unborrow(_ba2118); __rc; });
+    int64_t fi2 = _r2117.val;
+    int64_t fe = _r2117.err;
     if ((fe == 0)) {
     fi = fi2;
     }
@@ -39801,7 +39910,7 @@ struct o_s_collections_Map* o_f_codegen_gcall_bind(struct o_s_codegen_G* g, int6
     }
     struct o_s_parser_NList* al = args;
     while (((al != 0) && (wl != 0))) {
-    int64_t gt = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2108 = al->f_v; rt_borrow_read(_ba2108); __rc = o_f_codegen_xty(g, _ba2108); rt_unborrow(_ba2108); __rc; }));
+    int64_t gt = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2119 = al->f_v; rt_borrow_read(_ba2119); __rc = o_f_codegen_xty(g, _ba2119); rt_unborrow(_ba2119); __rc; }));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_bind_vars }; ((void (*)(void*, struct o_s_check_Ck*, int64_t, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, g->f_ck, wl->f_v, gt, bind); });
     wl = wl->f_next;
     al = al->f_next;
@@ -39822,7 +39931,7 @@ struct o_s_collections_Map* o_f_codegen_gcall_bindf(struct o_s_codegen_G* g, int
     RtDefer *_dmark = rt_defer_mark();
     if ((dotted == 1LL)) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     rt_defer_drain_to(_dmark);
-    return ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2109 = obj; rt_borrow_read(_ba2109); __rc = o_f_codegen_gcall_bind(g, fi, _ba2109, args); rt_unborrow(_ba2109); __rc; });
+    return ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2120 = obj; rt_borrow_read(_ba2120); __rc = o_f_codegen_gcall_bind(g, fi, _ba2120, args); rt_unborrow(_ba2120); __rc; });
 } else { } });
     }
     rt_defer_drain_to(_dmark);
@@ -40002,7 +40111,7 @@ struct o_s_codegen_GCP* o_f_codegen_gcall_plan(struct o_s_codegen_G* g, struct o
     rt_defer_drain_to(_dmark);
     return cp;
     }
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     int64_t ot = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2110 = obj; rt_borrow_read(_ba2110); __rc = o_f_codegen_xty(g, _ba2110); rt_unborrow(_ba2110); __rc; }));
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     int64_t ot = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2121 = obj; rt_borrow_read(_ba2121); __rc = o_f_codegen_xty(g, _ba2121); rt_unborrow(_ba2121); __rc; }));
     if ((ot >= 0LL)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_field_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, OxlStr))_fv.fp)(_fv.env, g->f_ck, ot, name); }) < 0LL)) {
     struct o_s_check_MT* mt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_method_target }; ((struct o_s_check_MT* (*)(void*, struct o_s_check_Ck*, int64_t, OxlStr))_fv.fp)(_fv.env, g->f_ck, ot, name); });
@@ -40029,7 +40138,7 @@ struct o_s_codegen_GCP* o_f_codegen_gcall_plan(struct o_s_codegen_G* g, struct o
     }
 } else { } });
     if ((((args != 0) && (!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, name); }))) && (!o_f_codegen_gcallee_bound(g, f)))) {
-    int64_t t0 = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2111 = args->f_v; rt_borrow_read(_ba2111); __rc = o_f_codegen_xty(g, _ba2111); rt_unborrow(_ba2111); __rc; }));
+    int64_t t0 = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2122 = args->f_v; rt_borrow_read(_ba2122); __rc = o_f_codegen_xty(g, _ba2122); rt_unborrow(_ba2122); __rc; }));
     if ((t0 >= 0LL)) {
     struct o_s_check_MT* mt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_method_target }; ((struct o_s_check_MT* (*)(void*, struct o_s_check_Ck*, int64_t, OxlStr))_fv.fp)(_fv.env, g->f_ck, t0, name); });
     if ((mt->f_k == 1LL)) {
@@ -40052,7 +40161,7 @@ struct o_s_codegen_GPair o_f_codegen_gpair_info(struct o_s_codegen_G* g, struct 
     rt_defer_drain_to(_dmark);
     return r;
     }
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2112 = f; rt_borrow_read(_ba2112); struct o_s_parser_NList* _ba2113 = args; rt_borrow_read(_ba2113); __rc = o_f_codegen_gcall_plan(g, _ba2112, _ba2113); rt_unborrow(_ba2112); rt_unborrow(_ba2113); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2123 = f; rt_borrow_read(_ba2123); struct o_s_parser_NList* _ba2124 = args; rt_borrow_read(_ba2124); __rc = o_f_codegen_gcall_plan(g, _ba2123, _ba2124); rt_unborrow(_ba2123); rt_unborrow(_ba2124); __rc; });
     if (((cp->f_k == 2LL) && (cp->f_rk == 2LL))) {
     r.f_tag = rt_strcat(rt_strcat(rt_strcat(rt_str_lit("o_vret_"), o_f_codegen_cname(cp->f_w)), rt_str_lit("_")), o_f_codegen_cname(cp->f_mname));
     r.f_vt = cp->f_r1;
@@ -40066,8 +40175,8 @@ struct o_s_codegen_GPair o_f_codegen_gpair_info(struct o_s_codegen_G* g, struct 
     r.f_tag = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(cp->f_q));
     r.f_vt = sig.f_ret1;
     if ((sig.f_typarams != 0)) {
-    struct o_s_collections_Map* b = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2114 = f; rt_borrow_read(_ba2114); struct o_s_parser_NList* _ba2115 = args; rt_borrow_read(_ba2115); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2114, _ba2115, cp->f_dotted); rt_unborrow(_ba2114); rt_unborrow(_ba2115); __rc; });
-    r.f_tag = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(({ OxlStr __rc; struct o_s_check_TPList* _ba2116 = sig.f_typarams; rt_borrow_read(_ba2116); struct o_s_collections_Map* _ba2117 = b; rt_borrow_read(_ba2117); __rc = o_f_codegen_ginst_name(g, cp->f_q, _ba2116, _ba2117); rt_unborrow(_ba2116); rt_unborrow(_ba2117); __rc; })));
+    struct o_s_collections_Map* b = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2125 = f; rt_borrow_read(_ba2125); struct o_s_parser_NList* _ba2126 = args; rt_borrow_read(_ba2126); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2125, _ba2126, cp->f_dotted); rt_unborrow(_ba2125); rt_unborrow(_ba2126); __rc; });
+    r.f_tag = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(({ OxlStr __rc; struct o_s_check_TPList* _ba2127 = sig.f_typarams; rt_borrow_read(_ba2127); struct o_s_collections_Map* _ba2128 = b; rt_borrow_read(_ba2128); __rc = o_f_codegen_ginst_name(g, cp->f_q, _ba2127, _ba2128); rt_unborrow(_ba2127); rt_unborrow(_ba2128); __rc; })));
     r.f_vt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_subst_ty }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t, struct o_s_collections_Map*))_fv.fp)(_fv.env, g->f_ck, r.f_vt, b); });
     }
     rt_defer_drain_to(_dmark);
@@ -40210,9 +40319,9 @@ void o_f_codegen_gdefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     al = al->f_next;
     } else {
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2119 = al->f_v; rt_borrow_read(_ba2119); __rc = o_f_codegen_xty(g, _ba2119); rt_unborrow(_ba2119); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2130 = al->f_v; rt_borrow_read(_ba2130); __rc = o_f_codegen_xty(g, _ba2130); rt_unborrow(_ba2130); __rc; });
     OxlStr an = rt_strcat(rt_strcat(rt_strcat(rt_str_lit("_da"), rt_itoa(di)), rt_str_lit("_")), rt_itoa(i));
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2120 = al->f_v; rt_borrow_read(_ba2120); __rc = o_f_codegen_gx(g, _ba2120); rt_unborrow(_ba2120); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2131 = al->f_v; rt_borrow_read(_ba2131); __rc = o_f_codegen_gx(g, _ba2131); rt_unborrow(_ba2131); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), o_f_codegen_gcty(g, t)), rt_str_lit(" ")), o_f_codegen_vname(an)), rt_str_lit(" = ")), v), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, an, t); });
     nargs = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_parser_ncons }; ((struct o_s_parser_NList* (*)(void*, struct o_en_parser_Node*, struct o_s_parser_NList*))_fv.fp)(_fv.env, ({ struct o_en_parser_Node *_nb = rt_alloc_own(sizeof(struct o_en_parser_Node)); *_nb = ((struct o_en_parser_Node){ .tag = 3, .u.v3 = (struct o_s_parser_Node_Name){ .f_n = an, .f_lo = 0LL, .f_hi = 0LL } }); _nb; }), nargs); });
@@ -40229,7 +40338,7 @@ void o_f_codegen_gdefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     struct o_s_codegen_GS* sc = ({ struct o_s_codegen_GS *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GS)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GS)); _nb; });
     sc->f_l = 0;
     sc->f_binds = 0;
-    ({ struct o_s_codegen_GS* _ba2121 = sc; rt_borrow_mut(_ba2121); struct o_en_parser_Node* _ba2122 = rewritten; rt_borrow_read(_ba2122); o_f_codegen_gscan_e(g, _ba2121, _ba2122); rt_unborrow(_ba2121); rt_unborrow(_ba2122); });
+    ({ struct o_s_codegen_GS* _ba2132 = sc; rt_borrow_mut(_ba2132); struct o_en_parser_Node* _ba2133 = rewritten; rt_borrow_read(_ba2133); o_f_codegen_gscan_e(g, _ba2132, _ba2133); rt_unborrow(_ba2132); rt_unborrow(_ba2133); });
     struct o_s_codegen_GBnd* caps = 0;
     struct o_s_check_SList* u = sc->f_l;
     while ((u != 0)) {
@@ -40273,7 +40382,7 @@ void o_f_codegen_gdefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, cp2->f_n, cp2->f_t); });
     cp2 = cp2->f_next;
     }
-    OxlStr v2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2123 = rewritten; rt_borrow_read(_ba2123); __rc = o_f_codegen_gx(g, _ba2123); rt_unborrow(_ba2123); __rc; });
+    OxlStr v2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2134 = rewritten; rt_borrow_read(_ba2134); __rc = o_f_codegen_gx(g, _ba2134); rt_unborrow(_ba2134); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    (void)("), v2), rt_str_lit(");")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("}"));
@@ -40316,11 +40425,11 @@ OxlStr o_f_codegen_g_call_susp(struct o_s_codegen_G* g, struct o_en_parser_Node*
     return rt_str_lit("");
     }
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, n); });
-    if (((!({ int __rc; struct o_en_parser_Node* _ba2124 = f; rt_borrow_read(_ba2124); __rc = o_f_codegen_gcallee_bound(g, _ba2124); rt_unborrow(_ba2124); __rc; })) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, qn); }))) {
+    if (((!({ int __rc; struct o_en_parser_Node* _ba2135 = f; rt_borrow_read(_ba2135); __rc = o_f_codegen_gcallee_bound(g, _ba2135); rt_unborrow(_ba2135); __rc; })) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, qn); }))) {
     rt_defer_drain_to(_dmark);
     return qn;
     }
-    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2125 = f; rt_borrow_read(_ba2125); struct o_s_parser_NList* _ba2126 = args; rt_borrow_read(_ba2126); __rc = o_f_codegen_gcall_plan(g, _ba2125, _ba2126); rt_unborrow(_ba2125); rt_unborrow(_ba2126); __rc; });
+    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2136 = f; rt_borrow_read(_ba2136); struct o_s_parser_NList* _ba2137 = args; rt_borrow_read(_ba2137); __rc = o_f_codegen_gcall_plan(g, _ba2136, _ba2137); rt_unborrow(_ba2136); rt_unborrow(_ba2137); __rc; });
     if (((cp->f_k == 2LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, rt_strcat(rt_strcat(cp->f_w, rt_str_lit(".")), cp->f_mname)); }))) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("!vtab");
@@ -40331,9 +40440,9 @@ OxlStr o_f_codegen_g_call_susp(struct o_s_codegen_G* g, struct o_en_parser_Node*
     }
     int64_t fi = o_f_codegen_gfn(g, cp->f_q);
     if (((fi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    struct o_s_collections_Map* bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2127 = f; rt_borrow_read(_ba2127); struct o_s_parser_NList* _ba2128 = args; rt_borrow_read(_ba2128); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2127, _ba2128, cp->f_dotted); rt_unborrow(_ba2127); rt_unborrow(_ba2128); __rc; });
+    struct o_s_collections_Map* bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2138 = f; rt_borrow_read(_ba2138); struct o_s_parser_NList* _ba2139 = args; rt_borrow_read(_ba2139); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2138, _ba2139, cp->f_dotted); rt_unborrow(_ba2138); rt_unborrow(_ba2139); __rc; });
     rt_defer_drain_to(_dmark);
-    return ({ OxlStr __rc; struct o_s_check_TPList* _ba2129 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2129); __rc = o_f_codegen_ginst_queue(g, cp->f_q, _ba2129, bind); rt_unborrow(_ba2129); __rc; });
+    return ({ OxlStr __rc; struct o_s_check_TPList* _ba2140 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2140); __rc = o_f_codegen_ginst_queue(g, cp->f_q, _ba2140, bind); rt_unborrow(_ba2140); __rc; });
     }
     rt_defer_drain_to(_dmark);
     return cp->f_q;
@@ -40353,56 +40462,56 @@ int o_f_codegen_gexpr_has_susp(struct o_s_codegen_G* g, struct o_en_parser_Node*
     rt_defer_drain_to(_dmark);
     return 1;
     }
-    if (({ int __rc; struct o_en_parser_Node* _ba2130 = f; rt_borrow_read(_ba2130); __rc = o_f_codegen_gexpr_has_susp(g, _ba2130); rt_unborrow(_ba2130); __rc; })) {
+    if (({ int __rc; struct o_en_parser_Node* _ba2141 = f; rt_borrow_read(_ba2141); __rc = o_f_codegen_gexpr_has_susp(g, _ba2141); rt_unborrow(_ba2141); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
     struct o_s_parser_NList* l = args;
     while ((l != 0)) {
-    if (({ int __rc; struct o_en_parser_Node* _ba2131 = l->f_v; rt_borrow_read(_ba2131); __rc = o_f_codegen_gexpr_has_susp(g, _ba2131); rt_unborrow(_ba2131); __rc; })) {
+    if (({ int __rc; struct o_en_parser_Node* _ba2142 = l->f_v; rt_borrow_read(_ba2142); __rc = o_f_codegen_gexpr_has_susp(g, _ba2142); rt_unborrow(_ba2142); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
     l = l->f_next;
     }
-} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l;     if ((({ int __rc; struct o_en_parser_Node* _ba2132 = l; rt_borrow_read(_ba2132); __rc = o_f_codegen_gexpr_has_susp(g, _ba2132); rt_unborrow(_ba2132); __rc; }) || ({ int __rc; struct o_en_parser_Node* _ba2133 = r; rt_borrow_read(_ba2133); __rc = o_f_codegen_gexpr_has_susp(g, _ba2133); rt_unborrow(_ba2133); __rc; }))) {
+} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l;     if ((({ int __rc; struct o_en_parser_Node* _ba2143 = l; rt_borrow_read(_ba2143); __rc = o_f_codegen_gexpr_has_susp(g, _ba2143); rt_unborrow(_ba2143); __rc; }) || ({ int __rc; struct o_en_parser_Node* _ba2144 = r; rt_borrow_read(_ba2144); __rc = o_f_codegen_gexpr_has_susp(g, _ba2144); rt_unborrow(_ba2144); __rc; }))) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
-} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     if (({ int __rc; struct o_en_parser_Node* _ba2134 = e; rt_borrow_read(_ba2134); __rc = o_f_codegen_gexpr_has_susp(g, _ba2134); rt_unborrow(_ba2134); __rc; })) {
+} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     if (({ int __rc; struct o_en_parser_Node* _ba2145 = e; rt_borrow_read(_ba2145); __rc = o_f_codegen_gexpr_has_susp(g, _ba2145); rt_unborrow(_ba2145); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
-} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     if (({ int __rc; struct o_en_parser_Node* _ba2135 = obj; rt_borrow_read(_ba2135); __rc = o_f_codegen_gexpr_has_susp(g, _ba2135); rt_unborrow(_ba2135); __rc; })) {
+} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     if (({ int __rc; struct o_en_parser_Node* _ba2146 = obj; rt_borrow_read(_ba2146); __rc = o_f_codegen_gexpr_has_susp(g, _ba2146); rt_unborrow(_ba2146); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
-} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     if (({ int __rc; struct o_en_parser_Node* _ba2136 = e; rt_borrow_read(_ba2136); __rc = o_f_codegen_gexpr_has_susp(g, _ba2136); rt_unborrow(_ba2136); __rc; })) {
+} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     if (({ int __rc; struct o_en_parser_Node* _ba2147 = e; rt_borrow_read(_ba2147); __rc = o_f_codegen_gexpr_has_susp(g, _ba2147); rt_unborrow(_ba2147); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
 } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields;     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     if (({ int __rc; struct o_en_parser_Node* _ba2137 = val; rt_borrow_read(_ba2137); __rc = o_f_codegen_gexpr_has_susp(g, _ba2137); rt_unborrow(_ba2137); __rc; })) {
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     if (({ int __rc; struct o_en_parser_Node* _ba2148 = val; rt_borrow_read(_ba2148); __rc = o_f_codegen_gexpr_has_susp(g, _ba2148); rt_unborrow(_ba2148); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
 } else { } });
     fl = fl->f_next;
     }
-} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     if ((({ int __rc; struct o_en_parser_Node* _ba2138 = obj; rt_borrow_read(_ba2138); __rc = o_f_codegen_gexpr_has_susp(g, _ba2138); rt_unborrow(_ba2138); __rc; }) || ({ int __rc; struct o_en_parser_Node* _ba2139 = idx; rt_borrow_read(_ba2139); __rc = o_f_codegen_gexpr_has_susp(g, _ba2139); rt_unborrow(_ba2139); __rc; }))) {
+} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     if ((({ int __rc; struct o_en_parser_Node* _ba2149 = obj; rt_borrow_read(_ba2149); __rc = o_f_codegen_gexpr_has_susp(g, _ba2149); rt_unborrow(_ba2149); __rc; }) || ({ int __rc; struct o_en_parser_Node* _ba2150 = idx; rt_borrow_read(_ba2150); __rc = o_f_codegen_gexpr_has_susp(g, _ba2150); rt_unborrow(_ba2150); __rc; }))) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
-} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     if (({ int __rc; struct o_en_parser_Node* _ba2140 = obj; rt_borrow_read(_ba2140); __rc = o_f_codegen_gexpr_has_susp(g, _ba2140); rt_unborrow(_ba2140); __rc; })) {
+} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     if (({ int __rc; struct o_en_parser_Node* _ba2151 = obj; rt_borrow_read(_ba2151); __rc = o_f_codegen_gexpr_has_susp(g, _ba2151); rt_unborrow(_ba2151); __rc; })) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
-    if (((lo != 0) && ({ int __rc; struct o_en_parser_Node* _ba2141 = lo; rt_borrow_read(_ba2141); __rc = o_f_codegen_gexpr_has_susp(g, _ba2141); rt_unborrow(_ba2141); __rc; }))) {
+    if (((lo != 0) && ({ int __rc; struct o_en_parser_Node* _ba2152 = lo; rt_borrow_read(_ba2152); __rc = o_f_codegen_gexpr_has_susp(g, _ba2152); rt_unborrow(_ba2152); __rc; }))) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
-    if (((hi != 0) && ({ int __rc; struct o_en_parser_Node* _ba2142 = hi; rt_borrow_read(_ba2142); __rc = o_f_codegen_gexpr_has_susp(g, _ba2142); rt_unborrow(_ba2142); __rc; }))) {
+    if (((hi != 0) && ({ int __rc; struct o_en_parser_Node* _ba2153 = hi; rt_borrow_read(_ba2153); __rc = o_f_codegen_gexpr_has_susp(g, _ba2153); rt_unborrow(_ba2153); __rc; }))) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
@@ -40431,7 +40540,7 @@ struct o_s_codegen_GArm o_f_codegen_garm(struct o_s_codegen_G* g, struct o_en_pa
     return r;
     }
     if ((k == 36LL)) {
-    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     OxlStr lv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2143 = v; rt_borrow_read(_ba2143); __rc = o_f_codegen_gx(g, _ba2143); rt_unborrow(_ba2143); __rc; });
+    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     OxlStr lv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2154 = v; rt_borrow_read(_ba2154); __rc = o_f_codegen_gx(g, _ba2154); rt_unborrow(_ba2154); __rc; });
     if ((o_f_codegen_tyk(g, o_f_codegen_gdt(g, st)) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_str }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     r.f_has = 1LL;
     r.f_cond = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_streq("), acc), rt_str_lit(", ")), lv), rt_str_lit(")"));
@@ -40460,9 +40569,9 @@ struct o_s_codegen_GArm o_f_codegen_garm(struct o_s_codegen_G* g, struct o_en_pa
     rt_defer_drain_to(_dmark);
     return r;
     }
-    struct o_ret_collections_map_get _r2144 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2145 = g->f_ck->f_structs; rt_borrow_read(_ba2145); __rc = o_f_collections_map_get(_ba2145, qpath); rt_unborrow(_ba2145); __rc; });
-    int64_t si = _r2144.val;
-    int64_t err = _r2144.err;
+    struct o_ret_collections_map_get _r2155 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2156 = g->f_ck->f_structs; rt_borrow_read(_ba2156); __rc = o_f_collections_map_get(_ba2156, qpath); rt_unborrow(_ba2156); __rc; });
+    int64_t si = _r2155.val;
+    int64_t err = _r2155.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return r;
@@ -40518,7 +40627,7 @@ OxlStr o_f_codegen_gmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scru
     int first = 1;
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2146 = pat; rt_borrow_read(_ba2146); __rc = o_f_codegen_garm(g, _ba2146, acc, st); rt_unborrow(_ba2146); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2157 = pat; rt_borrow_read(_ba2157); __rc = o_f_codegen_garm(g, _ba2157, acc, st); rt_unborrow(_ba2157); __rc; });
     if ((ga.f_has == 1LL)) {
     if (first) {
     o = rt_strcat(rt_strcat(rt_strcat(o, rt_str_lit("if (")), ga.f_cond), rt_str_lit(") { "));
@@ -40543,14 +40652,14 @@ OxlStr o_f_codegen_gmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scru
     o_f_codegen_wpush(g);
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* li = items;
     while ((li != 0)) {
-    ({ struct o_en_parser_Node* _ba2147 = li->f_v; rt_borrow_read(_ba2147); o_f_codegen_gs(g, _ba2147); rt_unborrow(_ba2147); });
+    ({ struct o_en_parser_Node* _ba2158 = li->f_v; rt_borrow_read(_ba2158); o_f_codegen_gs(g, _ba2158); rt_unborrow(_ba2158); });
     li = li->f_next;
     }
 } else { } });
     o_f_codegen_wpop(g);
     o = rt_strcat(o, o_f_codegen_wjoin(g->f_wlast));
     } else     if ((body != 0)) {
-    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2148 = body; rt_borrow_read(_ba2148); __rc = o_f_codegen_gx(g, _ba2148); rt_unborrow(_ba2148); __rc; });
+    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2159 = body; rt_borrow_read(_ba2159); __rc = o_f_codegen_gx(g, _ba2159); rt_unborrow(_ba2159); __rc; });
     if (valued) {
     o = rt_strcat(rt_strcat(rt_strcat(o, rt_str_lit("_mr = ")), bv), rt_str_lit("; "));
     } else {
@@ -40643,7 +40752,7 @@ OxlStr o_f_codegen_gbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((rt_streq(name, rt_str_lit("recv")))) {
     if ((args != 0)) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2149 = args->f_v; rt_borrow_read(_ba2149); __rc = o_f_codegen_xty(g, _ba2149); rt_unborrow(_ba2149); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2160 = args->f_v; rt_borrow_read(_ba2160); __rc = o_f_codegen_xty(g, _ba2160); rt_unborrow(_ba2160); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("(("), o_f_codegen_gcty(g, o_f_codegen_tyi(g, ct))), rt_str_lit(")rt_recv(")), a0), rt_str_lit("))"));
@@ -40703,7 +40812,7 @@ OxlStr o_f_codegen_gxsusp(struct o_s_codegen_G* g, struct o_en_parser_Node* e, O
     OxlStr fd = o_f_codegen_gfslot(g, rt_strcat(rt_str_lit("_h"), rt_itoa(g->f_hoistn)), o_f_codegen_gcty(g, rt));
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
     ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2150 = args; rt_borrow_read(_ba2150); o_f_codegen_gfsusp_leaf(g, sn, _ba2150, 1LL, fd, rt_str_lit("")); rt_unborrow(_ba2150); });
+    ({ struct o_s_parser_NList* _ba2161 = args; rt_borrow_read(_ba2161); o_f_codegen_gfsusp_leaf(g, sn, _ba2161, 1LL, fd, rt_str_lit("")); rt_unborrow(_ba2161); });
     } else {
     o_f_codegen_gfsusp_call(g, e, sn, 1LL, fd, rt_str_lit(""), rt);
     }
@@ -40850,9 +40959,9 @@ int64_t o_f_codegen_gfield_ty(struct o_s_codegen_G* g, OxlStr sname, OxlStr fnam
     rt_defer_drain_to(_dmark);
     return (-1LL);
     }
-    struct o_ret_collections_map_get _r2151 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2152 = g->f_ck->f_structs; rt_borrow_read(_ba2152); __rc = o_f_collections_map_get(_ba2152, sname); rt_unborrow(_ba2152); __rc; });
-    int64_t si = _r2151.val;
-    int64_t err = _r2151.err;
+    struct o_ret_collections_map_get _r2162 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2163 = g->f_ck->f_structs; rt_borrow_read(_ba2163); __rc = o_f_collections_map_get(_ba2163, sname); rt_unborrow(_ba2163); __rc; });
+    int64_t si = _r2162.val;
+    int64_t err = _r2162.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
@@ -40878,10 +40987,10 @@ OxlStr o_f_codegen_gxlit(struct o_s_codegen_G* g, struct o_en_parser_Node* obj, 
     OxlStr init = rt_str_lit("");
     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val; OxlStr name = (*_ms).u.v5.f_name;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2153 = val; rt_borrow_read(_ba2153); __rc = o_f_codegen_gx(g, _ba2153); rt_unborrow(_ba2153); __rc; });
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val; OxlStr name = (*_ms).u.v5.f_name;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2164 = val; rt_borrow_read(_ba2164); __rc = o_f_codegen_gx(g, _ba2164); rt_unborrow(_ba2164); __rc; });
     int64_t ft = o_f_codegen_gfield_ty(g, path, name);
     if ((ft >= 0LL)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2154 = val; rt_borrow_read(_ba2154); __rc = o_f_codegen_gconv_v(g, _ba2154, v, ft); rt_unborrow(_ba2154); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2165 = val; rt_borrow_read(_ba2165); __rc = o_f_codegen_gconv_v(g, _ba2165, v, ft); rt_unborrow(_ba2165); __rc; });
     }
     if ((rt_len(init) > 0LL)) {
     init = rt_strcat(init, rt_str_lit(", "));
@@ -40964,9 +41073,9 @@ OxlStr o_f_codegen_gxfnv(struct o_s_codegen_G* g, OxlStr n) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
     }
-    struct o_ret_collections_map_get _r2155 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2156 = g->f_ck->f_fns; rt_borrow_read(_ba2156); __rc = o_f_collections_map_get(_ba2156, qn); rt_unborrow(_ba2156); __rc; });
-    int64_t fi = _r2155.val;
-    int64_t err = _r2155.err;
+    struct o_ret_collections_map_get _r2166 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2167 = g->f_ck->f_fns; rt_borrow_read(_ba2167); __rc = o_f_collections_map_get(_ba2167, qn); rt_unborrow(_ba2167); __rc; });
+    int64_t fi = _r2166.val;
+    int64_t err = _r2166.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
@@ -40997,8 +41106,8 @@ OxlStr o_f_codegen_gx(struct o_s_codegen_G* g, struct o_en_parser_Node* e) {
     }
     OxlStr early = rt_str_lit("");
     int hit = 0;
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba2157 = r; rt_borrow_read(_ba2157); __rc = o_f_codegen_gexpr_has_susp(g, _ba2157); rt_unborrow(_ba2157); __rc; }))) {
-    early = ({ OxlStr __rc; struct o_en_parser_Node* _ba2158 = l; rt_borrow_read(_ba2158); struct o_en_parser_Node* _ba2159 = r; rt_borrow_read(_ba2159); __rc = o_f_codegen_gxguard(g, op, _ba2158, _ba2159); rt_unborrow(_ba2158); rt_unborrow(_ba2159); __rc; });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba2168 = r; rt_borrow_read(_ba2168); __rc = o_f_codegen_gexpr_has_susp(g, _ba2168); rt_unborrow(_ba2168); __rc; }))) {
+    early = ({ OxlStr __rc; struct o_en_parser_Node* _ba2169 = l; rt_borrow_read(_ba2169); struct o_en_parser_Node* _ba2170 = r; rt_borrow_read(_ba2170); __rc = o_f_codegen_gxguard(g, op, _ba2169, _ba2170); rt_unborrow(_ba2169); rt_unborrow(_ba2170); __rc; });
     hit = 1;
     }
 } else { } });
@@ -41007,7 +41116,7 @@ OxlStr o_f_codegen_gx(struct o_s_codegen_G* g, struct o_en_parser_Node* e) {
     return early;
     }
     }
-    OxlStr out = ({ struct o_en_parser_Node* _ms = e; OxlStr _mr; if ((*_ms).tag == 0) { int64_t v = (*_ms).u.v0.f_f0; _mr = rt_strcat(rt_itoa(v), rt_str_lit("LL")); } else if ((*_ms).tag == 1) { OxlStr s = (*_ms).u.v1.f_f0; _mr = s; } else if ((*_ms).tag == 2) { OxlStr s = (*_ms).u.v2.f_f0; _mr = rt_strcat(rt_strcat(rt_str_lit("rt_str_lit(\""), s), rt_str_lit("\")")); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_gxname(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2160 = f; rt_borrow_read(_ba2160); struct o_s_parser_NList* _ba2161 = args; rt_borrow_read(_ba2161); __rc = o_f_codegen_gcall(g, _ba2160, _ba2161); rt_unborrow(_ba2160); rt_unborrow(_ba2161); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2162 = obj; rt_borrow_read(_ba2162); __rc = o_f_codegen_gxfield(g, _ba2162, name); rt_unborrow(_ba2162); __rc; }); } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2163 = obj; rt_borrow_read(_ba2163); struct o_s_parser_NList* _ba2164 = fields; rt_borrow_read(_ba2164); __rc = o_f_codegen_gxlit(g, _ba2163, _ba2164); rt_unborrow(_ba2163); rt_unborrow(_ba2164); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; struct o_en_parser_Node* e = (*_ms).u.v38.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2165 = e; rt_borrow_read(_ba2165); struct o_en_parser_Node* _ba2166 = ty; rt_borrow_read(_ba2166); __rc = o_f_codegen_gxas(g, _ba2165, _ba2166); rt_unborrow(_ba2165); rt_unborrow(_ba2166); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2167 = l; rt_borrow_read(_ba2167); struct o_en_parser_Node* _ba2168 = r; rt_borrow_read(_ba2168); __rc = o_f_codegen_gxbin(g, op, _ba2167, _ba2168, e); rt_unborrow(_ba2167); rt_unborrow(_ba2168); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2169 = e; rt_borrow_read(_ba2169); __rc = o_f_codegen_gxun(g, op, _ba2169); rt_unborrow(_ba2169); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2170 = e; rt_borrow_read(_ba2170); struct o_s_parser_NList* _ba2171 = arms; rt_borrow_read(_ba2171); __rc = o_f_codegen_gmatch(g, _ba2170, _ba2171); rt_unborrow(_ba2170); rt_unborrow(_ba2171); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2172 = obj; rt_borrow_read(_ba2172); struct o_en_parser_Node* _ba2173 = idx; rt_borrow_read(_ba2173); __rc = o_f_codegen_gxindex(g, _ba2172, _ba2173); rt_unborrow(_ba2172); rt_unborrow(_ba2173); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2174 = obj; rt_borrow_read(_ba2174); struct o_en_parser_Node* _ba2175 = lo; rt_borrow_read(_ba2175); struct o_en_parser_Node* _ba2176 = hi; rt_borrow_read(_ba2176); __rc = o_f_codegen_gxslice(g, _ba2174, _ba2175, _ba2176); rt_unborrow(_ba2174); rt_unborrow(_ba2175); rt_unborrow(_ba2176); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ OxlStr __rc; struct o_s_parser_NList* _ba2177 = params; rt_borrow_read(_ba2177); struct o_en_parser_Node* _ba2178 = body; rt_borrow_read(_ba2178); __rc = o_f_codegen_gclosure(g, _ba2177, _ba2178); rt_unborrow(_ba2177); rt_unborrow(_ba2178); __rc; }); } else { _mr = rt_str_lit("0"); } _mr; });
+    OxlStr out = ({ struct o_en_parser_Node* _ms = e; OxlStr _mr; if ((*_ms).tag == 0) { int64_t v = (*_ms).u.v0.f_f0; _mr = rt_strcat(rt_itoa(v), rt_str_lit("LL")); } else if ((*_ms).tag == 1) { OxlStr s = (*_ms).u.v1.f_f0; _mr = s; } else if ((*_ms).tag == 2) { OxlStr s = (*_ms).u.v2.f_f0; _mr = rt_strcat(rt_strcat(rt_str_lit("rt_str_lit(\""), s), rt_str_lit("\")")); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_gxname(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2171 = f; rt_borrow_read(_ba2171); struct o_s_parser_NList* _ba2172 = args; rt_borrow_read(_ba2172); __rc = o_f_codegen_gcall(g, _ba2171, _ba2172); rt_unborrow(_ba2171); rt_unborrow(_ba2172); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2173 = obj; rt_borrow_read(_ba2173); __rc = o_f_codegen_gxfield(g, _ba2173, name); rt_unborrow(_ba2173); __rc; }); } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2174 = obj; rt_borrow_read(_ba2174); struct o_s_parser_NList* _ba2175 = fields; rt_borrow_read(_ba2175); __rc = o_f_codegen_gxlit(g, _ba2174, _ba2175); rt_unborrow(_ba2174); rt_unborrow(_ba2175); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; struct o_en_parser_Node* e = (*_ms).u.v38.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2176 = e; rt_borrow_read(_ba2176); struct o_en_parser_Node* _ba2177 = ty; rt_borrow_read(_ba2177); __rc = o_f_codegen_gxas(g, _ba2176, _ba2177); rt_unborrow(_ba2176); rt_unborrow(_ba2177); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2178 = l; rt_borrow_read(_ba2178); struct o_en_parser_Node* _ba2179 = r; rt_borrow_read(_ba2179); __rc = o_f_codegen_gxbin(g, op, _ba2178, _ba2179, e); rt_unborrow(_ba2178); rt_unborrow(_ba2179); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2180 = e; rt_borrow_read(_ba2180); __rc = o_f_codegen_gxun(g, op, _ba2180); rt_unborrow(_ba2180); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2181 = e; rt_borrow_read(_ba2181); struct o_s_parser_NList* _ba2182 = arms; rt_borrow_read(_ba2182); __rc = o_f_codegen_gmatch(g, _ba2181, _ba2182); rt_unborrow(_ba2181); rt_unborrow(_ba2182); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2183 = obj; rt_borrow_read(_ba2183); struct o_en_parser_Node* _ba2184 = idx; rt_borrow_read(_ba2184); __rc = o_f_codegen_gxindex(g, _ba2183, _ba2184); rt_unborrow(_ba2183); rt_unborrow(_ba2184); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2185 = obj; rt_borrow_read(_ba2185); struct o_en_parser_Node* _ba2186 = lo; rt_borrow_read(_ba2186); struct o_en_parser_Node* _ba2187 = hi; rt_borrow_read(_ba2187); __rc = o_f_codegen_gxslice(g, _ba2185, _ba2186, _ba2187); rt_unborrow(_ba2185); rt_unborrow(_ba2186); rt_unborrow(_ba2187); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ OxlStr __rc; struct o_s_parser_NList* _ba2188 = params; rt_borrow_read(_ba2188); struct o_en_parser_Node* _ba2189 = body; rt_borrow_read(_ba2189); __rc = o_f_codegen_gclosure(g, _ba2188, _ba2189); rt_unborrow(_ba2188); rt_unborrow(_ba2189); __rc; }); } else { _mr = rt_str_lit("0"); } _mr; });
     rt_defer_drain_to(_dmark);
     return out;
     rt_defer_drain_to(_dmark);
@@ -41028,7 +41137,7 @@ OxlStr o_f_codegen_gxname(struct o_s_codegen_G* g, OxlStr n) {
     return rt_str_lit("0");
     }
     if ((g->f_inframe == 1LL)) {
-    int64_t s = ({ int64_t __rc; struct o_s_check_Env* _ba2179 = g->f_fsl; rt_borrow_read(_ba2179); __rc = o_f_codegen_genv_get(_ba2179, n); rt_unborrow(_ba2179); __rc; });
+    int64_t s = ({ int64_t __rc; struct o_s_check_Env* _ba2190 = g->f_fsl; rt_borrow_read(_ba2190); __rc = o_f_codegen_genv_get(_ba2190, n); rt_unborrow(_ba2190); __rc; });
     if ((s != (-1LL))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_str_lit("fr->"), o_f_codegen_fslot_str(n, s));
@@ -41130,7 +41239,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al2 != 0)) {
     OxlStr v = av2->f_v;
     if ((il2 != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2180 = al2->f_v; rt_borrow_read(_ba2180); __rc = o_f_codegen_gconv_v(g, _ba2180, v, il2->f_v); rt_unborrow(_ba2180); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2191 = al2->f_v; rt_borrow_read(_ba2191); __rc = o_f_codegen_gconv_v(g, _ba2191, v, il2->f_v); rt_unborrow(_ba2191); __rc; });
     il2 = il2->f_next;
     }
     argl = rt_strcat(rt_strcat(argl, rt_str_lit(", ")), v);
@@ -41149,19 +41258,19 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     struct o_s_codegen_GEV ev = o_f_codegen_gev(g, qn);
     if (ev.f_ok) {
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("(struct o_en_"), o_f_codegen_cname(ev.f_en)), rt_str_lit("){ .tag = ")), rt_itoa(ev.f_i)), rt_str_lit(", .u.v")), rt_itoa(ev.f_i)), rt_str_lit(" = (struct o_s_")), o_f_codegen_cname(qn)), rt_str_lit("){ ")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2181 = argvs; rt_borrow_read(_ba2181); __rc = o_f_codegen_gav_join(_ba2181); rt_unborrow(_ba2181); __rc; })), rt_str_lit(" } }"));
+    return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("(struct o_en_"), o_f_codegen_cname(ev.f_en)), rt_str_lit("){ .tag = ")), rt_itoa(ev.f_i)), rt_str_lit(", .u.v")), rt_itoa(ev.f_i)), rt_str_lit(" = (struct o_s_")), o_f_codegen_cname(qn)), rt_str_lit("){ ")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2192 = argvs; rt_borrow_read(_ba2192); __rc = o_f_codegen_gav_join(_ba2192); rt_unborrow(_ba2192); __rc; })), rt_str_lit(" } }"));
     }
     if (((args == 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, f); }) == 9LL))) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     if ((rt_streq(name, rt_str_lit("kind")))) {
-    int64_t ot = ({ int64_t __rc; struct o_en_parser_Node* _ba2182 = obj; rt_borrow_read(_ba2182); __rc = o_f_codegen_xty(g, _ba2182); rt_unborrow(_ba2182); __rc; });
+    int64_t ot = ({ int64_t __rc; struct o_en_parser_Node* _ba2193 = obj; rt_borrow_read(_ba2193); __rc = o_f_codegen_xty(g, _ba2193); rt_unborrow(_ba2193); __rc; });
     if ((o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_str_lit("("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2183 = obj; rt_borrow_read(_ba2183); __rc = o_f_codegen_gx(g, _ba2183); rt_unborrow(_ba2183); __rc; })), rt_str_lit(").tag"));
+    return rt_strcat(rt_strcat(rt_str_lit("("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2194 = obj; rt_borrow_read(_ba2194); __rc = o_f_codegen_gx(g, _ba2194); rt_unborrow(_ba2194); __rc; })), rt_str_lit(").tag"));
     }
     if ((((o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     if ((o_f_codegen_tyk(g, o_f_codegen_tyi(g, ot)) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_str_lit("(*"), ({ OxlStr __rc; struct o_en_parser_Node* _ba2184 = obj; rt_borrow_read(_ba2184); __rc = o_f_codegen_gx(g, _ba2184); rt_unborrow(_ba2184); __rc; })), rt_str_lit(").tag"));
+    return rt_strcat(rt_strcat(rt_str_lit("(*"), ({ OxlStr __rc; struct o_en_parser_Node* _ba2195 = obj; rt_borrow_read(_ba2195); __rc = o_f_codegen_gx(g, _ba2195); rt_unborrow(_ba2195); __rc; })), rt_str_lit(").tag"));
     }
     }
     }
@@ -41174,7 +41283,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2185 = args->f_v; rt_borrow_read(_ba2185); __rc = o_f_codegen_xty(g, _ba2185); rt_unborrow(_ba2185); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2196 = args->f_v; rt_borrow_read(_ba2196); __rc = o_f_codegen_xty(g, _ba2196); rt_unborrow(_ba2196); __rc; }));
     }
     OxlStr sfx = rt_str_lit("i64");
     OxlStr a = a0;
@@ -41198,7 +41307,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2186 = args->f_v; rt_borrow_read(_ba2186); __rc = o_f_codegen_xty(g, _ba2186); rt_unborrow(_ba2186); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2197 = args->f_v; rt_borrow_read(_ba2197); __rc = o_f_codegen_xty(g, _ba2197); rt_unborrow(_ba2197); __rc; }));
     }
     if ((o_f_codegen_tyk(g, t) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
@@ -41222,12 +41331,12 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("({ "), nct), rt_str_lit(" *_nb = rt_alloc_own(sizeof(")), nct), rt_str_lit(")); __builtin_memset(_nb, 0, sizeof(")), nct), rt_str_lit(")); _nb; })"));
     }
-    int64_t st2 = ({ int64_t __rc; struct o_en_parser_Node* _ba2187 = args->f_v; rt_borrow_read(_ba2187); __rc = o_f_codegen_xty(g, _ba2187); rt_unborrow(_ba2187); __rc; });
+    int64_t st2 = ({ int64_t __rc; struct o_en_parser_Node* _ba2198 = args->f_v; rt_borrow_read(_ba2198); __rc = o_f_codegen_xty(g, _ba2198); rt_unborrow(_ba2198); __rc; });
     if ((o_f_codegen_tyk(g, st2) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_slice_own("), argvs->f_v), rt_str_lit(", sizeof(")), o_f_codegen_gcty(g, o_f_codegen_tyi(g, st2))), rt_str_lit("))"));
     }
-    OxlStr ct = o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2188 = args->f_v; rt_borrow_read(_ba2188); __rc = o_f_codegen_xty(g, _ba2188); rt_unborrow(_ba2188); __rc; }));
+    OxlStr ct = o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2199 = args->f_v; rt_borrow_read(_ba2199); __rc = o_f_codegen_xty(g, _ba2199); rt_unborrow(_ba2199); __rc; }));
     OxlStr v = argvs->f_v;
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("({ "), ct), rt_str_lit(" *_nb = rt_alloc_own(sizeof(")), ct), rt_str_lit(")); *_nb = (")), v), rt_str_lit("); _nb; })"));
@@ -41241,11 +41350,11 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, args->f_v); }) == 3LL)) {
-    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2189 = args->f_v; rt_borrow_read(_ba2189); __rc = o_f_codegen_gty(g, _ba2189); rt_unborrow(_ba2189); __rc; });
+    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2200 = args->f_v; rt_borrow_read(_ba2200); __rc = o_f_codegen_gty(g, _ba2200); rt_unborrow(_ba2200); __rc; });
     }
     OxlStr n = rt_str_lit("0LL");
     if ((args->f_next != 0)) {
-    n = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2190 = argvs; rt_borrow_read(_ba2190); __rc = o_f_codegen_gav_at(_ba2190, 1LL); rt_unborrow(_ba2190); __rc; });
+    n = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2201 = argvs; rt_borrow_read(_ba2201); __rc = o_f_codegen_gav_at(_ba2201, 1LL); rt_unborrow(_ba2201); __rc; });
     }
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_mkslice("), n), rt_str_lit(", sizeof(")), o_f_codegen_gcty(g, et)), rt_str_lit("))"));
@@ -41260,7 +41369,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, args->f_v); }) == 3LL)) {
-    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2191 = args->f_v; rt_borrow_read(_ba2191); __rc = o_f_codegen_gty(g, _ba2191); rt_unborrow(_ba2191); __rc; });
+    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2202 = args->f_v; rt_borrow_read(_ba2202); __rc = o_f_codegen_gty(g, _ba2202); rt_unborrow(_ba2202); __rc; });
     }
     }
     et = o_f_codegen_gsub(g, et);
@@ -41292,7 +41401,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("(struct "), o_f_codegen_grstruct(g, rt_str_lit("Value"))), rt_str_lit("){ 0LL, 0LL, 0LL }"));
     }
-    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2192 = args->f_v; rt_borrow_read(_ba2192); __rc = o_f_codegen_xty(g, _ba2192); rt_unborrow(_ba2192); __rc; }));
+    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2203 = args->f_v; rt_borrow_read(_ba2203); __rc = o_f_codegen_xty(g, _ba2203); rt_unborrow(_ba2203); __rc; }));
     int64_t ak = o_f_codegen_tyk(g, at);
     int64_t base = at;
     OxlStr av = argvs->f_v;
@@ -41312,7 +41421,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("(struct "), o_f_codegen_grstruct(g, rt_str_lit("Value"))), rt_str_lit("){ ")), rt_itoa(o_f_codegen_gdesc(g, base))), rt_str_lit("LL, (int64_t)(")), av), rt_str_lit("), ")), w), rt_str_lit(" }"));
     }
     if (((rt_streq(qn, rt_str_lit("box"))) && (args != 0))) {
-    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2193 = args->f_v; rt_borrow_read(_ba2193); __rc = o_f_codegen_xty(g, _ba2193); rt_unborrow(_ba2193); __rc; }));
+    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2204 = args->f_v; rt_borrow_read(_ba2204); __rc = o_f_codegen_xty(g, _ba2204); rt_unborrow(_ba2204); __rc; }));
     OxlStr bv = argvs->f_v;
     int64_t bt = at;
     int64_t ak = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, args->f_v); });
@@ -41329,7 +41438,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("({ "), ct), rt_str_lit(" *_bp = rt_alloc_own(sizeof(")), ct), rt_str_lit(")); *_bp = ")), bv), rt_str_lit("; rt_err_box(")), rt_itoa(o_f_codegen_gdesc(g, bt))), rt_str_lit("LL, (int64_t)_bp); })"));
     }
     if ((((rt_streq(qn, rt_str_lit("errors.as"))) && (args != 0)) && (args->f_next != 0))) {
-    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2194 = args->f_next->f_v; rt_borrow_read(_ba2194); __rc = o_f_codegen_xty(g, _ba2194); rt_unborrow(_ba2194); __rc; }));
+    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2205 = args->f_next->f_v; rt_borrow_read(_ba2205); __rc = o_f_codegen_xty(g, _ba2205); rt_unborrow(_ba2205); __rc; }));
     int64_t tt = at;
     if ((((o_f_codegen_tyk(g, at) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (o_f_codegen_tyk(g, at) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) || (o_f_codegen_tyk(g, at) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     tt = o_f_codegen_tyi(g, at);
@@ -41339,10 +41448,10 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     mv = rt_str_lit("1LL");
     }
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_err_as("), argvs->f_v), rt_str_lit(", ")), rt_itoa(o_f_codegen_gdesc(g, tt))), rt_str_lit("LL, (int64_t)(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2195 = argvs; rt_borrow_read(_ba2195); __rc = o_f_codegen_gav_at(_ba2195, 1LL); rt_unborrow(_ba2195); __rc; })), rt_str_lit("), ")), mv), rt_str_lit(") != 0"));
+    return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_err_as("), argvs->f_v), rt_str_lit(", ")), rt_itoa(o_f_codegen_gdesc(g, tt))), rt_str_lit("LL, (int64_t)(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2206 = argvs; rt_borrow_read(_ba2206); __rc = o_f_codegen_gav_at(_ba2206, 1LL); rt_unborrow(_ba2206); __rc; })), rt_str_lit("), ")), mv), rt_str_lit(") != 0"));
     }
     if (((rt_streq(qn, rt_str_lit("push"))) && (args != 0))) {
-    int64_t st = ({ int64_t __rc; struct o_en_parser_Node* _ba2196 = args->f_v; rt_borrow_read(_ba2196); __rc = o_f_codegen_xty(g, _ba2196); rt_unborrow(_ba2196); __rc; });
+    int64_t st = ({ int64_t __rc; struct o_en_parser_Node* _ba2207 = args->f_v; rt_borrow_read(_ba2207); __rc = o_f_codegen_xty(g, _ba2207); rt_unborrow(_ba2207); __rc; });
     int64_t el = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     int owned = 0;
     if ((o_f_codegen_tyk(g, st) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
@@ -41360,15 +41469,15 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if (owned) {
     sv = rt_strcat(rt_strcat(rt_str_lit("(*"), sv), rt_str_lit(")"));
     }
-    OxlStr v = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2197 = argvs; rt_borrow_read(_ba2197); __rc = o_f_codegen_gav_at(_ba2197, 1LL); rt_unborrow(_ba2197); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2208 = argvs; rt_borrow_read(_ba2208); __rc = o_f_codegen_gav_at(_ba2208, 1LL); rt_unborrow(_ba2208); __rc; });
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("({ "), ect), rt_str_lit(" _pv = ")), v), rt_str_lit("; rt_slice_push(")), sv), rt_str_lit(", sizeof(")), ect), rt_str_lit("), &_pv); })"));
     }
     if (((rt_streq(qn, rt_str_lit("len"))) && (args != 0))) {
-    int64_t st = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2198 = args->f_v; rt_borrow_read(_ba2198); __rc = o_f_codegen_xty(g, _ba2198); rt_unborrow(_ba2198); __rc; }));
+    int64_t st = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2209 = args->f_v; rt_borrow_read(_ba2209); __rc = o_f_codegen_xty(g, _ba2209); rt_unborrow(_ba2209); __rc; }));
     OxlStr a0 = argvs->f_v;
     if ((o_f_codegen_tyk(g, st) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    if ((o_f_codegen_tyk(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2199 = args->f_v; rt_borrow_read(_ba2199); __rc = o_f_codegen_xty(g, _ba2199); rt_unborrow(_ba2199); __rc; })) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
+    if ((o_f_codegen_tyk(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2210 = args->f_v; rt_borrow_read(_ba2210); __rc = o_f_codegen_xty(g, _ba2210); rt_unborrow(_ba2210); __rc; })) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("("), a0), rt_str_lit(").len"));
     }
@@ -41378,14 +41487,14 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("rt_len("), a0), rt_str_lit(")"));
     }
-    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2200 = argvs; rt_borrow_read(_ba2200); __rc = o_f_codegen_gbuiltin(g, qn, args, _ba2200); rt_unborrow(_ba2200); __rc; });
+    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2211 = argvs; rt_borrow_read(_ba2211); __rc = o_f_codegen_gbuiltin(g, qn, args, _ba2211); rt_unborrow(_ba2211); __rc; });
     if ((rt_len(b) > 0LL)) {
     rt_defer_drain_to(_dmark);
     return b;
     }
     struct o_s_codegen_GCP* cp = o_f_codegen_gcall_plan(g, f, args);
     if ((cp->f_k == 2LL)) {
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2201 = obj; rt_borrow_read(_ba2201); __rc = o_f_codegen_gx(g, _ba2201); rt_unborrow(_ba2201); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2212 = obj; rt_borrow_read(_ba2212); __rc = o_f_codegen_gx(g, _ba2212); rt_unborrow(_ba2212); __rc; });
     OxlStr ret_c = rt_str_lit("void");
     if ((cp->f_rk == 1LL)) {
     ret_c = o_f_codegen_gcty(g, cp->f_r1);
@@ -41406,8 +41515,8 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al != 0)) {
     OxlStr v = av->f_v;
     if ((il != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2202 = al->f_v; rt_borrow_read(_ba2202); __rc = o_f_codegen_gconv_v(g, _ba2202, v, il->f_v); rt_unborrow(_ba2202); __rc; });
-    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2203 = al->f_v; rt_borrow_read(_ba2203); __rc = o_f_codegen_xty(g, _ba2203); rt_unborrow(_ba2203); __rc; }));
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2213 = al->f_v; rt_borrow_read(_ba2213); __rc = o_f_codegen_gconv_v(g, _ba2213, v, il->f_v); rt_unborrow(_ba2213); __rc; });
+    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2214 = al->f_v; rt_borrow_read(_ba2214); __rc = o_f_codegen_xty(g, _ba2214); rt_unborrow(_ba2214); __rc; }));
     if (((o_f_codegen_tyk(g, il->f_v) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_cstr }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) && (o_f_codegen_tyk(g, raw) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_str }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     v = rt_strcat(rt_strcat(rt_str_lit("rt_cstr("), v), rt_str_lit(")"));
     }
@@ -41429,7 +41538,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     if ((fi < 0LL)) {
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_strcat(name, rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2204 = argvs; rt_borrow_read(_ba2204); __rc = o_f_codegen_gav_join(_ba2204); rt_unborrow(_ba2204); __rc; })), rt_str_lit(")"));
+    return rt_strcat(rt_strcat(rt_strcat(name, rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2215 = argvs; rt_borrow_read(_ba2215); __rc = o_f_codegen_gav_join(_ba2215); rt_unborrow(_ba2215); __rc; })), rt_str_lit(")"));
     }
     struct o_s_check_FnSig sig = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
     struct o_s_collections_Map* bind = 0;
@@ -41439,7 +41548,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(eq));
     if ((sig.f_typarams != 0)) {
     bind = o_f_codegen_gcall_bindf(g, fi, f, args, cp->f_dotted);
-    mangled = ({ OxlStr __rc; struct o_s_check_TPList* _ba2205 = sig.f_typarams; rt_borrow_read(_ba2205); struct o_s_collections_Map* _ba2206 = bind; rt_borrow_read(_ba2206); __rc = o_f_codegen_ginst_name(g, eq, _ba2205, _ba2206); rt_unborrow(_ba2205); rt_unborrow(_ba2206); __rc; });
+    mangled = ({ OxlStr __rc; struct o_s_check_TPList* _ba2216 = sig.f_typarams; rt_borrow_read(_ba2216); struct o_s_collections_Map* _ba2217 = bind; rt_borrow_read(_ba2217); __rc = o_f_codegen_ginst_name(g, eq, _ba2216, _ba2217); rt_unborrow(_ba2216); rt_unborrow(_ba2217); __rc; });
     callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(mangled));
     }
     }
@@ -41455,8 +41564,8 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     pt = o_f_codegen_gsub(g, pt);
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
-    c->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2208 = obj; rt_borrow_read(_ba2208); __rc = o_f_codegen_gadapt_v(g, _ba2208, ({ OxlStr __rc; struct o_en_parser_Node* _ba2207 = obj; rt_borrow_read(_ba2207); __rc = o_f_codegen_gx(g, _ba2207); rt_unborrow(_ba2207); __rc; }), pt); rt_unborrow(_ba2208); __rc; });
-    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2209 = obj; rt_borrow_read(_ba2209); __rc = o_f_codegen_xty(g, _ba2209); rt_unborrow(_ba2209); __rc; }));
+    c->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2219 = obj; rt_borrow_read(_ba2219); __rc = o_f_codegen_gadapt_v(g, _ba2219, ({ OxlStr __rc; struct o_en_parser_Node* _ba2218 = obj; rt_borrow_read(_ba2218); __rc = o_f_codegen_gx(g, _ba2218); rt_unborrow(_ba2218); __rc; }), pt); rt_unborrow(_ba2219); __rc; });
+    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2220 = obj; rt_borrow_read(_ba2220); __rc = o_f_codegen_xty(g, _ba2220); rt_unborrow(_ba2220); __rc; }));
     if ((o_f_codegen_tyk(g, raw) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     int64_t pk = o_f_codegen_tyk(g, pt);
     if (((pk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (pk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
@@ -41476,7 +41585,7 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al != 0)) {
     OxlStr v = av->f_v;
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2210 = al->f_v; rt_borrow_read(_ba2210); struct o_s_collections_Map* _ba2211 = bind; rt_borrow_read(_ba2211); __rc = o_f_codegen_garg_c(g, _ba2210, v, il->f_v, _ba2211, 1LL); rt_unborrow(_ba2210); rt_unborrow(_ba2211); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2221 = al->f_v; rt_borrow_read(_ba2221); struct o_s_collections_Map* _ba2222 = bind; rt_borrow_read(_ba2222); __rc = o_f_codegen_garg_c(g, _ba2221, v, il->f_v, _ba2222, 1LL); rt_unborrow(_ba2221); rt_unborrow(_ba2222); __rc; });
     v = o.f_v;
     pre = rt_strcat(pre, o.f_pre);
     post = rt_strcat(post, o.f_post);
@@ -41504,9 +41613,9 @@ OxlStr o_f_codegen_gcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     retag = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(mangled));
     }
     if ((sig.f_typarams != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2212 = sig.f_typarams; rt_borrow_read(_ba2212); __rc = o_f_codegen_ginst_queue(g, eq, _ba2212, bind); rt_unborrow(_ba2212); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2223 = sig.f_typarams; rt_borrow_read(_ba2223); __rc = o_f_codegen_ginst_queue(g, eq, _ba2223, bind); rt_unborrow(_ba2223); __rc; });
     }
-    OxlStr inner = rt_strcat(rt_strcat(rt_strcat(callee, rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2213 = coerced; rt_borrow_read(_ba2213); __rc = o_f_codegen_gav_join(_ba2213); rt_unborrow(_ba2213); __rc; })), rt_str_lit(")"));
+    OxlStr inner = rt_strcat(rt_strcat(rt_strcat(callee, rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2224 = coerced; rt_borrow_read(_ba2224); __rc = o_f_codegen_gav_join(_ba2224); rt_unborrow(_ba2224); __rc; })), rt_str_lit(")"));
     if ((rt_len(pre) == 0LL)) {
     rt_defer_drain_to(_dmark);
     return inner;
@@ -41566,7 +41675,7 @@ struct o_s_codegen_GAv* o_f_codegen_gav_decl(struct o_s_codegen_G* g, struct o_s
     }
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2214 = al->f_v; rt_borrow_read(_ba2214); __rc = o_f_codegen_gx(g, _ba2214); rt_unborrow(_ba2214); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2225 = al->f_v; rt_borrow_read(_ba2225); __rc = o_f_codegen_gx(g, _ba2225); rt_unborrow(_ba2225); __rc; });
     OxlStr apre = rt_str_lit("");
     OxlStr apost = rt_str_lit("");
     if ((il != 0)) {
@@ -41574,7 +41683,7 @@ struct o_s_codegen_GAv* o_f_codegen_gav_decl(struct o_s_codegen_G* g, struct o_s
     if ((susp == 1LL)) {
     jh = 2LL;
     }
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2215 = al->f_v; rt_borrow_read(_ba2215); __rc = o_f_codegen_garg_c(g, _ba2215, v, il->f_v, bind, jh); rt_unborrow(_ba2215); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2226 = al->f_v; rt_borrow_read(_ba2226); __rc = o_f_codegen_garg_c(g, _ba2226, v, il->f_v, bind, jh); rt_unborrow(_ba2226); __rc; });
     v = o.f_v;
     apre = o.f_pre;
     apost = o.f_post;
@@ -41605,11 +41714,11 @@ struct o_s_codegen_GAv* o_f_codegen_gav_ps(struct o_s_codegen_G* g, struct o_s_p
     struct o_s_check_IList* il = ps;
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2216 = al->f_v; rt_borrow_read(_ba2216); __rc = o_f_codegen_gx(g, _ba2216); rt_unborrow(_ba2216); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2227 = al->f_v; rt_borrow_read(_ba2227); __rc = o_f_codegen_gx(g, _ba2227); rt_unborrow(_ba2227); __rc; });
     OxlStr apre = rt_str_lit("");
     OxlStr apost = rt_str_lit("");
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2217 = al->f_v; rt_borrow_read(_ba2217); __rc = o_f_codegen_garg_c(g, _ba2217, v, il->f_v, 0, 2LL); rt_unborrow(_ba2217); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2228 = al->f_v; rt_borrow_read(_ba2228); __rc = o_f_codegen_garg_c(g, _ba2228, v, il->f_v, 0, 2LL); rt_unborrow(_ba2228); __rc; });
     v = o.f_v;
     apre = o.f_pre;
     apost = o.f_post;
@@ -41657,9 +41766,9 @@ OxlStr o_f_codegen_drop_sym(struct o_s_codegen_G* g, int64_t payload) {
     g->f_drop_word = 1LL;
     }
     if ((tk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    struct o_ret_collections_map_get _r2218 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2219 = g->f_ck->f_structs; rt_borrow_read(_ba2219); __rc = o_f_collections_map_get(_ba2219, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2219); __rc; });
-    int64_t si = _r2218.val;
-    int64_t err = _r2218.err;
+    struct o_ret_collections_map_get _r2229 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2230 = g->f_ck->f_structs; rt_borrow_read(_ba2230); __rc = o_f_collections_map_get(_ba2230, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2230); __rc; });
+    int64_t si = _r2229.val;
+    int64_t err = _r2229.err;
     if ((err == 0LL)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     while ((fl != 0)) {
@@ -41674,9 +41783,9 @@ OxlStr o_f_codegen_drop_sym(struct o_s_codegen_G* g, int64_t payload) {
     }
     }
     if ((tk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    struct o_ret_collections_map_get _r2220 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2221 = g->f_ck->f_enums; rt_borrow_read(_ba2221); __rc = o_f_collections_map_get(_ba2221, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2221); __rc; });
-    int64_t ei = _r2220.val;
-    int64_t err2 = _r2220.err;
+    struct o_ret_collections_map_get _r2231 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2232 = g->f_ck->f_enums; rt_borrow_read(_ba2232); __rc = o_f_collections_map_get(_ba2232, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2232); __rc; });
+    int64_t ei = _r2231.val;
+    int64_t err2 = _r2231.err;
     if ((err2 == 0LL)) {
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
     while ((vl != 0)) {
@@ -41770,9 +41879,9 @@ void o_f_codegen_gemit_drops(struct o_s_codegen_G* g, int64_t ru) {
     OxlStr cn = o_f_codegen_cname(n);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, n); })) {
     OxlStr body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("static void o_drop_"), cn), rt_str_lit("(int64_t _v) { struct o_s_")), cn), rt_str_lit(" *p = (struct o_s_")), cn), rt_str_lit(" *)_v; if (!p) return;\n"));
-    struct o_ret_collections_map_get _r2222 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2223 = g->f_ck->f_structs; rt_borrow_read(_ba2223); __rc = o_f_collections_map_get(_ba2223, n); rt_unborrow(_ba2223); __rc; });
-    int64_t si = _r2222.val;
-    int64_t err = _r2222.err;
+    struct o_ret_collections_map_get _r2233 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2234 = g->f_ck->f_structs; rt_borrow_read(_ba2234); __rc = o_f_collections_map_get(_ba2234, n); rt_unborrow(_ba2234); __rc; });
+    int64_t si = _r2233.val;
+    int64_t err = _r2233.err;
     if ((err == 0LL)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     while ((fl != 0)) {
@@ -41784,9 +41893,9 @@ void o_f_codegen_gemit_drops(struct o_s_codegen_G* g, int64_t ru) {
     src = rt_strcat(src, body);
     } else     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, n); })) {
     OxlStr body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("static void o_drop_"), cn), rt_str_lit("(int64_t _v) { struct o_en_")), cn), rt_str_lit(" *p = (struct o_en_")), cn), rt_str_lit(" *)_v; if (!p) return; switch (p->tag) {\n"));
-    struct o_ret_collections_map_get _r2224 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2225 = g->f_ck->f_enums; rt_borrow_read(_ba2225); __rc = o_f_collections_map_get(_ba2225, n); rt_unborrow(_ba2225); __rc; });
-    int64_t ei = _r2224.val;
-    int64_t err2 = _r2224.err;
+    struct o_ret_collections_map_get _r2235 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2236 = g->f_ck->f_enums; rt_borrow_read(_ba2236); __rc = o_f_collections_map_get(_ba2236, n); rt_unborrow(_ba2236); __rc; });
+    int64_t ei = _r2235.val;
+    int64_t err2 = _r2235.err;
     if ((err2 == 0LL)) {
     int64_t vi = 0LL;
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
@@ -41819,7 +41928,7 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     rt_defer_drain_to(_dmark);
     return;
     }
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int64_t ft = ({ int64_t __rc; struct o_en_parser_Node* _ba2226 = f; rt_borrow_read(_ba2226); __rc = o_f_codegen_xfnval_ty(g, _ba2226); rt_unborrow(_ba2226); __rc; });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int64_t ft = ({ int64_t __rc; struct o_en_parser_Node* _ba2237 = f; rt_borrow_read(_ba2237); __rc = o_f_codegen_xfnval_ty(g, _ba2237); rt_unborrow(_ba2237); __rc; });
     if (((ft >= 0LL) && (o_f_codegen_tyk(g, ft) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_fn }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     int64_t id = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
@@ -41860,15 +41969,15 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     if ((sc != 0)) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      a->a_sc = (void*)"), o_f_codegen_gx(g, sc)), rt_str_lit(";")));
     }
-    OxlStr fv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2227 = f; rt_borrow_read(_ba2227); __rc = o_f_codegen_gx(g, _ba2227); rt_unborrow(_ba2227); __rc; });
+    OxlStr fv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2238 = f; rt_borrow_read(_ba2238); __rc = o_f_codegen_gx(g, _ba2238); rt_unborrow(_ba2238); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      a->a0 = "), fv), rt_str_lit(";")));
     i = 1LL;
     struct o_s_parser_NList* al = args;
     il = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = ft; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2228 = al->f_v; rt_borrow_read(_ba2228); __rc = o_f_codegen_gx(g, _ba2228); rt_unborrow(_ba2228); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2239 = al->f_v; rt_borrow_read(_ba2239); __rc = o_f_codegen_gx(g, _ba2239); rt_unborrow(_ba2239); __rc; });
     if ((il != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2229 = al->f_v; rt_borrow_read(_ba2229); __rc = o_f_codegen_gconv_v(g, _ba2229, v, il->f_v); rt_unborrow(_ba2229); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2240 = al->f_v; rt_borrow_read(_ba2240); __rc = o_f_codegen_gconv_v(g, _ba2240, v, il->f_v); rt_unborrow(_ba2240); __rc; });
     il = il->f_next;
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      a->a"), rt_itoa(i)), rt_str_lit(" = ")), v), rt_str_lit(";")));
@@ -41888,7 +41997,7 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     rt_defer_drain_to(_dmark);
     return;
     }
-    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2230 = f; rt_borrow_read(_ba2230); struct o_s_parser_NList* _ba2231 = args; rt_borrow_read(_ba2231); __rc = o_f_codegen_gcall_plan(g, _ba2230, _ba2231); rt_unborrow(_ba2230); rt_unborrow(_ba2231); __rc; });
+    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2241 = f; rt_borrow_read(_ba2241); struct o_s_parser_NList* _ba2242 = args; rt_borrow_read(_ba2242); __rc = o_f_codegen_gcall_plan(g, _ba2241, _ba2242); rt_unborrow(_ba2241); rt_unborrow(_ba2242); __rc; });
     OxlStr base = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, name); });
     int64_t fi2 = (-1LL);
     if ((cp->f_k == 1LL)) {
@@ -41898,8 +42007,8 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     struct o_s_collections_Map* bind = 0;
     OxlStr ename = base;
     if (((fi2 >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2232 = f; rt_borrow_read(_ba2232); struct o_s_parser_NList* _ba2233 = args; rt_borrow_read(_ba2233); __rc = o_f_codegen_gcall_bindf(g, fi2, _ba2232, _ba2233, cp->f_dotted); rt_unborrow(_ba2232); rt_unborrow(_ba2233); __rc; });
-    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba2234 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2234); struct o_s_collections_Map* _ba2235 = bind; rt_borrow_read(_ba2235); __rc = o_f_codegen_ginst_name(g, base, _ba2234, _ba2235); rt_unborrow(_ba2234); rt_unborrow(_ba2235); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2243 = f; rt_borrow_read(_ba2243); struct o_s_parser_NList* _ba2244 = args; rt_borrow_read(_ba2244); __rc = o_f_codegen_gcall_bindf(g, fi2, _ba2243, _ba2244, cp->f_dotted); rt_unborrow(_ba2243); rt_unborrow(_ba2244); __rc; });
+    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba2245 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2245); struct o_s_collections_Map* _ba2246 = bind; rt_borrow_read(_ba2246); __rc = o_f_codegen_ginst_name(g, base, _ba2245, _ba2246); rt_unborrow(_ba2245); rt_unborrow(_ba2246); __rc; });
     }
     struct o_en_parser_Node* rnode = 0;
     if (((cp->f_k == 1LL) && (cp->f_dotted == 1LL))) {
@@ -41908,9 +42017,9 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     if (((cp->f_k == 1LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, base); }))) {
     OxlStr cn = o_f_codegen_cname(ename);
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2236 = args; rt_borrow_read(_ba2236); struct o_s_collections_Map* _ba2237 = bind; rt_borrow_read(_ba2237); __rc = o_f_codegen_gav_decl(g, _ba2236, fi2, _ba2237, rnode, 0LL); rt_unborrow(_ba2236); rt_unborrow(_ba2237); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2247 = args; rt_borrow_read(_ba2247); struct o_s_collections_Map* _ba2248 = bind; rt_borrow_read(_ba2248); __rc = o_f_codegen_gav_decl(g, _ba2247, fi2, _ba2248, rnode, 0LL); rt_unborrow(_ba2247); rt_unborrow(_ba2248); __rc; });
     if ((bind != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2238 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2238); __rc = o_f_codegen_ginst_queue(g, base, _ba2238, bind); rt_unborrow(_ba2238); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2249 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2249); __rc = o_f_codegen_ginst_queue(g, base, _ba2249, bind); rt_unborrow(_ba2249); __rc; });
     }
     OxlStr tnew = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_task_new(o_poll_"), cn), rt_str_lit(", (int64_t)sizeof(struct o_frm_")), cn), rt_str_lit("))"));
     if ((sc != 0)) {
@@ -41918,7 +42027,7 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     tnew = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_task_new_in((void*)"), sv), rt_str_lit(", o_poll_")), cn), rt_str_lit(", (int64_t)sizeof(struct o_frm_")), cn), rt_str_lit("))"));
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { struct o_frm_"), cn), rt_str_lit(" *_t = (struct o_frm_")), cn), rt_str_lit(" *)")), tnew), rt_str_lit(";")));
-    ({ struct o_s_codegen_GAv* _ba2239 = argvs; rt_borrow_read(_ba2239); o_f_codegen_gspawn_args(g, base, rt_str_lit("_t"), _ba2239); rt_unborrow(_ba2239); });
+    ({ struct o_s_codegen_GAv* _ba2250 = argvs; rt_borrow_read(_ba2250); o_f_codegen_gspawn_args(g, base, rt_str_lit("_t"), _ba2250); rt_unborrow(_ba2250); });
     OxlStr sp = rt_str_lit("rt_spawn_task");
     if (blocking) {
     sp = rt_str_lit("rt_spawnb_task");
@@ -41954,7 +42063,7 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2240 = al->f_v; rt_borrow_read(_ba2240); __rc = o_f_codegen_xty(g, _ba2240); rt_unborrow(_ba2240); __rc; }));
+    int64_t at = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2251 = al->f_v; rt_borrow_read(_ba2251); __rc = o_f_codegen_xty(g, _ba2251); rt_unborrow(_ba2251); __rc; }));
     if ((il != 0)) {
     at = il->f_v;
     if ((bind != 0)) {
@@ -41983,14 +42092,14 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     k2 = ((int64_t)((uint64_t)(k2) + (uint64_t)(1LL)));
     }
-    OxlStr arefs = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2241 = afs; rt_borrow_read(_ba2241); __rc = o_f_codegen_gav_join(_ba2241); rt_unborrow(_ba2241); __rc; });
+    OxlStr arefs = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2252 = afs; rt_borrow_read(_ba2252); __rc = o_f_codegen_gav_join(_ba2252); rt_unborrow(_ba2252); __rc; });
     OxlStr body = rt_str_lit("");
     if ((((rt_streq(name, rt_str_lit("print"))) || (rt_streq(name, rt_str_lit("println")))) || (rt_streq(name, rt_str_lit("new"))))) {
     body = rt_str_lit("rt_trap(9);");
     } else     if ((rt_streq(name, rt_str_lit("close")))) {
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2242 = args->f_v; rt_borrow_read(_ba2242); __rc = o_f_codegen_xty(g, _ba2242); rt_unborrow(_ba2242); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2253 = args->f_v; rt_borrow_read(_ba2253); __rc = o_f_codegen_xty(g, _ba2253); rt_unborrow(_ba2253); __rc; }));
     }
     if ((o_f_codegen_tyk(g, t) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     body = rt_str_lit("rt_close(a->a0);");
@@ -41998,7 +42107,7 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     body = rt_str_lit("close(a->a0);");
     }
     } else {
-    OxlStr bb = ({ OxlStr __rc; struct o_s_parser_NList* _ba2243 = args; rt_borrow_read(_ba2243); struct o_s_codegen_GAv* _ba2244 = afs; rt_borrow_read(_ba2244); __rc = o_f_codegen_gbuiltin(g, name, _ba2243, _ba2244); rt_unborrow(_ba2243); rt_unborrow(_ba2244); __rc; });
+    OxlStr bb = ({ OxlStr __rc; struct o_s_parser_NList* _ba2254 = args; rt_borrow_read(_ba2254); struct o_s_codegen_GAv* _ba2255 = afs; rt_borrow_read(_ba2255); __rc = o_f_codegen_gbuiltin(g, name, _ba2254, _ba2255); rt_unborrow(_ba2254); rt_unborrow(_ba2255); __rc; });
     if ((rt_len(bb) > 0LL)) {
     body = rt_strcat(bb, rt_str_lit(";"));
     } else {
@@ -42021,9 +42130,9 @@ void o_f_codegen_gspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     if ((sc != 0)) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      a->a_sc = (void*)"), o_f_codegen_gx(g, sc)), rt_str_lit(";")));
     }
-    struct o_s_codegen_GAv* fills = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2245 = args; rt_borrow_read(_ba2245); struct o_s_collections_Map* _ba2246 = bind; rt_borrow_read(_ba2246); __rc = o_f_codegen_gav_decl(g, _ba2245, fi2, _ba2246, rnode, 0LL); rt_unborrow(_ba2245); rt_unborrow(_ba2246); __rc; });
+    struct o_s_codegen_GAv* fills = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2256 = args; rt_borrow_read(_ba2256); struct o_s_collections_Map* _ba2257 = bind; rt_borrow_read(_ba2257); __rc = o_f_codegen_gav_decl(g, _ba2256, fi2, _ba2257, rnode, 0LL); rt_unborrow(_ba2256); rt_unborrow(_ba2257); __rc; });
     if ((bind != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2247 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2247); __rc = o_f_codegen_ginst_queue(g, base, _ba2247, bind); rt_unborrow(_ba2247); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2258 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2258); __rc = o_f_codegen_ginst_queue(g, base, _ba2258, bind); rt_unborrow(_ba2258); __rc; });
     }
     struct o_s_codegen_GAv* av = fills;
     i = 0LL;
@@ -42088,41 +42197,41 @@ void o_f_codegen_gscan_e(struct o_s_codegen_G* g, struct o_s_codegen_GS* s, stru
     return;
     }
     ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n;     o_f_codegen_gsc_add(s, n);
-} else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     ({ struct o_en_parser_Node* _ba2248 = f; rt_borrow_read(_ba2248); o_f_codegen_gscan_e(g, s, _ba2248); rt_unborrow(_ba2248); });
+} else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     ({ struct o_en_parser_Node* _ba2259 = f; rt_borrow_read(_ba2259); o_f_codegen_gscan_e(g, s, _ba2259); rt_unborrow(_ba2259); });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba2249 = al->f_v; rt_borrow_read(_ba2249); o_f_codegen_gscan_e(g, s, _ba2249); rt_unborrow(_ba2249); });
+    ({ struct o_en_parser_Node* _ba2260 = al->f_v; rt_borrow_read(_ba2260); o_f_codegen_gscan_e(g, s, _ba2260); rt_unborrow(_ba2260); });
     al = al->f_next;
     }
-} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ({ struct o_en_parser_Node* _ba2250 = obj; rt_borrow_read(_ba2250); o_f_codegen_gscan_e(g, s, _ba2250); rt_unborrow(_ba2250); });
-} else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj;     ({ struct o_en_parser_Node* _ba2251 = obj; rt_borrow_read(_ba2251); o_f_codegen_gscan_e(g, s, _ba2251); rt_unborrow(_ba2251); });
+} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ({ struct o_en_parser_Node* _ba2261 = obj; rt_borrow_read(_ba2261); o_f_codegen_gscan_e(g, s, _ba2261); rt_unborrow(_ba2261); });
+} else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj;     ({ struct o_en_parser_Node* _ba2262 = obj; rt_borrow_read(_ba2262); o_f_codegen_gscan_e(g, s, _ba2262); rt_unborrow(_ba2262); });
     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     ({ struct o_en_parser_Node* _ba2252 = val; rt_borrow_read(_ba2252); o_f_codegen_gscan_e(g, s, _ba2252); rt_unborrow(_ba2252); });
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     ({ struct o_en_parser_Node* _ba2263 = val; rt_borrow_read(_ba2263); o_f_codegen_gscan_e(g, s, _ba2263); rt_unborrow(_ba2263); });
 } else { } });
     fl = fl->f_next;
     }
-} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l;     ({ struct o_en_parser_Node* _ba2253 = l; rt_borrow_read(_ba2253); o_f_codegen_gscan_e(g, s, _ba2253); rt_unborrow(_ba2253); });
-    ({ struct o_en_parser_Node* _ba2254 = r; rt_borrow_read(_ba2254); o_f_codegen_gscan_e(g, s, _ba2254); rt_unborrow(_ba2254); });
-} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     ({ struct o_en_parser_Node* _ba2255 = e; rt_borrow_read(_ba2255); o_f_codegen_gscan_e(g, s, _ba2255); rt_unborrow(_ba2255); });
-} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     ({ struct o_en_parser_Node* _ba2256 = e; rt_borrow_read(_ba2256); o_f_codegen_gscan_e(g, s, _ba2256); rt_unborrow(_ba2256); });
-} else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2257 = e; rt_borrow_read(_ba2257); o_f_codegen_gscan_e(g, s, _ba2257); rt_unborrow(_ba2257); });
+} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l;     ({ struct o_en_parser_Node* _ba2264 = l; rt_borrow_read(_ba2264); o_f_codegen_gscan_e(g, s, _ba2264); rt_unborrow(_ba2264); });
+    ({ struct o_en_parser_Node* _ba2265 = r; rt_borrow_read(_ba2265); o_f_codegen_gscan_e(g, s, _ba2265); rt_unborrow(_ba2265); });
+} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     ({ struct o_en_parser_Node* _ba2266 = e; rt_borrow_read(_ba2266); o_f_codegen_gscan_e(g, s, _ba2266); rt_unborrow(_ba2266); });
+} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     ({ struct o_en_parser_Node* _ba2267 = e; rt_borrow_read(_ba2267); o_f_codegen_gscan_e(g, s, _ba2267); rt_unborrow(_ba2267); });
+} else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2268 = e; rt_borrow_read(_ba2268); o_f_codegen_gscan_e(g, s, _ba2268); rt_unborrow(_ba2268); });
     struct o_s_parser_NList* al = arms;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ms = al->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     ({ struct o_en_parser_Node* _ba2258 = pat; rt_borrow_read(_ba2258); o_f_codegen_gscan_pat(g, s, _ba2258); rt_unborrow(_ba2258); });
+    ({ struct o_en_parser_Node* _ms = al->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     ({ struct o_en_parser_Node* _ba2269 = pat; rt_borrow_read(_ba2269); o_f_codegen_gscan_pat(g, s, _ba2269); rt_unborrow(_ba2269); });
     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba2259 = body; rt_borrow_read(_ba2259); o_f_codegen_gscan_b(g, s, _ba2259); rt_unborrow(_ba2259); });
+    ({ struct o_en_parser_Node* _ba2270 = body; rt_borrow_read(_ba2270); o_f_codegen_gscan_b(g, s, _ba2270); rt_unborrow(_ba2270); });
     } else {
-    ({ struct o_en_parser_Node* _ba2260 = body; rt_borrow_read(_ba2260); o_f_codegen_gscan_e(g, s, _ba2260); rt_unborrow(_ba2260); });
+    ({ struct o_en_parser_Node* _ba2271 = body; rt_borrow_read(_ba2271); o_f_codegen_gscan_e(g, s, _ba2271); rt_unborrow(_ba2271); });
     }
 } else { } });
     al = al->f_next;
     }
-} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     ({ struct o_en_parser_Node* _ba2261 = obj; rt_borrow_read(_ba2261); o_f_codegen_gscan_e(g, s, _ba2261); rt_unborrow(_ba2261); });
-    ({ struct o_en_parser_Node* _ba2262 = idx; rt_borrow_read(_ba2262); o_f_codegen_gscan_e(g, s, _ba2262); rt_unborrow(_ba2262); });
-} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     ({ struct o_en_parser_Node* _ba2263 = obj; rt_borrow_read(_ba2263); o_f_codegen_gscan_e(g, s, _ba2263); rt_unborrow(_ba2263); });
-    ({ struct o_en_parser_Node* _ba2264 = lo; rt_borrow_read(_ba2264); o_f_codegen_gscan_e(g, s, _ba2264); rt_unborrow(_ba2264); });
-    ({ struct o_en_parser_Node* _ba2265 = hi; rt_borrow_read(_ba2265); o_f_codegen_gscan_e(g, s, _ba2265); rt_unborrow(_ba2265); });
+} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     ({ struct o_en_parser_Node* _ba2272 = obj; rt_borrow_read(_ba2272); o_f_codegen_gscan_e(g, s, _ba2272); rt_unborrow(_ba2272); });
+    ({ struct o_en_parser_Node* _ba2273 = idx; rt_borrow_read(_ba2273); o_f_codegen_gscan_e(g, s, _ba2273); rt_unborrow(_ba2273); });
+} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     ({ struct o_en_parser_Node* _ba2274 = obj; rt_borrow_read(_ba2274); o_f_codegen_gscan_e(g, s, _ba2274); rt_unborrow(_ba2274); });
+    ({ struct o_en_parser_Node* _ba2275 = lo; rt_borrow_read(_ba2275); o_f_codegen_gscan_e(g, s, _ba2275); rt_unborrow(_ba2275); });
+    ({ struct o_en_parser_Node* _ba2276 = hi; rt_borrow_read(_ba2276); o_f_codegen_gscan_e(g, s, _ba2276); rt_unborrow(_ba2276); });
 } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params;     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
     ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { OxlStr name = (*_ms).u.v6.f_name;     if ((!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, s->f_binds, name); }))) {
@@ -42131,7 +42240,7 @@ void o_f_codegen_gscan_e(struct o_s_codegen_G* g, struct o_s_codegen_GS* s, stru
 } else { } });
     pl = pl->f_next;
     }
-    ({ struct o_en_parser_Node* _ba2266 = body; rt_borrow_read(_ba2266); o_f_codegen_gscan_b(g, s, _ba2266); rt_unborrow(_ba2266); });
+    ({ struct o_en_parser_Node* _ba2277 = body; rt_borrow_read(_ba2277); o_f_codegen_gscan_b(g, s, _ba2277); rt_unborrow(_ba2277); });
 } else { } });
     rt_defer_drain_to(_dmark);
 }
@@ -42142,7 +42251,7 @@ void o_f_codegen_gscan_pat(struct o_s_codegen_G* g, struct o_s_codegen_GS* s, st
     rt_defer_drain_to(_dmark);
     return;
     }
-    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     ({ struct o_en_parser_Node* _ba2267 = v; rt_borrow_read(_ba2267); o_f_codegen_gscan_e(g, s, _ba2267); rt_unborrow(_ba2267); });
+    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     ({ struct o_en_parser_Node* _ba2278 = v; rt_borrow_read(_ba2278); o_f_codegen_gscan_e(g, s, _ba2278); rt_unborrow(_ba2278); });
 } else if ((*_ms).tag == 41) { struct o_s_parser_NList* binds = (*_ms).u.v41.f_binds;     struct o_s_parser_NList* bl = binds;
     while ((bl != 0)) {
     ({ struct o_en_parser_Node* _ms = bl->f_v; if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n;     if (((!rt_streq(n, rt_str_lit("_"))) && (!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, s->f_binds, n); })))) {
@@ -42167,11 +42276,11 @@ void o_f_codegen_gscan_s(struct o_s_codegen_G* g, struct o_s_codegen_GS* s, stru
     ({ struct o_en_parser_Node* _ms = st; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; OxlStr name = (*_ms).u.v13.f_name;     if ((!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, s->f_binds, name); }))) {
     s->f_binds = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_scons }; ((struct o_s_check_SList* (*)(void*, OxlStr, struct o_s_check_SList*))_fv.fp)(_fv.env, name, s->f_binds); });
     }
-    ({ struct o_en_parser_Node* _ba2268 = init; rt_borrow_read(_ba2268); o_f_codegen_gscan_e(g, s, _ba2268); rt_unborrow(_ba2268); });
+    ({ struct o_en_parser_Node* _ba2279 = init; rt_borrow_read(_ba2279); o_f_codegen_gscan_e(g, s, _ba2279); rt_unborrow(_ba2279); });
 } else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     if ((!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, s->f_binds, name); }))) {
     s->f_binds = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_scons }; ((struct o_s_check_SList* (*)(void*, OxlStr, struct o_s_check_SList*))_fv.fp)(_fv.env, name, s->f_binds); });
     }
-    ({ struct o_en_parser_Node* _ba2269 = init; rt_borrow_read(_ba2269); o_f_codegen_gscan_e(g, s, _ba2269); rt_unborrow(_ba2269); });
+    ({ struct o_en_parser_Node* _ba2280 = init; rt_borrow_read(_ba2280); o_f_codegen_gscan_e(g, s, _ba2280); rt_unborrow(_ba2280); });
 } else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     OxlStr nm = names;
     while ((rt_len(nm) > 0LL)) {
     int64_t ci = rt_find(nm, rt_str_lit(","));
@@ -42182,47 +42291,47 @@ void o_f_codegen_gscan_s(struct o_s_codegen_G* g, struct o_s_codegen_GS* s, stru
     s->f_binds = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_scons }; ((struct o_s_check_SList* (*)(void*, OxlStr, struct o_s_check_SList*))_fv.fp)(_fv.env, rt_substr(nm, 0LL, ci), s->f_binds); });
     nm = rt_substr(nm, ((int64_t)((uint64_t)(ci) + (uint64_t)(1LL))), rt_len(nm));
     }
-    ({ struct o_en_parser_Node* _ba2270 = call; rt_borrow_read(_ba2270); o_f_codegen_gscan_e(g, s, _ba2270); rt_unborrow(_ba2270); });
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     ({ struct o_en_parser_Node* _ba2271 = target; rt_borrow_read(_ba2271); o_f_codegen_gscan_e(g, s, _ba2271); rt_unborrow(_ba2271); });
-    ({ struct o_en_parser_Node* _ba2272 = val; rt_borrow_read(_ba2272); o_f_codegen_gscan_e(g, s, _ba2272); rt_unborrow(_ba2272); });
-} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ({ struct o_en_parser_Node* _ba2273 = e; rt_borrow_read(_ba2273); o_f_codegen_gscan_e(g, s, _ba2273); rt_unborrow(_ba2273); });
+    ({ struct o_en_parser_Node* _ba2281 = call; rt_borrow_read(_ba2281); o_f_codegen_gscan_e(g, s, _ba2281); rt_unborrow(_ba2281); });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     ({ struct o_en_parser_Node* _ba2282 = target; rt_borrow_read(_ba2282); o_f_codegen_gscan_e(g, s, _ba2282); rt_unborrow(_ba2282); });
+    ({ struct o_en_parser_Node* _ba2283 = val; rt_borrow_read(_ba2283); o_f_codegen_gscan_e(g, s, _ba2283); rt_unborrow(_ba2283); });
+} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ({ struct o_en_parser_Node* _ba2284 = e; rt_borrow_read(_ba2284); o_f_codegen_gscan_e(g, s, _ba2284); rt_unborrow(_ba2284); });
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     struct o_s_parser_NList* l = vals;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2274 = l->f_v; rt_borrow_read(_ba2274); o_f_codegen_gscan_e(g, s, _ba2274); rt_unborrow(_ba2274); });
+    ({ struct o_en_parser_Node* _ba2285 = l->f_v; rt_borrow_read(_ba2285); o_f_codegen_gscan_e(g, s, _ba2285); rt_unborrow(_ba2285); });
     l = l->f_next;
     }
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     ({ struct o_en_parser_Node* _ba2275 = cond; rt_borrow_read(_ba2275); o_f_codegen_gscan_e(g, s, _ba2275); rt_unborrow(_ba2275); });
-    ({ struct o_en_parser_Node* _ba2276 = then; rt_borrow_read(_ba2276); o_f_codegen_gscan_b(g, s, _ba2276); rt_unborrow(_ba2276); });
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     ({ struct o_en_parser_Node* _ba2286 = cond; rt_borrow_read(_ba2286); o_f_codegen_gscan_e(g, s, _ba2286); rt_unborrow(_ba2286); });
+    ({ struct o_en_parser_Node* _ba2287 = then; rt_borrow_read(_ba2287); o_f_codegen_gscan_b(g, s, _ba2287); rt_unborrow(_ba2287); });
     if (((els != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba2277 = els; rt_borrow_read(_ba2277); o_f_codegen_gscan_b(g, s, _ba2277); rt_unborrow(_ba2277); });
+    ({ struct o_en_parser_Node* _ba2288 = els; rt_borrow_read(_ba2288); o_f_codegen_gscan_b(g, s, _ba2288); rt_unborrow(_ba2288); });
     }
     if (((els != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) != 23LL))) {
-    ({ struct o_en_parser_Node* _ba2278 = els; rt_borrow_read(_ba2278); o_f_codegen_gscan_s(g, s, _ba2278); rt_unborrow(_ba2278); });
+    ({ struct o_en_parser_Node* _ba2289 = els; rt_borrow_read(_ba2289); o_f_codegen_gscan_s(g, s, _ba2289); rt_unborrow(_ba2289); });
     }
-} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body; struct o_en_parser_Node* cond = (*_ms).u.v26.f_cond;     ({ struct o_en_parser_Node* _ba2279 = cond; rt_borrow_read(_ba2279); o_f_codegen_gscan_e(g, s, _ba2279); rt_unborrow(_ba2279); });
-    ({ struct o_en_parser_Node* _ba2280 = body; rt_borrow_read(_ba2280); o_f_codegen_gscan_b(g, s, _ba2280); rt_unborrow(_ba2280); });
-} else if ((*_ms).tag == 17) { struct o_en_parser_Node* body = (*_ms).u.v17.f_body;     ({ struct o_en_parser_Node* _ba2281 = body; rt_borrow_read(_ba2281); o_f_codegen_gscan_b(g, s, _ba2281); rt_unborrow(_ba2281); });
-} else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     ({ struct o_en_parser_Node* _ba2282 = body; rt_borrow_read(_ba2282); o_f_codegen_gscan_b(g, s, _ba2282); rt_unborrow(_ba2282); });
-} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2283 = e; rt_borrow_read(_ba2283); o_f_codegen_gscan_e(g, s, _ba2283); rt_unborrow(_ba2283); });
-} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2284 = e; rt_borrow_read(_ba2284); o_f_codegen_gscan_e(g, s, _ba2284); rt_unborrow(_ba2284); });
-} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2285 = e; rt_borrow_read(_ba2285); o_f_codegen_gscan_e(g, s, _ba2285); rt_unborrow(_ba2285); });
-} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2286 = sc; rt_borrow_read(_ba2286); o_f_codegen_gscan_e(g, s, _ba2286); rt_unborrow(_ba2286); });
-    ({ struct o_en_parser_Node* _ba2287 = e; rt_borrow_read(_ba2287); o_f_codegen_gscan_e(g, s, _ba2287); rt_unborrow(_ba2287); });
-} else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     ({ struct o_en_parser_Node* _ba2288 = call; rt_borrow_read(_ba2288); o_f_codegen_gscan_e(g, s, _ba2288); rt_unborrow(_ba2288); });
+} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body; struct o_en_parser_Node* cond = (*_ms).u.v26.f_cond;     ({ struct o_en_parser_Node* _ba2290 = cond; rt_borrow_read(_ba2290); o_f_codegen_gscan_e(g, s, _ba2290); rt_unborrow(_ba2290); });
+    ({ struct o_en_parser_Node* _ba2291 = body; rt_borrow_read(_ba2291); o_f_codegen_gscan_b(g, s, _ba2291); rt_unborrow(_ba2291); });
+} else if ((*_ms).tag == 17) { struct o_en_parser_Node* body = (*_ms).u.v17.f_body;     ({ struct o_en_parser_Node* _ba2292 = body; rt_borrow_read(_ba2292); o_f_codegen_gscan_b(g, s, _ba2292); rt_unborrow(_ba2292); });
+} else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     ({ struct o_en_parser_Node* _ba2293 = body; rt_borrow_read(_ba2293); o_f_codegen_gscan_b(g, s, _ba2293); rt_unborrow(_ba2293); });
+} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2294 = e; rt_borrow_read(_ba2294); o_f_codegen_gscan_e(g, s, _ba2294); rt_unborrow(_ba2294); });
+} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2295 = e; rt_borrow_read(_ba2295); o_f_codegen_gscan_e(g, s, _ba2295); rt_unborrow(_ba2295); });
+} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2296 = e; rt_borrow_read(_ba2296); o_f_codegen_gscan_e(g, s, _ba2296); rt_unborrow(_ba2296); });
+} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2297 = sc; rt_borrow_read(_ba2297); o_f_codegen_gscan_e(g, s, _ba2297); rt_unborrow(_ba2297); });
+    ({ struct o_en_parser_Node* _ba2298 = e; rt_borrow_read(_ba2298); o_f_codegen_gscan_e(g, s, _ba2298); rt_unborrow(_ba2298); });
+} else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     ({ struct o_en_parser_Node* _ba2299 = call; rt_borrow_read(_ba2299); o_f_codegen_gscan_e(g, s, _ba2299); rt_unborrow(_ba2299); });
 } else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     struct o_s_parser_NList* al = arms;
     while ((al != 0)) {
     ({ struct o_en_parser_Node* _ms = al->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body; struct o_en_parser_Node* ms = (*_ms).u.v47.f_ms; OxlStr bind = (*_ms).u.v47.f_bind; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch;     if (((rt_len(bind) > 0LL) && (!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, s->f_binds, bind); })))) {
     s->f_binds = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_scons }; ((struct o_s_check_SList* (*)(void*, OxlStr, struct o_s_check_SList*))_fv.fp)(_fv.env, bind, s->f_binds); });
     }
-    ({ struct o_en_parser_Node* _ba2289 = ch; rt_borrow_read(_ba2289); o_f_codegen_gscan_e(g, s, _ba2289); rt_unborrow(_ba2289); });
-    ({ struct o_en_parser_Node* _ba2290 = ms; rt_borrow_read(_ba2290); o_f_codegen_gscan_e(g, s, _ba2290); rt_unborrow(_ba2290); });
-    ({ struct o_en_parser_Node* _ba2291 = body; rt_borrow_read(_ba2291); o_f_codegen_gscan_b(g, s, _ba2291); rt_unborrow(_ba2291); });
+    ({ struct o_en_parser_Node* _ba2300 = ch; rt_borrow_read(_ba2300); o_f_codegen_gscan_e(g, s, _ba2300); rt_unborrow(_ba2300); });
+    ({ struct o_en_parser_Node* _ba2301 = ms; rt_borrow_read(_ba2301); o_f_codegen_gscan_e(g, s, _ba2301); rt_unborrow(_ba2301); });
+    ({ struct o_en_parser_Node* _ba2302 = body; rt_borrow_read(_ba2302); o_f_codegen_gscan_b(g, s, _ba2302); rt_unborrow(_ba2302); });
 } else { } });
     al = al->f_next;
     }
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2292 = l->f_v; rt_borrow_read(_ba2292); o_f_codegen_gscan_s(g, s, _ba2292); rt_unborrow(_ba2292); });
+    ({ struct o_en_parser_Node* _ba2303 = l->f_v; rt_borrow_read(_ba2303); o_f_codegen_gscan_s(g, s, _ba2303); rt_unborrow(_ba2303); });
     l = l->f_next;
     }
 } else { } });
@@ -42237,7 +42346,7 @@ void o_f_codegen_gscan_b(struct o_s_codegen_G* g, struct o_s_codegen_GS* s, stru
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2293 = l->f_v; rt_borrow_read(_ba2293); o_f_codegen_gscan_s(g, s, _ba2293); rt_unborrow(_ba2293); });
+    ({ struct o_en_parser_Node* _ba2304 = l->f_v; rt_borrow_read(_ba2304); o_f_codegen_gscan_s(g, s, _ba2304); rt_unborrow(_ba2304); });
     l = l->f_next;
     }
 } else { } });
@@ -42268,7 +42377,7 @@ OxlStr o_f_codegen_gclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     struct o_s_codegen_GS* sc = ({ struct o_s_codegen_GS *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GS)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GS)); _nb; });
     sc->f_l = 0;
     sc->f_binds = 0;
-    ({ struct o_s_codegen_GS* _ba2294 = sc; rt_borrow_mut(_ba2294); o_f_codegen_gscan_b(g, _ba2294, body); rt_unborrow(_ba2294); });
+    ({ struct o_s_codegen_GS* _ba2305 = sc; rt_borrow_mut(_ba2305); o_f_codegen_gscan_b(g, _ba2305, body); rt_unborrow(_ba2305); });
     struct o_s_codegen_GBnd* caps = 0;
     struct o_s_check_SList* u = sc->f_l;
     while ((u != 0)) {
@@ -42282,7 +42391,7 @@ OxlStr o_f_codegen_gclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     }
     int64_t t = o_f_codegen_gx_lookup(g, n);
     if ((t >= 0LL)) {
-    if ((((rt_streq(n, u->f_v)) || o_f_codegen_g_local(g, n)) && (!({ int __rc; struct o_s_codegen_GBnd* _ba2295 = caps; rt_borrow_read(_ba2295); __rc = o_f_codegen_gbnd_has(_ba2295, n); rt_unborrow(_ba2295); __rc; })))) {
+    if ((((rt_streq(n, u->f_v)) || o_f_codegen_g_local(g, n)) && (!({ int __rc; struct o_s_codegen_GBnd* _ba2306 = caps; rt_borrow_read(_ba2306); __rc = o_f_codegen_gbnd_has(_ba2306, n); rt_unborrow(_ba2306); __rc; })))) {
     caps = o_f_codegen_gbnd(n, rt_str_lit(""), t, caps);
     }
     break;
@@ -42298,7 +42407,7 @@ OxlStr o_f_codegen_gclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     OxlStr psig = rt_str_lit("");
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     psig = rt_strcat(rt_strcat(rt_strcat(rt_strcat(psig, rt_str_lit(", ")), o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2296 = ty; rt_borrow_read(_ba2296); __rc = o_f_codegen_gty(g, _ba2296); rt_unborrow(_ba2296); __rc; }))), rt_str_lit(" ")), o_f_codegen_vname(name));
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     psig = rt_strcat(rt_strcat(rt_strcat(rt_strcat(psig, rt_str_lit(", ")), o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2307 = ty; rt_borrow_read(_ba2307); __rc = o_f_codegen_gty(g, _ba2307); rt_unborrow(_ba2307); __rc; }))), rt_str_lit(" ")), o_f_codegen_vname(name));
 } else { } });
     pl = pl->f_next;
     }
@@ -42333,7 +42442,7 @@ OxlStr o_f_codegen_gclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     }
     pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2297 = ty; rt_borrow_read(_ba2297); __rc = o_f_codegen_gty(g, _ba2297); rt_unborrow(_ba2297); __rc; })); });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2308 = ty; rt_borrow_read(_ba2308); __rc = o_f_codegen_gty(g, _ba2308); rt_unborrow(_ba2308); __rc; })); });
 } else { } });
     pl = pl->f_next;
     }
@@ -42367,7 +42476,7 @@ void o_f_codegen_gblk(struct o_s_codegen_G* g, struct o_en_parser_Node* body) {
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2298 = l->f_v; rt_borrow_read(_ba2298); o_f_codegen_gs(g, _ba2298); rt_unborrow(_ba2298); });
+    ({ struct o_en_parser_Node* _ba2309 = l->f_v; rt_borrow_read(_ba2309); o_f_codegen_gs(g, _ba2309); rt_unborrow(_ba2309); });
     l = l->f_next;
     }
 } else { } });
@@ -42418,75 +42527,75 @@ void o_f_codegen_gs(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2299 = ty; rt_borrow_read(_ba2299); __rc = o_f_codegen_gty(g, _ba2299); rt_unborrow(_ba2299); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2310 = ty; rt_borrow_read(_ba2310); __rc = o_f_codegen_gty(g, _ba2310); rt_unborrow(_ba2310); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2300 = init; rt_borrow_read(_ba2300); __rc = o_f_codegen_xty(g, _ba2300); rt_unborrow(_ba2300); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2311 = init; rt_borrow_read(_ba2311); __rc = o_f_codegen_xty(g, _ba2311); rt_unborrow(_ba2311); __rc; });
     }
     OxlStr v = rt_strcat(rt_strcat(rt_str_lit("("), o_f_codegen_gcty(g, t)), rt_str_lit("){0}"));
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2301 = init; rt_borrow_read(_ba2301); __rc = o_f_codegen_gx(g, _ba2301); rt_unborrow(_ba2301); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2302 = init; rt_borrow_read(_ba2302); __rc = o_f_codegen_gconv_v(g, _ba2302, v, t); rt_unborrow(_ba2302); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2312 = init; rt_borrow_read(_ba2312); __rc = o_f_codegen_gx(g, _ba2312); rt_unborrow(_ba2312); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2313 = init; rt_borrow_read(_ba2313); __rc = o_f_codegen_gconv_v(g, _ba2313, v, t); rt_unborrow(_ba2313); __rc; });
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), o_f_codegen_gcty(g, t)), rt_str_lit(" ")), o_f_codegen_vname(name)), rt_str_lit(" = ")), v), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2303 = init; rt_borrow_read(_ba2303); __rc = o_f_codegen_xty(g, _ba2303); rt_unborrow(_ba2303); __rc; });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2304 = init; rt_borrow_read(_ba2304); __rc = o_f_codegen_gx(g, _ba2304); rt_unborrow(_ba2304); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2305 = init; rt_borrow_read(_ba2305); __rc = o_f_codegen_gconv_v(g, _ba2305, v, t); rt_unborrow(_ba2305); __rc; });
+} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2314 = init; rt_borrow_read(_ba2314); __rc = o_f_codegen_xty(g, _ba2314); rt_unborrow(_ba2314); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2315 = init; rt_borrow_read(_ba2315); __rc = o_f_codegen_gx(g, _ba2315); rt_unborrow(_ba2315); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2316 = init; rt_borrow_read(_ba2316); __rc = o_f_codegen_gconv_v(g, _ba2316, v, t); rt_unborrow(_ba2316); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), o_f_codegen_gcty(g, t)), rt_str_lit(" ")), o_f_codegen_vname(name)), rt_str_lit(" = ")), v), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     ({ struct o_en_parser_Node* _ba2306 = call; rt_borrow_read(_ba2306); o_f_codegen_glet2(g, names, _ba2306); rt_unborrow(_ba2306); });
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2307 = target; rt_borrow_read(_ba2307); __rc = o_f_codegen_gx(g, _ba2307); rt_unborrow(_ba2307); __rc; });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2308 = val; rt_borrow_read(_ba2308); __rc = o_f_codegen_gx(g, _ba2308); rt_unborrow(_ba2308); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2310 = val; rt_borrow_read(_ba2310); __rc = o_f_codegen_gconv_v(g, _ba2310, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2309 = target; rt_borrow_read(_ba2309); __rc = o_f_codegen_xty(g, _ba2309); rt_unborrow(_ba2309); __rc; })); rt_unborrow(_ba2310); __rc; });
+} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     ({ struct o_en_parser_Node* _ba2317 = call; rt_borrow_read(_ba2317); o_f_codegen_glet2(g, names, _ba2317); rt_unborrow(_ba2317); });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2318 = target; rt_borrow_read(_ba2318); __rc = o_f_codegen_gx(g, _ba2318); rt_unborrow(_ba2318); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2319 = val; rt_borrow_read(_ba2319); __rc = o_f_codegen_gx(g, _ba2319); rt_unborrow(_ba2319); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2321 = val; rt_borrow_read(_ba2321); __rc = o_f_codegen_gconv_v(g, _ba2321, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2320 = target; rt_borrow_read(_ba2320); __rc = o_f_codegen_xty(g, _ba2320); rt_unborrow(_ba2320); __rc; })); rt_unborrow(_ba2321); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), t), rt_str_lit(" = ")), v), rt_str_lit(";")));
-} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2311 = e; rt_borrow_read(_ba2311); __rc = o_f_codegen_gx(g, _ba2311); rt_unborrow(_ba2311); __rc; });
+} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2322 = e; rt_borrow_read(_ba2322); __rc = o_f_codegen_gx(g, _ba2322); rt_unborrow(_ba2322); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    "), v), rt_str_lit(";")));
 } else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     o_f_codegen_gdefer(g, call);
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     o_f_codegen_gdefers(g);
     if ((vals == 0)) {
     o_f_codegen_wln(g, rt_str_lit("    return;"));
     } else     if (((g->f_retk == 2LL) && (vals->f_next != 0))) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2312 = vals->f_v; rt_borrow_read(_ba2312); __rc = o_f_codegen_gx(g, _ba2312); rt_unborrow(_ba2312); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2313 = vals->f_v; rt_borrow_read(_ba2313); __rc = o_f_codegen_gconv_v(g, _ba2313, v, g->f_cret); rt_unborrow(_ba2313); __rc; });
-    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2314 = vals->f_next->f_v; rt_borrow_read(_ba2314); __rc = o_f_codegen_gx(g, _ba2314); rt_unborrow(_ba2314); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2323 = vals->f_v; rt_borrow_read(_ba2323); __rc = o_f_codegen_gx(g, _ba2323); rt_unborrow(_ba2323); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2324 = vals->f_v; rt_borrow_read(_ba2324); __rc = o_f_codegen_gconv_v(g, _ba2324, v, g->f_cret); rt_unborrow(_ba2324); __rc; });
+    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2325 = vals->f_next->f_v; rt_borrow_read(_ba2325); __rc = o_f_codegen_gx(g, _ba2325); rt_unborrow(_ba2325); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    return (struct o_ret_"), o_f_codegen_cname(g->f_cur)), rt_str_lit("){ ")), v), rt_str_lit(", ")), e2), rt_str_lit(" };")));
     } else     if ((g->f_retk == 2LL)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2315 = vals->f_v; rt_borrow_read(_ba2315); __rc = o_f_codegen_gx(g, _ba2315); rt_unborrow(_ba2315); __rc; });
-    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2316 = vals->f_v; rt_borrow_read(_ba2316); __rc = o_f_codegen_gpairsig(g, _ba2316); rt_unborrow(_ba2316); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2326 = vals->f_v; rt_borrow_read(_ba2326); __rc = o_f_codegen_gx(g, _ba2326); rt_unborrow(_ba2326); __rc; });
+    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2327 = vals->f_v; rt_borrow_read(_ba2327); __rc = o_f_codegen_gpairsig(g, _ba2327); rt_unborrow(_ba2327); __rc; });
     OxlStr cur = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(g->f_cur));
     if (((rt_len(tag) > 0LL) && (!rt_streq(tag, cur)))) {
-    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2317 = vals->f_v; rt_borrow_read(_ba2317); __rc = o_f_codegen_gconv_v(g, _ba2317, rt_str_lit("_fw.val"), g->f_cret); rt_unborrow(_ba2317); __rc; });
+    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2328 = vals->f_v; rt_borrow_read(_ba2328); __rc = o_f_codegen_gconv_v(g, _ba2328, rt_str_lit("_fw.val"), g->f_cret); rt_unborrow(_ba2328); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { struct "), tag), rt_str_lit(" _fw = ")), v), rt_str_lit("; return (struct ")), cur), rt_str_lit("){ ")), cv), rt_str_lit(", _fw.err }; }")));
     } else {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    return "), v), rt_str_lit(";")));
     }
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2318 = vals->f_v; rt_borrow_read(_ba2318); __rc = o_f_codegen_gx(g, _ba2318); rt_unborrow(_ba2318); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2319 = vals->f_v; rt_borrow_read(_ba2319); __rc = o_f_codegen_gconv_v(g, _ba2319, v, g->f_cret); rt_unborrow(_ba2319); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2329 = vals->f_v; rt_borrow_read(_ba2329); __rc = o_f_codegen_gx(g, _ba2329); rt_unborrow(_ba2329); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2330 = vals->f_v; rt_borrow_read(_ba2330); __rc = o_f_codegen_gconv_v(g, _ba2330, v, g->f_cret); rt_unborrow(_ba2330); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    return "), v), rt_str_lit(";")));
     }
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2320 = cond; rt_borrow_read(_ba2320); __rc = o_f_codegen_gx(g, _ba2320); rt_unborrow(_ba2320); __rc; });
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2331 = cond; rt_borrow_read(_ba2331); __rc = o_f_codegen_gx(g, _ba2331); rt_unborrow(_ba2331); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    if ("), c), rt_str_lit(") {")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2321 = then; rt_borrow_read(_ba2321); o_f_codegen_gblk(g, _ba2321); rt_unborrow(_ba2321); });
+    ({ struct o_en_parser_Node* _ba2332 = then; rt_borrow_read(_ba2332); o_f_codegen_gblk(g, _ba2332); rt_unborrow(_ba2332); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     if ((els == 0)) {
     o_f_codegen_wln(g, rt_str_lit("    }"));
     } else     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL)) {
     o_f_codegen_wln(g, rt_str_lit("    } else {"));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2322 = els; rt_borrow_read(_ba2322); o_f_codegen_gblk(g, _ba2322); rt_unborrow(_ba2322); });
+    ({ struct o_en_parser_Node* _ba2333 = els; rt_borrow_read(_ba2333); o_f_codegen_gblk(g, _ba2333); rt_unborrow(_ba2333); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("    }"));
     } else {
     o_f_codegen_wl(g, rt_str_lit("    } else "));
-    ({ struct o_en_parser_Node* _ba2323 = els; rt_borrow_read(_ba2323); o_f_codegen_gs(g, _ba2323); rt_unborrow(_ba2323); });
+    ({ struct o_en_parser_Node* _ba2334 = els; rt_borrow_read(_ba2334); o_f_codegen_gs(g, _ba2334); rt_unborrow(_ba2334); });
     }
-} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body; struct o_en_parser_Node* cond = (*_ms).u.v26.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2324 = cond; rt_borrow_read(_ba2324); __rc = o_f_codegen_gx(g, _ba2324); rt_unborrow(_ba2324); __rc; });
+} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body; struct o_en_parser_Node* cond = (*_ms).u.v26.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2335 = cond; rt_borrow_read(_ba2335); __rc = o_f_codegen_gx(g, _ba2335); rt_unborrow(_ba2335); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    while ("), c), rt_str_lit(") {")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2325 = body; rt_borrow_read(_ba2325); o_f_codegen_gblk(g, _ba2325); rt_unborrow(_ba2325); });
+    ({ struct o_en_parser_Node* _ba2336 = body; rt_borrow_read(_ba2336); o_f_codegen_gblk(g, _ba2336); rt_unborrow(_ba2336); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("    }"));
 } else if ((*_ms).tag == 15) {     o_f_codegen_wln(g, rt_str_lit("    break;"));
@@ -42495,20 +42604,20 @@ void o_f_codegen_gs(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_scopen = ((int64_t)((uint64_t)(g->f_scopen) + (uint64_t)(1LL)));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { RtScope _sc"), rt_itoa(id)), rt_str_lit("; rt_scope_enter(&_sc")), rt_itoa(id)), rt_str_lit(");")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2326 = body; rt_borrow_read(_ba2326); o_f_codegen_gblk(g, _ba2326); rt_unborrow(_ba2326); });
+    ({ struct o_en_parser_Node* _ba2337 = body; rt_borrow_read(_ba2337); o_f_codegen_gblk(g, _ba2337); rt_unborrow(_ba2337); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      rt_scope_leave(&_sc"), rt_itoa(id)), rt_str_lit("); }")));
-} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2327 = e; rt_borrow_read(_ba2327); o_f_codegen_gspawn(g, 0, _ba2327, 0); rt_unborrow(_ba2327); });
-} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2328 = e; rt_borrow_read(_ba2328); o_f_codegen_gspawn(g, 0, _ba2328, 0); rt_unborrow(_ba2328); });
-} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2329 = sc; rt_borrow_read(_ba2329); struct o_en_parser_Node* _ba2330 = e; rt_borrow_read(_ba2330); o_f_codegen_gspawn(g, _ba2329, _ba2330, 0); rt_unborrow(_ba2329); rt_unborrow(_ba2330); });
-} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2331 = e; rt_borrow_read(_ba2331); o_f_codegen_gspawn(g, 0, _ba2331, 1); rt_unborrow(_ba2331); });
+} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2338 = e; rt_borrow_read(_ba2338); o_f_codegen_gspawn(g, 0, _ba2338, 0); rt_unborrow(_ba2338); });
+} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2339 = e; rt_borrow_read(_ba2339); o_f_codegen_gspawn(g, 0, _ba2339, 0); rt_unborrow(_ba2339); });
+} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2340 = sc; rt_borrow_read(_ba2340); struct o_en_parser_Node* _ba2341 = e; rt_borrow_read(_ba2341); o_f_codegen_gspawn(g, _ba2340, _ba2341, 0); rt_unborrow(_ba2340); rt_unborrow(_ba2341); });
+} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2342 = e; rt_borrow_read(_ba2342); o_f_codegen_gspawn(g, 0, _ba2342, 1); rt_unborrow(_ba2342); });
 } else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     o_f_codegen_wln(g, rt_str_lit("    fprintf(stderr, \"select in non-suspendable fn\\n\"); abort();"));
 } else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2332 = body; rt_borrow_read(_ba2332); o_f_codegen_gblk(g, _ba2332); rt_unborrow(_ba2332); });
+    ({ struct o_en_parser_Node* _ba2343 = body; rt_borrow_read(_ba2343); o_f_codegen_gblk(g, _ba2343); rt_unborrow(_ba2343); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2333 = l->f_v; rt_borrow_read(_ba2333); o_f_codegen_gs(g, _ba2333); rt_unborrow(_ba2333); });
+    ({ struct o_en_parser_Node* _ba2344 = l->f_v; rt_borrow_read(_ba2344); o_f_codegen_gs(g, _ba2344); rt_unborrow(_ba2344); });
     l = l->f_next;
     }
 } else { } });
@@ -42532,7 +42641,7 @@ void o_f_codegen_gfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     OxlStr frty = rt_strcat(rt_str_lit("o_frm_"), cn);
     struct o_s_codegen_GAv* argvs = 0;
     OxlStr bname = rt_str_lit("");
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2334 = f; rt_borrow_read(_ba2334); struct o_s_parser_NList* _ba2335 = args; rt_borrow_read(_ba2335); __rc = o_f_codegen_gcall_plan(g, _ba2334, _ba2335); rt_unborrow(_ba2334); rt_unborrow(_ba2335); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2345 = f; rt_borrow_read(_ba2345); struct o_s_parser_NList* _ba2346 = args; rt_borrow_read(_ba2346); __rc = o_f_codegen_gcall_plan(g, _ba2345, _ba2346); rt_unborrow(_ba2345); rt_unborrow(_ba2346); __rc; });
     bname = cp->f_q;
     int64_t fi = (-1LL);
     struct o_s_collections_Map* bind = 0;
@@ -42541,24 +42650,24 @@ void o_f_codegen_gfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     fi = o_f_codegen_gfn(g, cp->f_q);
     }
     if (((fi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2336 = f; rt_borrow_read(_ba2336); struct o_s_parser_NList* _ba2337 = args; rt_borrow_read(_ba2337); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2336, _ba2337, cp->f_dotted); rt_unborrow(_ba2336); rt_unborrow(_ba2337); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2347 = f; rt_borrow_read(_ba2347); struct o_s_parser_NList* _ba2348 = args; rt_borrow_read(_ba2348); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2347, _ba2348, cp->f_dotted); rt_unborrow(_ba2347); rt_unborrow(_ba2348); __rc; });
     }
     if ((cp->f_dotted == 1LL)) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     rnode = obj;
 } else { } });
     }
-    argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2338 = args; rt_borrow_read(_ba2338); struct o_s_collections_Map* _ba2339 = bind; rt_borrow_read(_ba2339); __rc = o_f_codegen_gav_decl(g, _ba2338, fi, _ba2339, rnode, 1LL); rt_unborrow(_ba2338); rt_unborrow(_ba2339); __rc; });
+    argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2349 = args; rt_borrow_read(_ba2349); struct o_s_collections_Map* _ba2350 = bind; rt_borrow_read(_ba2350); __rc = o_f_codegen_gav_decl(g, _ba2349, fi, _ba2350, rnode, 1LL); rt_unborrow(_ba2349); rt_unborrow(_ba2350); __rc; });
 } else { } });
     if ((rt_len(bname) == 0LL)) {
     bname = name;
     }
-    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2340 = argvs; rt_borrow_read(_ba2340); __rc = o_f_codegen_gav_borrows(_ba2340); rt_unborrow(_ba2340); __rc; });
+    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2351 = argvs; rt_borrow_read(_ba2351); __rc = o_f_codegen_gav_borrows(_ba2351); rt_unborrow(_ba2351); __rc; });
     if ((rt_len(bo.f_pre) > 0LL)) {
     o_f_codegen_wln(g, rt_strcat(rt_str_lit("    "), bo.f_pre));
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { struct "), frty), rt_str_lit(" *_c = (struct ")), frty), rt_str_lit(" *)malloc(sizeof(struct ")), frty), rt_str_lit("));")));
     o_f_codegen_wln(g, rt_str_lit("      ((RtFrame *)_c)->cur_scope = tls_scope; ((RtFrame *)_c)->state = 0; ((RtFrame *)_c)->child = NULL;"));
-    ({ struct o_s_codegen_GAv* _ba2341 = argvs; rt_borrow_read(_ba2341); o_f_codegen_gspawn_args(g, bname, rt_str_lit("_c"), _ba2341); rt_unborrow(_ba2341); });
+    ({ struct o_s_codegen_GAv* _ba2352 = argvs; rt_borrow_read(_ba2352); o_f_codegen_gspawn_args(g, bname, rt_str_lit("_c"), _ba2352); rt_unborrow(_ba2352); });
     int64_t k = g->f_staten;
     g->f_staten = ((int64_t)((uint64_t)(g->f_staten) + (uint64_t)(1LL)));
     g->f_states = ({ int64_t _pv = k; rt_slice_push(g->f_states, sizeof(int64_t), &_pv); });
@@ -42593,18 +42702,18 @@ void o_f_codegen_gfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
 
 void o_f_codegen_gfsusp_vcall(struct o_s_codegen_G* g, struct o_en_parser_Node* call, int64_t dk, OxlStr da, OxlStr db, int64_t dt) {
     RtDefer *_dmark = rt_defer_mark();
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2342 = f; rt_borrow_read(_ba2342); struct o_s_parser_NList* _ba2343 = args; rt_borrow_read(_ba2343); __rc = o_f_codegen_gcall_plan(g, _ba2342, _ba2343); rt_unborrow(_ba2342); rt_unborrow(_ba2343); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2353 = f; rt_borrow_read(_ba2353); struct o_s_parser_NList* _ba2354 = args; rt_borrow_read(_ba2354); __rc = o_f_codegen_gcall_plan(g, _ba2353, _ba2354); rt_unborrow(_ba2353); rt_unborrow(_ba2354); __rc; });
     if ((cp->f_k != 2LL)) {
     rt_defer_drain_to(_dmark);
     return;
     }
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2344 = args; rt_borrow_read(_ba2344); struct o_s_check_IList* _ba2345 = cp->f_ps; rt_borrow_read(_ba2345); __rc = o_f_codegen_gav_ps(g, _ba2344, _ba2345); rt_unborrow(_ba2344); rt_unborrow(_ba2345); __rc; });
-    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2346 = argvs; rt_borrow_read(_ba2346); __rc = o_f_codegen_gav_borrows(_ba2346); rt_unborrow(_ba2346); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2355 = args; rt_borrow_read(_ba2355); struct o_s_check_IList* _ba2356 = cp->f_ps; rt_borrow_read(_ba2356); __rc = o_f_codegen_gav_ps(g, _ba2355, _ba2356); rt_unborrow(_ba2355); rt_unborrow(_ba2356); __rc; });
+    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2357 = argvs; rt_borrow_read(_ba2357); __rc = o_f_codegen_gav_borrows(_ba2357); rt_unborrow(_ba2357); __rc; });
     int64_t n = g->f_vsdn;
     g->f_vsdn = ((int64_t)((uint64_t)(g->f_vsdn) + (uint64_t)(1LL)));
     g->f_vdecls = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_str_lit("const RtSuspDesc *vsd"), rt_itoa(n)), rt_str_lit(";")); rt_slice_push(g->f_vdecls, sizeof(OxlStr), &_pv); });
     OxlStr ov = rt_str_lit("");
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2347 = obj; rt_borrow_read(_ba2347); __rc = o_f_codegen_gx(g, _ba2347); rt_unborrow(_ba2347); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2358 = obj; rt_borrow_read(_ba2358); __rc = o_f_codegen_gx(g, _ba2358); rt_unborrow(_ba2358); __rc; });
 } else { } });
     OxlStr sig = rt_str_lit("void*");
     struct o_s_check_IList* il = cp->f_ps;
@@ -42673,31 +42782,31 @@ void o_f_codegen_gfsusp_leaf(struct o_s_codegen_G* g, OxlStr name, struct o_s_pa
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr->state = "), rt_itoa(k)), rt_str_lit(";")));
     OxlStr poll = rt_str_lit("");
     if ((rt_streq(name, rt_str_lit("recv")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt_recv_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2348 = argvs; rt_borrow_read(_ba2348); __rc = o_f_codegen_gav_at(_ba2348, 0LL); rt_unborrow(_ba2348); __rc; })), rt_str_lit(", task)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt_recv_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2359 = argvs; rt_borrow_read(_ba2359); __rc = o_f_codegen_gav_at(_ba2359, 0LL); rt_unborrow(_ba2359); __rc; })), rt_str_lit(", task)"));
     }
     if ((rt_streq(name, rt_str_lit("send")))) {
-    poll = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_send_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2349 = argvs; rt_borrow_read(_ba2349); __rc = o_f_codegen_gav_at(_ba2349, 0LL); rt_unborrow(_ba2349); __rc; })), rt_str_lit(", (int64_t)(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2350 = argvs; rt_borrow_read(_ba2350); __rc = o_f_codegen_gav_at(_ba2350, 1LL); rt_unborrow(_ba2350); __rc; })), rt_str_lit("), task)"));
+    poll = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt_send_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2360 = argvs; rt_borrow_read(_ba2360); __rc = o_f_codegen_gav_at(_ba2360, 0LL); rt_unborrow(_ba2360); __rc; })), rt_str_lit(", (int64_t)(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2361 = argvs; rt_borrow_read(_ba2361); __rc = o_f_codegen_gav_at(_ba2361, 1LL); rt_unborrow(_ba2361); __rc; })), rt_str_lit("), task)"));
     }
     if ((rt_streq(name, rt_str_lit("sleep")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt_sleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2351 = argvs; rt_borrow_read(_ba2351); __rc = o_f_codegen_gav_at(_ba2351, 0LL); rt_unborrow(_ba2351); __rc; })), rt_str_lit(", task)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt_sleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2362 = argvs; rt_borrow_read(_ba2362); __rc = o_f_codegen_gav_at(_ba2362, 0LL); rt_unborrow(_ba2362); __rc; })), rt_str_lit(", task)"));
     }
     if ((rt_streq(name, rt_str_lit("msleep")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt_msleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2352 = argvs; rt_borrow_read(_ba2352); __rc = o_f_codegen_gav_at(_ba2352, 0LL); rt_unborrow(_ba2352); __rc; })), rt_str_lit(", task)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt_msleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2363 = argvs; rt_borrow_read(_ba2363); __rc = o_f_codegen_gav_at(_ba2363, 0LL); rt_unborrow(_ba2363); __rc; })), rt_str_lit(", task)"));
     }
     if ((rt_streq(name, rt_str_lit("sjoin")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt_scope_join_poll((RtScope*)"), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2353 = argvs; rt_borrow_read(_ba2353); __rc = o_f_codegen_gav_at(_ba2353, 0LL); rt_unborrow(_ba2353); __rc; })), rt_str_lit(", task)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt_scope_join_poll((RtScope*)"), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2364 = argvs; rt_borrow_read(_ba2364); __rc = o_f_codegen_gav_at(_ba2364, 0LL); rt_unborrow(_ba2364); __rc; })), rt_str_lit(", task)"));
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    if ("), poll), rt_str_lit(" == RT_PENDING) { fr->cur_scope = tls_scope; tls_scope = saved; return RT_PENDING; }")));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    s"), rt_itoa(k)), rt_str_lit(": ;")));
     OxlStr res = rt_str_lit("rt_task_data(task)");
     if (((rt_streq(name, rt_str_lit("recv"))) && (args != 0))) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2354 = args->f_v; rt_borrow_read(_ba2354); __rc = o_f_codegen_xty(g, _ba2354); rt_unborrow(_ba2354); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2365 = args->f_v; rt_borrow_read(_ba2365); __rc = o_f_codegen_xty(g, _ba2365); rt_unborrow(_ba2365); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     res = rt_strcat(rt_strcat(rt_str_lit("(("), o_f_codegen_gcty(g, o_f_codegen_tyi(g, ct))), rt_str_lit(")rt_task_data(task))"));
     }
     }
     if ((rt_streq(name, rt_str_lit("sjoin")))) {
-    res = rt_strcat(rt_strcat(rt_str_lit("rt_scope_finish_named((void*)"), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2355 = argvs; rt_borrow_read(_ba2355); __rc = o_f_codegen_gav_at(_ba2355, 0LL); rt_unborrow(_ba2355); __rc; })), rt_str_lit(")"));
+    res = rt_strcat(rt_strcat(rt_str_lit("rt_scope_finish_named((void*)"), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2366 = argvs; rt_borrow_read(_ba2366); __rc = o_f_codegen_gav_at(_ba2366, 0LL); rt_unborrow(_ba2366); __rc; })), rt_str_lit(")"));
     }
     if ((rt_streq(name, rt_str_lit("sjoin")))) {
     if ((dk == 1LL)) {
@@ -42730,7 +42839,7 @@ void o_f_codegen_gfsusp_go(struct o_s_codegen_G* g, struct o_en_parser_Node* cal
     return;
     }
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2356 = args; rt_borrow_read(_ba2356); o_f_codegen_gfsusp_leaf(g, sn, _ba2356, dk, da, db); rt_unborrow(_ba2356); });
+    ({ struct o_s_parser_NList* _ba2367 = args; rt_borrow_read(_ba2367); o_f_codegen_gfsusp_leaf(g, sn, _ba2367, dk, da, db); rt_unborrow(_ba2367); });
     } else {
     o_f_codegen_gfsusp_call(g, call, sn, dk, da, db, dt);
     }
@@ -42746,7 +42855,7 @@ void o_f_codegen_gfblk(struct o_s_codegen_G* g, struct o_en_parser_Node* body) {
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2357 = l->f_v; rt_borrow_read(_ba2357); o_f_codegen_gfstmt(g, _ba2357); rt_unborrow(_ba2357); });
+    ({ struct o_en_parser_Node* _ba2368 = l->f_v; rt_borrow_read(_ba2368); o_f_codegen_gfstmt(g, _ba2368); rt_unborrow(_ba2368); });
     l = l->f_next;
     }
 } else { } });
@@ -42767,7 +42876,7 @@ void o_f_codegen_gfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     int first = 1;
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2358 = pat; rt_borrow_read(_ba2358); __rc = o_f_codegen_garm(g, _ba2358, acc, st); rt_unborrow(_ba2358); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2369 = pat; rt_borrow_read(_ba2369); __rc = o_f_codegen_garm(g, _ba2369, acc, st); rt_unborrow(_ba2369); __rc; });
     if ((ga.f_has == 1LL)) {
     if (first) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    if ("), ga.f_cond), rt_str_lit(") {")));
@@ -42791,9 +42900,9 @@ void o_f_codegen_gfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     pb = pb->f_next;
     }
     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba2359 = body; rt_borrow_read(_ba2359); o_f_codegen_gfblk(g, _ba2359); rt_unborrow(_ba2359); });
+    ({ struct o_en_parser_Node* _ba2370 = body; rt_borrow_read(_ba2370); o_f_codegen_gfblk(g, _ba2370); rt_unborrow(_ba2370); });
     } else     if ((body != 0)) {
-    ({ struct o_en_parser_Node* _ba2360 = body; rt_borrow_read(_ba2360); o_f_codegen_gfstmt_expr(g, _ba2360); rt_unborrow(_ba2360); });
+    ({ struct o_en_parser_Node* _ba2371 = body; rt_borrow_read(_ba2371); o_f_codegen_gfstmt_expr(g, _ba2371); rt_unborrow(_ba2371); });
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
@@ -42813,7 +42922,7 @@ void o_f_codegen_gfstmt_expr(struct o_s_codegen_G* g, struct o_en_parser_Node* e
     return;
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, e); }) == 32LL)) {
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2361 = e; rt_borrow_read(_ba2361); struct o_s_parser_NList* _ba2362 = arms; rt_borrow_read(_ba2362); o_f_codegen_gfmatch(g, _ba2361, _ba2362); rt_unborrow(_ba2361); rt_unborrow(_ba2362); });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2372 = e; rt_borrow_read(_ba2372); struct o_s_parser_NList* _ba2373 = arms; rt_borrow_read(_ba2373); o_f_codegen_gfmatch(g, _ba2372, _ba2373); rt_unborrow(_ba2372); rt_unborrow(_ba2373); });
     rt_defer_drain_to(_dmark);
     return;
 } else { } });
@@ -42835,7 +42944,7 @@ void o_f_codegen_gfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* ms = (*_ms).u.v47.f_ms; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     if ((rt_streq(kind, rt_str_lit("recv")))) {
     struct o_s_codegen_GAv* cv = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
-    cv->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2363 = ch; rt_borrow_read(_ba2363); __rc = o_f_codegen_gx(g, _ba2363); rt_unborrow(_ba2363); __rc; });
+    cv->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2374 = ch; rt_borrow_read(_ba2374); __rc = o_f_codegen_gx(g, _ba2374); rt_unborrow(_ba2374); __rc; });
     if ((cvs == 0)) {
     cvs = cv;
     cvtail = cv;
@@ -42846,7 +42955,7 @@ void o_f_codegen_gfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     ncv = ((int64_t)((uint64_t)(ncv) + (uint64_t)(1LL)));
     }
     if ((rt_streq(kind, rt_str_lit("timeout")))) {
-    tmo = ({ OxlStr __rc; struct o_en_parser_Node* _ba2364 = ms; rt_borrow_read(_ba2364); __rc = o_f_codegen_gx(g, _ba2364); rt_unborrow(_ba2364); __rc; });
+    tmo = ({ OxlStr __rc; struct o_en_parser_Node* _ba2375 = ms; rt_borrow_read(_ba2375); __rc = o_f_codegen_gx(g, _ba2375); rt_unborrow(_ba2375); __rc; });
     }
     if ((rt_streq(kind, rt_str_lit("else")))) {
     has_else = 1;
@@ -42920,7 +43029,7 @@ void o_f_codegen_gfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body; OxlStr bind = (*_ms).u.v47.f_bind; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    "), (*({ RtSlice _ms = alabs; int64_t _mi = aidx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))), rt_str_lit(": ;")));
     if (((rt_streq(kind, rt_str_lit("recv"))) && (rt_len(bind) > 0LL))) {
     int64_t bt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2365 = ch; rt_borrow_read(_ba2365); __rc = o_f_codegen_xty(g, _ba2365); rt_unborrow(_ba2365); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2376 = ch; rt_borrow_read(_ba2376); __rc = o_f_codegen_xty(g, _ba2376); rt_unborrow(_ba2376); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     bt = o_f_codegen_tyi(g, ct);
     }
@@ -42930,7 +43039,7 @@ void o_f_codegen_gfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2366 = body; rt_borrow_read(_ba2366); o_f_codegen_gfblk(g, _ba2366); rt_unborrow(_ba2366); });
+    ({ struct o_en_parser_Node* _ba2377 = body; rt_borrow_read(_ba2377); o_f_codegen_gfblk(g, _ba2377); rt_unborrow(_ba2377); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    goto "), lend), rt_str_lit(";")));
@@ -42950,31 +43059,31 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2367 = ty; rt_borrow_read(_ba2367); __rc = o_f_codegen_gty(g, _ba2367); rt_unborrow(_ba2367); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2378 = ty; rt_borrow_read(_ba2378); __rc = o_f_codegen_gty(g, _ba2378); rt_unborrow(_ba2378); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2368 = init; rt_borrow_read(_ba2368); __rc = o_f_codegen_xty(g, _ba2368); rt_unborrow(_ba2368); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2379 = init; rt_borrow_read(_ba2379); __rc = o_f_codegen_xty(g, _ba2379); rt_unborrow(_ba2379); __rc; });
     }
     OxlStr ct = o_f_codegen_gcty(g, t);
     OxlStr fd = o_f_codegen_gfslot(g, name, ct);
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
     if ((init == 0)) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr->"), fd), rt_str_lit(" = (")), ct), rt_str_lit("){0};")));
-    } else     if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2369 = init; rt_borrow_read(_ba2369); __rc = o_f_codegen_g_call_susp(g, _ba2369); rt_unborrow(_ba2369); __rc; })) > 0LL)) {
-    ({ struct o_en_parser_Node* _ba2370 = init; rt_borrow_read(_ba2370); o_f_codegen_gfsusp_go(g, _ba2370, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2370); });
+    } else     if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2380 = init; rt_borrow_read(_ba2380); __rc = o_f_codegen_g_call_susp(g, _ba2380); rt_unborrow(_ba2380); __rc; })) > 0LL)) {
+    ({ struct o_en_parser_Node* _ba2381 = init; rt_borrow_read(_ba2381); o_f_codegen_gfsusp_go(g, _ba2381, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2381); });
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2371 = init; rt_borrow_read(_ba2371); __rc = o_f_codegen_gx(g, _ba2371); rt_unborrow(_ba2371); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2372 = init; rt_borrow_read(_ba2372); __rc = o_f_codegen_gconv_v(g, _ba2372, v, t); rt_unborrow(_ba2372); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2382 = init; rt_borrow_read(_ba2382); __rc = o_f_codegen_gx(g, _ba2382); rt_unborrow(_ba2382); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2383 = init; rt_borrow_read(_ba2383); __rc = o_f_codegen_gconv_v(g, _ba2383, v, t); rt_unborrow(_ba2383); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr->"), fd), rt_str_lit(" = ")), v), rt_str_lit(";")));
     }
-} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2373 = init; rt_borrow_read(_ba2373); __rc = o_f_codegen_xty(g, _ba2373); rt_unborrow(_ba2373); __rc; });
+} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2384 = init; rt_borrow_read(_ba2384); __rc = o_f_codegen_xty(g, _ba2384); rt_unborrow(_ba2384); __rc; });
     OxlStr fd = o_f_codegen_gfslot(g, name, o_f_codegen_gcty(g, t));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2374 = init; rt_borrow_read(_ba2374); __rc = o_f_codegen_g_call_susp(g, _ba2374); rt_unborrow(_ba2374); __rc; })) > 0LL)) {
-    ({ struct o_en_parser_Node* _ba2375 = init; rt_borrow_read(_ba2375); o_f_codegen_gfsusp_go(g, _ba2375, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2375); });
+    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2385 = init; rt_borrow_read(_ba2385); __rc = o_f_codegen_g_call_susp(g, _ba2385); rt_unborrow(_ba2385); __rc; })) > 0LL)) {
+    ({ struct o_en_parser_Node* _ba2386 = init; rt_borrow_read(_ba2386); o_f_codegen_gfsusp_go(g, _ba2386, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2386); });
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2376 = init; rt_borrow_read(_ba2376); __rc = o_f_codegen_gx(g, _ba2376); rt_unborrow(_ba2376); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2377 = init; rt_borrow_read(_ba2377); __rc = o_f_codegen_gconv_v(g, _ba2377, v, t); rt_unborrow(_ba2377); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2387 = init; rt_borrow_read(_ba2387); __rc = o_f_codegen_gx(g, _ba2387); rt_unborrow(_ba2387); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2388 = init; rt_borrow_read(_ba2388); __rc = o_f_codegen_gconv_v(g, _ba2388, v, t); rt_unborrow(_ba2388); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr->"), fd), rt_str_lit(" = ")), v), rt_str_lit(";")));
     }
 } else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     int64_t i = rt_find(names, rt_str_lit(","));
@@ -42987,10 +43096,10 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     OxlStr cn = rt_str_lit("");
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     cn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_callee_name }; ((OxlStr (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, f); });
 } else { } });
-    OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2378 = call; rt_borrow_read(_ba2378); __rc = o_f_codegen_g_call_susp(g, _ba2378); rt_unborrow(_ba2378); __rc; });
+    OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2389 = call; rt_borrow_read(_ba2389); __rc = o_f_codegen_g_call_susp(g, _ba2389); rt_unborrow(_ba2389); __rc; });
     OxlStr fa = rt_str_lit("");
     OxlStr fb = rt_str_lit("");
-    struct o_s_codegen_GPair pr = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2379 = call; rt_borrow_read(_ba2379); __rc = o_f_codegen_gpair_info(g, _ba2379); rt_unborrow(_ba2379); __rc; });
+    struct o_s_codegen_GPair pr = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2390 = call; rt_borrow_read(_ba2390); __rc = o_f_codegen_gpair_info(g, _ba2390); rt_unborrow(_ba2390); __rc; });
     OxlStr tag = pr.f_tag;
     int64_t vt = pr.f_vt;
     if ((vt < 0LL)) {
@@ -43009,9 +43118,9 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     if ((rt_len(sn) > 0LL)) {
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2380 = args; rt_borrow_read(_ba2380); o_f_codegen_gfsusp_leaf(g, sn, _ba2380, 3LL, fa, fb); rt_unborrow(_ba2380); });
+    ({ struct o_s_parser_NList* _ba2391 = args; rt_borrow_read(_ba2391); o_f_codegen_gfsusp_leaf(g, sn, _ba2391, 3LL, fa, fb); rt_unborrow(_ba2391); });
     } else {
-    ({ struct o_en_parser_Node* _ba2381 = call; rt_borrow_read(_ba2381); o_f_codegen_gfsusp_call(g, _ba2381, sn, 3LL, fa, fb, vt); rt_unborrow(_ba2381); });
+    ({ struct o_en_parser_Node* _ba2392 = call; rt_borrow_read(_ba2392); o_f_codegen_gfsusp_call(g, _ba2392, sn, 3LL, fa, fb, vt); rt_unborrow(_ba2392); });
     }
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -43019,7 +43128,7 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     int64_t n = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2382 = call; rt_borrow_read(_ba2382); __rc = o_f_codegen_gx(g, _ba2382); rt_unborrow(_ba2382); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2393 = call; rt_borrow_read(_ba2393); __rc = o_f_codegen_gx(g, _ba2393); rt_unborrow(_ba2393); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { struct "), tag), rt_str_lit(" _r")), rt_itoa(n)), rt_str_lit(" = ")), c), rt_str_lit(";")));
     if ((rt_len(fa) > 0LL)) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      fr->"), fa), rt_str_lit(" = _r")), rt_itoa(n)), rt_str_lit(".val;")));
@@ -43028,29 +43137,29 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      fr->"), fb), rt_str_lit(" = _r")), rt_itoa(n)), rt_str_lit(".err;")));
     }
     o_f_codegen_wln(g, rt_str_lit("    }"));
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2383 = val; rt_borrow_read(_ba2383); __rc = o_f_codegen_g_call_susp(g, _ba2383); rt_unborrow(_ba2383); __rc; });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2394 = val; rt_borrow_read(_ba2394); __rc = o_f_codegen_g_call_susp(g, _ba2394); rt_unborrow(_ba2394); __rc; });
     if ((rt_len(sn) > 0LL)) {
-    OxlStr tc = ({ OxlStr __rc; struct o_en_parser_Node* _ba2384 = target; rt_borrow_read(_ba2384); __rc = o_f_codegen_gx(g, _ba2384); rt_unborrow(_ba2384); __rc; });
+    OxlStr tc = ({ OxlStr __rc; struct o_en_parser_Node* _ba2395 = target; rt_borrow_read(_ba2395); __rc = o_f_codegen_gx(g, _ba2395); rt_unborrow(_ba2395); __rc; });
     ({ struct o_en_parser_Node* _ms = val; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2385 = args; rt_borrow_read(_ba2385); o_f_codegen_gfsusp_leaf(g, sn, _ba2385, 2LL, tc, rt_str_lit("")); rt_unborrow(_ba2385); });
+    ({ struct o_s_parser_NList* _ba2396 = args; rt_borrow_read(_ba2396); o_f_codegen_gfsusp_leaf(g, sn, _ba2396, 2LL, tc, rt_str_lit("")); rt_unborrow(_ba2396); });
     } else {
-    ({ struct o_en_parser_Node* _ba2387 = val; rt_borrow_read(_ba2387); o_f_codegen_gfsusp_call(g, _ba2387, sn, 2LL, tc, rt_str_lit(""), ({ int64_t __rc; struct o_en_parser_Node* _ba2386 = target; rt_borrow_read(_ba2386); __rc = o_f_codegen_xty(g, _ba2386); rt_unborrow(_ba2386); __rc; })); rt_unborrow(_ba2387); });
+    ({ struct o_en_parser_Node* _ba2398 = val; rt_borrow_read(_ba2398); o_f_codegen_gfsusp_call(g, _ba2398, sn, 2LL, tc, rt_str_lit(""), ({ int64_t __rc; struct o_en_parser_Node* _ba2397 = target; rt_borrow_read(_ba2397); __rc = o_f_codegen_xty(g, _ba2397); rt_unborrow(_ba2397); __rc; })); rt_unborrow(_ba2398); });
     }
 } else { } });
     } else {
-    OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2388 = target; rt_borrow_read(_ba2388); __rc = o_f_codegen_gx(g, _ba2388); rt_unborrow(_ba2388); __rc; });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2389 = val; rt_borrow_read(_ba2389); __rc = o_f_codegen_gx(g, _ba2389); rt_unborrow(_ba2389); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2391 = val; rt_borrow_read(_ba2391); __rc = o_f_codegen_gconv_v(g, _ba2391, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2390 = target; rt_borrow_read(_ba2390); __rc = o_f_codegen_xty(g, _ba2390); rt_unborrow(_ba2390); __rc; })); rt_unborrow(_ba2391); __rc; });
+    OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2399 = target; rt_borrow_read(_ba2399); __rc = o_f_codegen_gx(g, _ba2399); rt_unborrow(_ba2399); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2400 = val; rt_borrow_read(_ba2400); __rc = o_f_codegen_gx(g, _ba2400); rt_unborrow(_ba2400); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2402 = val; rt_borrow_read(_ba2402); __rc = o_f_codegen_gconv_v(g, _ba2402, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2401 = target; rt_borrow_read(_ba2401); __rc = o_f_codegen_xty(g, _ba2401); rt_unborrow(_ba2401); __rc; })); rt_unborrow(_ba2402); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), t), rt_str_lit(" = ")), v), rt_str_lit(";")));
     }
-} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ({ struct o_en_parser_Node* _ba2392 = e; rt_borrow_read(_ba2392); o_f_codegen_gfstmt_expr(g, _ba2392); rt_unborrow(_ba2392); });
+} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ({ struct o_en_parser_Node* _ba2403 = e; rt_borrow_read(_ba2403); o_f_codegen_gfstmt_expr(g, _ba2403); rt_unborrow(_ba2403); });
 } else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     o_f_codegen_gdefer(g, call);
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     OxlStr sn = rt_str_lit("");
     if (((vals != 0) && (vals->f_next == 0))) {
-    sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2393 = vals->f_v; rt_borrow_read(_ba2393); __rc = o_f_codegen_g_call_susp(g, _ba2393); rt_unborrow(_ba2393); __rc; });
+    sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2404 = vals->f_v; rt_borrow_read(_ba2404); __rc = o_f_codegen_g_call_susp(g, _ba2404); rt_unborrow(_ba2404); __rc; });
     }
     if ((rt_len(sn) > 0LL)) {
-    struct o_s_codegen_GPair pr2 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2394 = vals->f_v; rt_borrow_read(_ba2394); __rc = o_f_codegen_gpair_info(g, _ba2394); rt_unborrow(_ba2394); __rc; });
+    struct o_s_codegen_GPair pr2 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2405 = vals->f_v; rt_borrow_read(_ba2405); __rc = o_f_codegen_gpair_info(g, _ba2405); rt_unborrow(_ba2405); __rc; });
     if ((rt_len(pr2.f_tag) > 0LL)) {
     OxlStr pa = o_f_codegen_gfslot(g, rt_strcat(rt_str_lit("_pa"), rt_itoa(g->f_hoistn)), o_f_codegen_gcty(g, pr2.f_vt));
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
@@ -43058,8 +43167,8 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
     o_f_codegen_gfscope_drain(g, 0LL);
     o_f_codegen_gdefers(g);
-    ({ struct o_en_parser_Node* _ba2395 = vals->f_v; rt_borrow_read(_ba2395); o_f_codegen_gfsusp_call(g, _ba2395, sn, 3LL, pa, pe, pr2.f_vt); rt_unborrow(_ba2395); });
-    OxlStr cv2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2396 = vals->f_v; rt_borrow_read(_ba2396); __rc = o_f_codegen_gconv_v(g, _ba2396, rt_strcat(rt_str_lit("fr->"), pa), g->f_cret); rt_unborrow(_ba2396); __rc; });
+    ({ struct o_en_parser_Node* _ba2406 = vals->f_v; rt_borrow_read(_ba2406); o_f_codegen_gfsusp_call(g, _ba2406, sn, 3LL, pa, pe, pr2.f_vt); rt_unborrow(_ba2406); });
+    OxlStr cv2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2407 = vals->f_v; rt_borrow_read(_ba2407); __rc = o_f_codegen_gconv_v(g, _ba2407, rt_strcat(rt_str_lit("fr->"), pa), g->f_cret); rt_unborrow(_ba2407); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr->result = (struct o_ret_"), o_f_codegen_cname(g->f_cur)), rt_str_lit("){ ")), cv2), rt_str_lit(", fr->")), pe), rt_str_lit(" };")));
     o_f_codegen_gsusp_ret(g, rt_str_lit("RT_READY"));
     rt_defer_drain_to(_dmark);
@@ -43070,28 +43179,28 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_gdefers(g);
     if ((vals != 0)) {
     if (((g->f_retk == 2LL) && (vals->f_next != 0))) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2397 = vals->f_v; rt_borrow_read(_ba2397); __rc = o_f_codegen_gx(g, _ba2397); rt_unborrow(_ba2397); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2398 = vals->f_v; rt_borrow_read(_ba2398); __rc = o_f_codegen_gconv_v(g, _ba2398, v, g->f_cret); rt_unborrow(_ba2398); __rc; });
-    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2399 = vals->f_next->f_v; rt_borrow_read(_ba2399); __rc = o_f_codegen_gx(g, _ba2399); rt_unborrow(_ba2399); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2408 = vals->f_v; rt_borrow_read(_ba2408); __rc = o_f_codegen_gx(g, _ba2408); rt_unborrow(_ba2408); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2409 = vals->f_v; rt_borrow_read(_ba2409); __rc = o_f_codegen_gconv_v(g, _ba2409, v, g->f_cret); rt_unborrow(_ba2409); __rc; });
+    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2410 = vals->f_next->f_v; rt_borrow_read(_ba2410); __rc = o_f_codegen_gx(g, _ba2410); rt_unborrow(_ba2410); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr->result = (struct o_ret_"), o_f_codegen_cname(g->f_cur)), rt_str_lit("){ ")), v), rt_str_lit(", ")), e2), rt_str_lit(" };")));
     } else     if ((g->f_retk == 2LL)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2400 = vals->f_v; rt_borrow_read(_ba2400); __rc = o_f_codegen_gx(g, _ba2400); rt_unborrow(_ba2400); __rc; });
-    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2401 = vals->f_v; rt_borrow_read(_ba2401); __rc = o_f_codegen_gpairsig(g, _ba2401); rt_unborrow(_ba2401); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2411 = vals->f_v; rt_borrow_read(_ba2411); __rc = o_f_codegen_gx(g, _ba2411); rt_unborrow(_ba2411); __rc; });
+    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2412 = vals->f_v; rt_borrow_read(_ba2412); __rc = o_f_codegen_gpairsig(g, _ba2412); rt_unborrow(_ba2412); __rc; });
     OxlStr cur = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(g->f_cur));
     if (((rt_len(tag) > 0LL) && (!rt_streq(tag, cur)))) {
-    OxlStr cv3 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2402 = vals->f_v; rt_borrow_read(_ba2402); __rc = o_f_codegen_gconv_v(g, _ba2402, rt_str_lit("_fw.val"), g->f_cret); rt_unborrow(_ba2402); __rc; });
+    OxlStr cv3 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2413 = vals->f_v; rt_borrow_read(_ba2413); __rc = o_f_codegen_gconv_v(g, _ba2413, rt_str_lit("_fw.val"), g->f_cret); rt_unborrow(_ba2413); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { struct "), tag), rt_str_lit(" _fw = ")), v), rt_str_lit("; fr->result = (struct ")), cur), rt_str_lit("){ ")), cv3), rt_str_lit(", _fw.err }; }")));
     } else {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr->result = "), v), rt_str_lit(";")));
     }
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2403 = vals->f_v; rt_borrow_read(_ba2403); __rc = o_f_codegen_gx(g, _ba2403); rt_unborrow(_ba2403); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2404 = vals->f_v; rt_borrow_read(_ba2404); __rc = o_f_codegen_gconv_v(g, _ba2404, v, g->f_cret); rt_unborrow(_ba2404); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2414 = vals->f_v; rt_borrow_read(_ba2414); __rc = o_f_codegen_gx(g, _ba2414); rt_unborrow(_ba2414); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2415 = vals->f_v; rt_borrow_read(_ba2415); __rc = o_f_codegen_gconv_v(g, _ba2415, v, g->f_cret); rt_unborrow(_ba2415); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr->result = "), v), rt_str_lit(";")));
     }
     }
     o_f_codegen_gsusp_ret(g, rt_str_lit("RT_READY"));
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2405 = cond; rt_borrow_read(_ba2405); __rc = o_f_codegen_gx(g, _ba2405); rt_unborrow(_ba2405); __rc; });
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2416 = cond; rt_borrow_read(_ba2416); __rc = o_f_codegen_gx(g, _ba2416); rt_unborrow(_ba2416); __rc; });
     OxlStr lelse = rt_strcat(rt_str_lit("L"), rt_itoa(g->f_labeln));
     g->f_labeln = ((int64_t)((uint64_t)(g->f_labeln) + (uint64_t)(1LL)));
     OxlStr lend = rt_strcat(rt_str_lit("L"), rt_itoa(g->f_labeln));
@@ -43099,7 +43208,7 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    if (!("), c), rt_str_lit(")) goto ")), lelse), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2406 = then; rt_borrow_read(_ba2406); o_f_codegen_gfblk(g, _ba2406); rt_unborrow(_ba2406); });
+    ({ struct o_en_parser_Node* _ba2417 = then; rt_borrow_read(_ba2417); o_f_codegen_gfblk(g, _ba2417); rt_unborrow(_ba2417); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    goto "), lend), rt_str_lit(";")));
@@ -43108,9 +43217,9 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL)) {
-    ({ struct o_en_parser_Node* _ba2407 = els; rt_borrow_read(_ba2407); o_f_codegen_gfblk(g, _ba2407); rt_unborrow(_ba2407); });
+    ({ struct o_en_parser_Node* _ba2418 = els; rt_borrow_read(_ba2418); o_f_codegen_gfblk(g, _ba2418); rt_unborrow(_ba2418); });
     } else {
-    ({ struct o_en_parser_Node* _ba2408 = els; rt_borrow_read(_ba2408); o_f_codegen_gfstmt(g, _ba2408); rt_unborrow(_ba2408); });
+    ({ struct o_en_parser_Node* _ba2419 = els; rt_borrow_read(_ba2419); o_f_codegen_gfstmt(g, _ba2419); rt_unborrow(_ba2419); });
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
@@ -43120,13 +43229,13 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_labeln = ((int64_t)((uint64_t)(g->f_labeln) + (uint64_t)(1LL)));
     OxlStr lend = rt_strcat(rt_str_lit("L"), rt_itoa(g->f_labeln));
     g->f_labeln = ((int64_t)((uint64_t)(g->f_labeln) + (uint64_t)(1LL)));
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2409 = cond; rt_borrow_read(_ba2409); __rc = o_f_codegen_gx(g, _ba2409); rt_unborrow(_ba2409); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2420 = cond; rt_borrow_read(_ba2420); __rc = o_f_codegen_gx(g, _ba2420); rt_unborrow(_ba2420); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    "), lhead), rt_str_lit(": ;")));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    if (!("), c), rt_str_lit(")) goto ")), lend), rt_str_lit(";")));
     g->f_loops = ({ struct o_s_codegen_GLab _pv = (struct o_s_codegen_GLab){ .f_c = lhead, .f_b = lend, .f_d = (g->f_sopen).len }; rt_slice_push(g->f_loops, sizeof(struct o_s_codegen_GLab), &_pv); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2410 = body; rt_borrow_read(_ba2410); o_f_codegen_gfblk(g, _ba2410); rt_unborrow(_ba2410); });
+    ({ struct o_en_parser_Node* _ba2421 = body; rt_borrow_read(_ba2421); o_f_codegen_gfblk(g, _ba2421); rt_unborrow(_ba2421); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_gpop_loop(g);
@@ -43146,24 +43255,24 @@ void o_f_codegen_gfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_sopen = ({ int64_t _pv = i; rt_slice_push(g->f_sopen, sizeof(int64_t), &_pv); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2411 = body; rt_borrow_read(_ba2411); o_f_codegen_gfblk(g, _ba2411); rt_unborrow(_ba2411); });
+    ({ struct o_en_parser_Node* _ba2422 = body; rt_borrow_read(_ba2422); o_f_codegen_gfblk(g, _ba2422); rt_unborrow(_ba2422); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_gpop_sopen(g);
     o_f_codegen_gfscope_close(g, i);
-} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2412 = e; rt_borrow_read(_ba2412); o_f_codegen_gspawn(g, 0, _ba2412, 0); rt_unborrow(_ba2412); });
-} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2413 = e; rt_borrow_read(_ba2413); o_f_codegen_gspawn(g, 0, _ba2413, 0); rt_unborrow(_ba2413); });
-} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2414 = sc; rt_borrow_read(_ba2414); struct o_en_parser_Node* _ba2415 = e; rt_borrow_read(_ba2415); o_f_codegen_gspawn(g, _ba2414, _ba2415, 0); rt_unborrow(_ba2414); rt_unborrow(_ba2415); });
-} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2416 = e; rt_borrow_read(_ba2416); o_f_codegen_gspawn(g, 0, _ba2416, 1); rt_unborrow(_ba2416); });
-} else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     ({ struct o_s_parser_NList* _ba2417 = arms; rt_borrow_read(_ba2417); o_f_codegen_gfselect(g, _ba2417); rt_unborrow(_ba2417); });
+} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2423 = e; rt_borrow_read(_ba2423); o_f_codegen_gspawn(g, 0, _ba2423, 0); rt_unborrow(_ba2423); });
+} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2424 = e; rt_borrow_read(_ba2424); o_f_codegen_gspawn(g, 0, _ba2424, 0); rt_unborrow(_ba2424); });
+} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2425 = sc; rt_borrow_read(_ba2425); struct o_en_parser_Node* _ba2426 = e; rt_borrow_read(_ba2426); o_f_codegen_gspawn(g, _ba2425, _ba2426, 0); rt_unborrow(_ba2425); rt_unborrow(_ba2426); });
+} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2427 = e; rt_borrow_read(_ba2427); o_f_codegen_gspawn(g, 0, _ba2427, 1); rt_unborrow(_ba2427); });
+} else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     ({ struct o_s_parser_NList* _ba2428 = arms; rt_borrow_read(_ba2428); o_f_codegen_gfselect(g, _ba2428); rt_unborrow(_ba2428); });
 } else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2418 = body; rt_borrow_read(_ba2418); o_f_codegen_gfblk(g, _ba2418); rt_unborrow(_ba2418); });
+    ({ struct o_en_parser_Node* _ba2429 = body; rt_borrow_read(_ba2429); o_f_codegen_gfblk(g, _ba2429); rt_unborrow(_ba2429); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2419 = l->f_v; rt_borrow_read(_ba2419); o_f_codegen_gfstmt(g, _ba2419); rt_unborrow(_ba2419); });
+    ({ struct o_en_parser_Node* _ba2430 = l->f_v; rt_borrow_read(_ba2430); o_f_codegen_gfstmt(g, _ba2430); rt_unborrow(_ba2430); });
     l = l->f_next;
     }
 } else { } });
@@ -43251,7 +43360,7 @@ int64_t o_f_codegen_gret1(struct o_s_codegen_G* g, struct o_en_parser_Node* ret)
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, ret); }) == 23LL)) {
     ({ struct o_en_parser_Node* _ms = ret; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     if ((items != 0)) {
     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_en_parser_Node* _ba2420 = items->f_v; rt_borrow_read(_ba2420); __rc = o_f_codegen_gty(g, _ba2420); rt_unborrow(_ba2420); __rc; });
+    return ({ int64_t __rc; struct o_en_parser_Node* _ba2431 = items->f_v; rt_borrow_read(_ba2431); __rc = o_f_codegen_gty(g, _ba2431); rt_unborrow(_ba2431); __rc; });
     }
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -43286,7 +43395,7 @@ OxlStr o_f_codegen_gparams2(struct o_s_codegen_G* g, struct o_en_parser_Node* re
     RtDefer *_dmark = rt_defer_mark();
     OxlStr rp = rt_str_lit("");
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     rp = rt_strcat(rt_strcat(o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2422 = ty; rt_borrow_read(_ba2422); __rc = o_f_codegen_gty(g, _ba2422); rt_unborrow(_ba2422); __rc; })), rt_str_lit(" ")), o_f_codegen_vname(name));
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     rp = rt_strcat(rt_strcat(o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2433 = ty; rt_borrow_read(_ba2433); __rc = o_f_codegen_gty(g, _ba2433); rt_unborrow(_ba2433); __rc; })), rt_str_lit(" ")), o_f_codegen_vname(name));
 } else { } });
     }
     struct o_s_parser_NList* pl = params;
@@ -43294,7 +43403,7 @@ OxlStr o_f_codegen_gparams2(struct o_s_codegen_G* g, struct o_en_parser_Node* re
     ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     if ((rt_len(rp) > 0LL)) {
     rp = rt_strcat(rp, rt_str_lit(", "));
     }
-    rp = rt_strcat(rt_strcat(rt_strcat(rp, o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2423 = ty; rt_borrow_read(_ba2423); __rc = o_f_codegen_gty(g, _ba2423); rt_unborrow(_ba2423); __rc; }))), rt_str_lit(" ")), o_f_codegen_vname(name));
+    rp = rt_strcat(rt_strcat(rt_strcat(rp, o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2434 = ty; rt_borrow_read(_ba2434); __rc = o_f_codegen_gty(g, _ba2434); rt_unborrow(_ba2434); __rc; }))), rt_str_lit(" ")), o_f_codegen_vname(name));
 } else { } });
     pl = pl->f_next;
     }
@@ -43324,7 +43433,7 @@ void o_f_codegen_gframe(struct o_s_codegen_G* g, OxlStr qn, struct o_en_parser_N
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     OxlStr pfields = rt_str_lit("");
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2424 = ty; rt_borrow_read(_ba2424); __rc = o_f_codegen_gty(g, _ba2424); rt_unborrow(_ba2424); __rc; });
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2435 = ty; rt_borrow_read(_ba2435); __rc = o_f_codegen_gty(g, _ba2435); rt_unborrow(_ba2435); __rc; });
     pfields = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(pfields, rt_str_lit(" ")), o_f_codegen_gcty(g, t)), rt_str_lit(" p_")), name), rt_str_lit(";"));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fsl, name, (-2LL)); });
@@ -43332,7 +43441,7 @@ void o_f_codegen_gframe(struct o_s_codegen_G* g, OxlStr qn, struct o_en_parser_N
     }
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2425 = ty; rt_borrow_read(_ba2425); __rc = o_f_codegen_gty(g, _ba2425); rt_unborrow(_ba2425); __rc; });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2436 = ty; rt_borrow_read(_ba2436); __rc = o_f_codegen_gty(g, _ba2436); rt_unborrow(_ba2436); __rc; });
     pfields = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(pfields, rt_str_lit(" ")), o_f_codegen_gcty(g, t)), rt_str_lit(" p_")), name), rt_str_lit(";"));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fsl, name, (-2LL)); });
@@ -43413,31 +43522,31 @@ void o_f_codegen_gset_ctx(struct o_s_codegen_G* g, int64_t i) {
 void o_f_codegen_gemit_named_fn(struct o_s_codegen_G* g, int64_t i, OxlStr qn, OxlStr base) {
     RtDefer *_dmark = rt_defer_mark();
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* body = (*_ms).u.v28.f_body; struct o_en_parser_Node* ret = (*_ms).u.v28.f_ret; struct o_s_parser_NList* params = (*_ms).u.v28.f_params; struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv;     g->f_cur = qn;
-    g->f_retk = ({ int64_t __rc; struct o_en_parser_Node* _ba2426 = ret; rt_borrow_read(_ba2426); __rc = o_f_codegen_gretdk(g, _ba2426); rt_unborrow(_ba2426); __rc; });
-    g->f_cret = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2427 = ret; rt_borrow_read(_ba2427); __rc = o_f_codegen_gret1(g, _ba2427); rt_unborrow(_ba2427); __rc; }));
+    g->f_retk = ({ int64_t __rc; struct o_en_parser_Node* _ba2437 = ret; rt_borrow_read(_ba2437); __rc = o_f_codegen_gretdk(g, _ba2437); rt_unborrow(_ba2437); __rc; });
+    g->f_cret = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2438 = ret; rt_borrow_read(_ba2438); __rc = o_f_codegen_gret1(g, _ba2438); rt_unborrow(_ba2438); __rc; }));
     g->f_defers = 0;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, base); })) {
-    ({ struct o_en_parser_Node* _ba2428 = recv; rt_borrow_read(_ba2428); struct o_s_parser_NList* _ba2429 = params; rt_borrow_read(_ba2429); struct o_en_parser_Node* _ba2430 = ret; rt_borrow_read(_ba2430); struct o_en_parser_Node* _ba2431 = body; rt_borrow_read(_ba2431); o_f_codegen_gframe(g, qn, _ba2428, _ba2429, _ba2430, _ba2431); rt_unborrow(_ba2428); rt_unborrow(_ba2429); rt_unborrow(_ba2430); rt_unborrow(_ba2431); });
+    ({ struct o_en_parser_Node* _ba2439 = recv; rt_borrow_read(_ba2439); struct o_s_parser_NList* _ba2440 = params; rt_borrow_read(_ba2440); struct o_en_parser_Node* _ba2441 = ret; rt_borrow_read(_ba2441); struct o_en_parser_Node* _ba2442 = body; rt_borrow_read(_ba2442); o_f_codegen_gframe(g, qn, _ba2439, _ba2440, _ba2441, _ba2442); rt_unborrow(_ba2439); rt_unborrow(_ba2440); rt_unborrow(_ba2441); rt_unborrow(_ba2442); });
     if ((rt_streq(qn, rt_str_lit("main")))) {
     g->f_maink = 1LL;
     }
     rt_defer_drain_to(_dmark);
     return;
     }
-    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(({ OxlStr __rc; struct o_en_parser_Node* _ba2432 = ret; rt_borrow_read(_ba2432); __rc = o_f_codegen_gret_c(g, _ba2432, qn, 1); rt_unborrow(_ba2432); __rc; }), rt_str_lit(" o_f_")), o_f_codegen_cname(qn)), rt_str_lit("(")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2433 = recv; rt_borrow_read(_ba2433); struct o_s_parser_NList* _ba2434 = params; rt_borrow_read(_ba2434); __rc = o_f_codegen_gparams2(g, _ba2433, _ba2434); rt_unborrow(_ba2433); rt_unborrow(_ba2434); __rc; })), rt_str_lit(") {")));
+    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(({ OxlStr __rc; struct o_en_parser_Node* _ba2443 = ret; rt_borrow_read(_ba2443); __rc = o_f_codegen_gret_c(g, _ba2443, qn, 1); rt_unborrow(_ba2443); __rc; }), rt_str_lit(" o_f_")), o_f_codegen_cname(qn)), rt_str_lit("(")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2444 = recv; rt_borrow_read(_ba2444); struct o_s_parser_NList* _ba2445 = params; rt_borrow_read(_ba2445); __rc = o_f_codegen_gparams2(g, _ba2444, _ba2445); rt_unborrow(_ba2444); rt_unborrow(_ba2445); __rc; })), rt_str_lit(") {")));
     o_f_codegen_wln(g, rt_str_lit("    RtDefer *_dmark = rt_defer_mark();"));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2435 = ty; rt_borrow_read(_ba2435); __rc = o_f_codegen_gty(g, _ba2435); rt_unborrow(_ba2435); __rc; })); });
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2446 = ty; rt_borrow_read(_ba2446); __rc = o_f_codegen_gty(g, _ba2446); rt_unborrow(_ba2446); __rc; })); });
 } else { } });
     }
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2436 = ty; rt_borrow_read(_ba2436); __rc = o_f_codegen_gty(g, _ba2436); rt_unborrow(_ba2436); __rc; })); });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2447 = ty; rt_borrow_read(_ba2447); __rc = o_f_codegen_gty(g, _ba2447); rt_unborrow(_ba2447); __rc; })); });
 } else { } });
     pl = pl->f_next;
     }
-    ({ struct o_en_parser_Node* _ba2437 = body; rt_borrow_read(_ba2437); o_f_codegen_gblk(g, _ba2437); rt_unborrow(_ba2437); });
+    ({ struct o_en_parser_Node* _ba2448 = body; rt_borrow_read(_ba2448); o_f_codegen_gblk(g, _ba2448); rt_unborrow(_ba2448); });
     o_f_codegen_gdefers(g);
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("}\n"));
@@ -43458,9 +43567,9 @@ void o_f_codegen_gfunc_inst(struct o_s_codegen_G* g, OxlStr iq, OxlStr im, struc
     o_f_codegen_gset_ctx(g, fi);
     int64_t si = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, iq); })) {
-    struct o_ret_collections_map_get _r2438 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2439 = g->f_ck->f_fns; rt_borrow_read(_ba2439); __rc = o_f_collections_map_get(_ba2439, iq); rt_unborrow(_ba2439); __rc; });
-    int64_t si2 = _r2438.val;
-    int64_t se = _r2438.err;
+    struct o_ret_collections_map_get _r2449 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2450 = g->f_ck->f_fns; rt_borrow_read(_ba2450); __rc = o_f_collections_map_get(_ba2450, iq); rt_unborrow(_ba2450); __rc; });
+    int64_t si2 = _r2449.val;
+    int64_t se = _r2449.err;
     if ((se == 0)) {
     si = si2;
     }
@@ -43490,9 +43599,9 @@ void o_f_codegen_gemit_enum(struct o_s_codegen_G* g, int64_t i) {
     while ((vl != 0)) {
     ({ struct o_en_parser_Node* _ms = vl->f_v; if ((*_ms).tag == 37) { OxlStr name = (*_ms).u.v37.f_name;     OxlStr sn = rt_strcat(rt_strcat(qn, rt_str_lit(".")), name);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, sn); })) {
-    struct o_ret_collections_map_get _r2440 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2441 = g->f_ck->f_structs; rt_borrow_read(_ba2441); __rc = o_f_collections_map_get(_ba2441, sn); rt_unborrow(_ba2441); __rc; });
-    int64_t si = _r2440.val;
-    int64_t err = _r2440.err;
+    struct o_ret_collections_map_get _r2451 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2452 = g->f_ck->f_structs; rt_borrow_read(_ba2452); __rc = o_f_collections_map_get(_ba2452, sn); rt_unborrow(_ba2452); __rc; });
+    int64_t si = _r2451.val;
+    int64_t err = _r2451.err;
     if ((err == 0)) {
     struct o_s_check_FList* fields = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     if ((fields != 0)) {
@@ -43530,7 +43639,7 @@ void o_f_codegen_gemit_struct(struct o_s_codegen_G* g, int64_t i) {
     g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_str_lit("struct o_s_"), o_f_codegen_cname(qn)), rt_str_lit(" {")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 7) { struct o_en_parser_Node* ty = (*_ms).u.v7.f_ty; OxlStr name = (*_ms).u.v7.f_name;     g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2442 = ty; rt_borrow_read(_ba2442); __rc = o_f_codegen_gty(g, _ba2442); rt_unborrow(_ba2442); __rc; }))), rt_str_lit(" f_")), name), rt_str_lit(";")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 7) { struct o_en_parser_Node* ty = (*_ms).u.v7.f_ty; OxlStr name = (*_ms).u.v7.f_name;     g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2453 = ty; rt_borrow_read(_ba2453); __rc = o_f_codegen_gty(g, _ba2453); rt_unborrow(_ba2453); __rc; }))), rt_str_lit(" f_")), name), rt_str_lit(";")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
 } else { } });
     fl = fl->f_next;
     }
@@ -43549,13 +43658,13 @@ void o_f_codegen_gemit_retstruct(struct o_s_codegen_G* g, int64_t i) {
     rt_defer_drain_to(_dmark);
     return;
     }
-    if ((({ int64_t __rc; struct o_en_parser_Node* _ba2443 = ret; rt_borrow_read(_ba2443); __rc = o_f_codegen_gretdk(g, _ba2443); rt_unborrow(_ba2443); __rc; }) != 2LL)) {
+    if ((({ int64_t __rc; struct o_en_parser_Node* _ba2454 = ret; rt_borrow_read(_ba2454); __rc = o_f_codegen_gretdk(g, _ba2454); rt_unborrow(_ba2454); __rc; }) != 2LL)) {
     rt_defer_drain_to(_dmark);
     return;
     }
     o_f_codegen_gset_ctx(g, i);
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); });
-    g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("struct o_ret_"), o_f_codegen_cname(qn)), rt_str_lit(" { ")), o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2444 = ret; rt_borrow_read(_ba2444); __rc = o_f_codegen_gret1(g, _ba2444); rt_unborrow(_ba2444); __rc; }))), rt_str_lit(" val; int64_t err; };")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
+    g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("struct o_ret_"), o_f_codegen_cname(qn)), rt_str_lit(" { ")), o_f_codegen_gcty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2455 = ret; rt_borrow_read(_ba2455); __rc = o_f_codegen_gret1(g, _ba2455); rt_unborrow(_ba2455); __rc; }))), rt_str_lit(" val; int64_t err; };")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
 } else { } });
     rt_defer_drain_to(_dmark);
 }
@@ -43569,10 +43678,10 @@ void o_f_codegen_gemit_static(struct o_s_codegen_G* g, int64_t i) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     o_f_codegen_gset_ctx(g, i);
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2445 = ty; rt_borrow_read(_ba2445); __rc = o_f_codegen_gty(g, _ba2445); rt_unborrow(_ba2445); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2456 = ty; rt_borrow_read(_ba2456); __rc = o_f_codegen_gty(g, _ba2456); rt_unborrow(_ba2456); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2446 = init; rt_borrow_read(_ba2446); __rc = o_f_codegen_xty(g, _ba2446); rt_unborrow(_ba2446); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2457 = init; rt_borrow_read(_ba2457); __rc = o_f_codegen_xty(g, _ba2457); rt_unborrow(_ba2457); __rc; });
     }
     g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("static "), o_f_codegen_gcty(g, t)), rt_str_lit(" o_g_")), o_f_codegen_cname(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_cur_mod, name); }))), rt_str_lit(";")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
 } else { } });
@@ -43595,16 +43704,16 @@ void o_f_codegen_gemit_proto(struct o_s_codegen_G* g, int64_t i) {
     if ((!ex)) {
     nm = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(qn));
     }
-    g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(({ OxlStr __rc; struct o_en_parser_Node* _ba2447 = ret; rt_borrow_read(_ba2447); __rc = o_f_codegen_gret_c(g, _ba2447, qn, (!ex)); rt_unborrow(_ba2447); __rc; }), rt_str_lit(" ")), nm), rt_str_lit("(")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2448 = recv; rt_borrow_read(_ba2448); struct o_s_parser_NList* _ba2449 = params; rt_borrow_read(_ba2449); __rc = o_f_codegen_gparams2(g, _ba2448, _ba2449); rt_unborrow(_ba2448); rt_unborrow(_ba2449); __rc; })), rt_str_lit(");\n")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
+    g->f_head = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(({ OxlStr __rc; struct o_en_parser_Node* _ba2458 = ret; rt_borrow_read(_ba2458); __rc = o_f_codegen_gret_c(g, _ba2458, qn, (!ex)); rt_unborrow(_ba2458); __rc; }), rt_str_lit(" ")), nm), rt_str_lit("(")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2459 = recv; rt_borrow_read(_ba2459); struct o_s_parser_NList* _ba2460 = params; rt_borrow_read(_ba2460); __rc = o_f_codegen_gparams2(g, _ba2459, _ba2460); rt_unborrow(_ba2459); rt_unborrow(_ba2460); __rc; })), rt_str_lit(");\n")); rt_slice_push(g->f_head, sizeof(OxlStr), &_pv); });
 } else { } });
     rt_defer_drain_to(_dmark);
 }
 
 void o_f_codegen_gemit_fnv_one(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
-    struct o_ret_collections_map_get _r2450 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2451 = g->f_ck->f_fns; rt_borrow_read(_ba2451); __rc = o_f_collections_map_get(_ba2451, n); rt_unborrow(_ba2451); __rc; });
-    int64_t fi = _r2450.val;
-    int64_t err = _r2450.err;
+    struct o_ret_collections_map_get _r2461 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2462 = g->f_ck->f_fns; rt_borrow_read(_ba2462); __rc = o_f_collections_map_get(_ba2462, n); rt_unborrow(_ba2462); __rc; });
+    int64_t fi = _r2461.val;
+    int64_t err = _r2461.err;
     if ((err == 0)) {
     struct o_s_check_FnSig sig = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
     OxlStr ret_c = rt_str_lit("void");
@@ -43676,11 +43785,11 @@ int64_t o_f_codegen_gseed_vtab_insts(struct o_s_codegen_G* g) {
     OxlStr fname = rt_strcat(rt_strcat(impl, rt_str_lit(".")), ml->f_v->f_n);
     int64_t fi = o_f_codegen_gfn(g, fname);
     if (((fi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    struct o_s_collections_Map* b = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2452 = ml->f_v; rt_borrow_read(_ba2452); __rc = o_f_codegen_gvtab_bind(g, fi, _ba2452); rt_unborrow(_ba2452); __rc; });
+    struct o_s_collections_Map* b = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2463 = ml->f_v; rt_borrow_read(_ba2463); __rc = o_f_codegen_gvtab_bind(g, fi, _ba2463); rt_unborrow(_ba2463); __rc; });
     if ((b != 0)) {
-    OxlStr m = ({ OxlStr __rc; struct o_s_check_TPList* _ba2453 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2453); struct o_s_collections_Map* _ba2454 = b; rt_borrow_read(_ba2454); __rc = o_f_codegen_ginst_name(g, fname, _ba2453, _ba2454); rt_unborrow(_ba2453); rt_unborrow(_ba2454); __rc; });
+    OxlStr m = ({ OxlStr __rc; struct o_s_check_TPList* _ba2464 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2464); struct o_s_collections_Map* _ba2465 = b; rt_borrow_read(_ba2465); __rc = o_f_codegen_ginst_name(g, fname, _ba2464, _ba2465); rt_unborrow(_ba2464); rt_unborrow(_ba2465); __rc; });
     if ((!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_inst_done, m); }))) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2455 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2455); __rc = o_f_codegen_ginst_queue(g, fname, _ba2455, b); rt_unborrow(_ba2455); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2466 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2466); __rc = o_f_codegen_ginst_queue(g, fname, _ba2466, b); rt_unborrow(_ba2466); __rc; });
     progress = 1LL;
     }
     }
@@ -43799,9 +43908,9 @@ void o_f_codegen_gemvtab_one(struct o_s_codegen_G* g, struct o_s_codegen_GVU* vu
     struct o_s_collections_Map* bind = 0;
     OxlStr ftag = fname;
     if (((mfi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2456 = m; rt_borrow_read(_ba2456); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba2456); rt_unborrow(_ba2456); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2467 = m; rt_borrow_read(_ba2467); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba2467); rt_unborrow(_ba2467); __rc; });
     if ((bind != 0)) {
-    ftag = ({ OxlStr __rc; struct o_s_check_TPList* _ba2457 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2457); struct o_s_collections_Map* _ba2458 = bind; rt_borrow_read(_ba2458); __rc = o_f_codegen_ginst_name(g, fname, _ba2457, _ba2458); rt_unborrow(_ba2457); rt_unborrow(_ba2458); __rc; });
+    ftag = ({ OxlStr __rc; struct o_s_check_TPList* _ba2468 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2468); struct o_s_collections_Map* _ba2469 = bind; rt_borrow_read(_ba2469); __rc = o_f_codegen_ginst_name(g, fname, _ba2468, _ba2469); rt_unborrow(_ba2468); rt_unborrow(_ba2469); __rc; });
     }
     }
     OxlStr recv = rt_strcat(rt_strcat(rt_str_lit("(("), cn), rt_str_lit("*)_d)"));
@@ -43916,9 +44025,9 @@ void o_f_codegen_gemvtab_one(struct o_s_codegen_G* g, struct o_s_codegen_GVU* vu
     if ((mfi >= 0LL)) {
     mret = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_retk;
     if (((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0)) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2459 = m; rt_borrow_read(_ba2459); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba2459); rt_unborrow(_ba2459); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2470 = m; rt_borrow_read(_ba2470); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba2470); rt_unborrow(_ba2470); __rc; });
     if ((bind != 0)) {
-    callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(({ OxlStr __rc; struct o_s_check_TPList* _ba2460 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2460); struct o_s_collections_Map* _ba2461 = bind; rt_borrow_read(_ba2461); __rc = o_f_codegen_ginst_name(g, fname, _ba2460, _ba2461); rt_unborrow(_ba2460); rt_unborrow(_ba2461); __rc; })));
+    callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(({ OxlStr __rc; struct o_s_check_TPList* _ba2471 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2471); struct o_s_collections_Map* _ba2472 = bind; rt_borrow_read(_ba2472); __rc = o_f_codegen_ginst_name(g, fname, _ba2471, _ba2472); rt_unborrow(_ba2471); rt_unborrow(_ba2472); __rc; })));
     }
     }
     }
@@ -44058,7 +44167,7 @@ OxlStr o_f_codegen_genall(struct o_s_codegen_G* g) {
     o_f_codegen_gudrain(g, ui, s);
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); });
     o_f_codegen_gdef(g, ui, rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(qn)));
-    if ((({ int64_t __rc; struct o_en_parser_Node* _ba2462 = ret; rt_borrow_read(_ba2462); __rc = o_f_codegen_gretdk(g, _ba2462); rt_unborrow(_ba2462); __rc; }) == 2LL)) {
+    if ((({ int64_t __rc; struct o_en_parser_Node* _ba2473 = ret; rt_borrow_read(_ba2473); __rc = o_f_codegen_gretdk(g, _ba2473); rt_unborrow(_ba2473); __rc; }) == 2LL)) {
     o_f_codegen_gdef(g, ui, rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(qn)));
     }
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, qn); })) {
@@ -44076,18 +44185,18 @@ OxlStr o_f_codegen_genall(struct o_s_codegen_G* g) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     o_f_codegen_gset_ctx(g, i);
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2463 = ty; rt_borrow_read(_ba2463); __rc = o_f_codegen_gty(g, _ba2463); rt_unborrow(_ba2463); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2474 = ty; rt_borrow_read(_ba2474); __rc = o_f_codegen_gty(g, _ba2474); rt_unborrow(_ba2474); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2464 = init; rt_borrow_read(_ba2464); __rc = o_f_codegen_xty(g, _ba2464); rt_unborrow(_ba2464); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2475 = init; rt_borrow_read(_ba2475); __rc = o_f_codegen_xty(g, _ba2475); rt_unborrow(_ba2475); __rc; });
     }
-    struct o_ret_collections_map_get _r2465 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2466 = uof; rt_borrow_read(_ba2466); __rc = o_f_collections_map_get(_ba2466, rt_itoa(i)); rt_unborrow(_ba2466); __rc; });
-    int64_t ui = _r2465.val;
-    int64_t uerr = _r2465.err;
+    struct o_ret_collections_map_get _r2476 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2477 = uof; rt_borrow_read(_ba2477); __rc = o_f_collections_map_get(_ba2477, rt_itoa(i)); rt_unborrow(_ba2477); __rc; });
+    int64_t ui = _r2476.val;
+    int64_t uerr = _r2476.err;
     if ((uerr == 0)) {
     struct o_s_codegen_GSnp s = o_f_codegen_gusnap(g);
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2467 = init; rt_borrow_read(_ba2467); __rc = o_f_codegen_gx(g, _ba2467); rt_unborrow(_ba2467); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2468 = init; rt_borrow_read(_ba2468); __rc = o_f_codegen_gconv_v(g, _ba2468, v, t); rt_unborrow(_ba2468); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2478 = init; rt_borrow_read(_ba2478); __rc = o_f_codegen_gx(g, _ba2478); rt_unborrow(_ba2478); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2479 = init; rt_borrow_read(_ba2479); __rc = o_f_codegen_gconv_v(g, _ba2479, v, t); rt_unborrow(_ba2479); __rc; });
     g->f_ginit = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    o_g_"), o_f_codegen_cname(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, name); }))), rt_str_lit(" = ")), v), rt_str_lit(";")); rt_slice_push(g->f_ginit, sizeof(OxlStr), &_pv); });
     o_f_codegen_gudrain_init(g, ui, s);
     }
@@ -44104,7 +44213,7 @@ OxlStr o_f_codegen_genall(struct o_s_codegen_G* g) {
     progress = 1;
     int64_t ui = o_f_codegen_gubegin(g);
     struct o_s_codegen_GSnp s = o_f_codegen_gusnap(g);
-    ({ struct o_s_collections_Map* _ba2469 = in->f_bind; rt_borrow_read(_ba2469); o_f_codegen_ginst_head(g, in->f_q, in->f_mangled, _ba2469); rt_unborrow(_ba2469); });
+    ({ struct o_s_collections_Map* _ba2480 = in->f_bind; rt_borrow_read(_ba2480); o_f_codegen_ginst_head(g, in->f_q, in->f_mangled, _ba2480); rt_unborrow(_ba2480); });
     o_f_codegen_gfunc_inst(g, in->f_q, in->f_mangled, in->f_bind);
     o_f_codegen_gudrain(g, ui, s);
     o_f_codegen_gdef(g, ui, rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(in->f_mangled)));
@@ -44129,7 +44238,7 @@ OxlStr o_f_codegen_genall(struct o_s_codegen_G* g) {
     while ((vu != 0)) {
     int64_t ui = o_f_codegen_gubegin(g);
     struct o_s_codegen_GSnp s = o_f_codegen_gusnap(g);
-    ({ struct o_s_codegen_GVU* _ba2470 = vu; rt_borrow_read(_ba2470); o_f_codegen_gemvtab_one(g, _ba2470); rt_unborrow(_ba2470); });
+    ({ struct o_s_codegen_GVU* _ba2481 = vu; rt_borrow_read(_ba2481); o_f_codegen_gemvtab_one(g, _ba2481); rt_unborrow(_ba2481); });
     o_f_codegen_gudrain(g, ui, s);
     o_f_codegen_gdef(g, ui, rt_strcat(rt_strcat(rt_strcat(rt_str_lit("o_vt_"), o_f_codegen_cname(vu->f_w)), rt_str_lit("_")), o_f_codegen_gvtkey(vu->f_impl)));
     vu = vu->f_next;
@@ -44330,7 +44439,7 @@ OxlStr o_f_codegen_emit(struct o_s_check_CkRes* r, int64_t testm, OxlStr only) {
     int64_t i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
-    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name;     ({ struct o_s_codegen_G* _ba2471 = g; rt_borrow_mut(_ba2471); o_f_codegen_gset_ctx(_ba2471, i); rt_unborrow(_ba2471); });
+    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name;     ({ struct o_s_codegen_G* _ba2482 = g; rt_borrow_mut(_ba2482); o_f_codegen_gset_ctx(_ba2482, i); rt_unborrow(_ba2482); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_set }; ((void (*)(void*, struct o_s_collections_Map*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fidx, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); }), i); });
 } else { } });
     }
@@ -44385,7 +44494,7 @@ OxlStr o_f_codegen_emit(struct o_s_check_CkRes* r, int64_t testm, OxlStr only) {
     g->f_uhits = rt_mkslice(0LL, sizeof(int64_t));
     g->f_live = rt_mkslice(0LL, sizeof(int64_t));
     rt_defer_drain_to(_dmark);
-    return ({ OxlStr __rc; struct o_s_codegen_G* _ba2472 = g; rt_borrow_mut(_ba2472); __rc = o_f_codegen_genall(_ba2472); rt_unborrow(_ba2472); __rc; });
+    return ({ OxlStr __rc; struct o_s_codegen_G* _ba2483 = g; rt_borrow_mut(_ba2483); __rc = o_f_codegen_genall(_ba2483); rt_unborrow(_ba2483); __rc; });
     rt_defer_drain_to(_dmark);
 }
 
@@ -44468,9 +44577,9 @@ OxlStr o_f_codegen_jzero(struct o_s_codegen_G* g, int64_t t) {
     OxlStr sn = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name;
     OxlStr z = rt_str_lit("{");
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, sn); })) {
-    struct o_ret_collections_map_get _r2473 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2474 = g->f_ck->f_structs; rt_borrow_read(_ba2474); __rc = o_f_collections_map_get(_ba2474, sn); rt_unborrow(_ba2474); __rc; });
-    int64_t si = _r2473.val;
-    int64_t err = _r2473.err;
+    struct o_ret_collections_map_get _r2484 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2485 = g->f_ck->f_structs; rt_borrow_read(_ba2485); __rc = o_f_collections_map_get(_ba2485, sn); rt_unborrow(_ba2485); __rc; });
+    int64_t si = _r2484.val;
+    int64_t err = _r2484.err;
     if ((err == 0)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     int first = 1;
@@ -44491,17 +44600,17 @@ OxlStr o_f_codegen_jzero(struct o_s_codegen_G* g, int64_t t) {
     OxlStr en = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name;
     OxlStr z = rt_str_lit("{tag:0");
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, en); })) {
-    struct o_ret_collections_map_get _r2475 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2476 = g->f_ck->f_enums; rt_borrow_read(_ba2476); __rc = o_f_collections_map_get(_ba2476, en); rt_unborrow(_ba2476); __rc; });
-    int64_t ei = _r2475.val;
-    int64_t err = _r2475.err;
+    struct o_ret_collections_map_get _r2486 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2487 = g->f_ck->f_enums; rt_borrow_read(_ba2487); __rc = o_f_collections_map_get(_ba2487, en); rt_unborrow(_ba2487); __rc; });
+    int64_t ei = _r2486.val;
+    int64_t err = _r2486.err;
     if ((err == 0)) {
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
     if ((vl != 0)) {
     OxlStr pn = rt_strcat(rt_strcat(en, rt_str_lit(".")), vl->f_v->f_n);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, pn); })) {
-    struct o_ret_collections_map_get _r2477 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2478 = g->f_ck->f_structs; rt_borrow_read(_ba2478); __rc = o_f_collections_map_get(_ba2478, pn); rt_unborrow(_ba2478); __rc; });
-    int64_t si2 = _r2477.val;
-    int64_t err2 = _r2477.err;
+    struct o_ret_collections_map_get _r2488 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2489 = g->f_ck->f_structs; rt_borrow_read(_ba2489); __rc = o_f_collections_map_get(_ba2489, pn); rt_unborrow(_ba2489); __rc; });
+    int64_t si2 = _r2488.val;
+    int64_t err2 = _r2488.err;
     if ((err2 == 0)) {
     OxlStr p = rt_str_lit("{");
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
@@ -44555,7 +44664,7 @@ OxlStr o_f_codegen_jname(OxlStr n) {
 OxlStr o_f_codegen_jref(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
     if ((g->f_inframe == 1LL)) {
-    int64_t s = ({ int64_t __rc; struct o_s_check_Env* _ba2479 = g->f_fsl; rt_borrow_read(_ba2479); __rc = o_f_codegen_genv_get(_ba2479, n); rt_unborrow(_ba2479); __rc; });
+    int64_t s = ({ int64_t __rc; struct o_s_check_Env* _ba2490 = g->f_fsl; rt_borrow_read(_ba2490); __rc = o_f_codegen_genv_get(_ba2490, n); rt_unborrow(_ba2490); __rc; });
     if ((s != (-1LL))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_str_lit("fr."), o_f_codegen_fslot_str(n, s));
@@ -44759,7 +44868,7 @@ struct o_s_codegen_GAv* o_f_codegen_jav(struct o_s_codegen_G* g, struct o_s_pars
     struct o_s_codegen_GAv* tail = 0;
     struct o_s_parser_NList* l = args;
     while ((l != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2480 = l->f_v; rt_borrow_read(_ba2480); __rc = o_f_codegen_jx(g, _ba2480); rt_unborrow(_ba2480); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2491 = l->f_v; rt_borrow_read(_ba2491); __rc = o_f_codegen_jx(g, _ba2491); rt_unborrow(_ba2491); __rc; });
     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
     c->f_v = v;
     if ((head == 0)) {
@@ -44816,7 +44925,7 @@ struct o_s_codegen_GAv* o_f_codegen_jav_decl(struct o_s_codegen_G* g, struct o_s
     }
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2481 = al->f_v; rt_borrow_read(_ba2481); __rc = o_f_codegen_jx(g, _ba2481); rt_unborrow(_ba2481); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2492 = al->f_v; rt_borrow_read(_ba2492); __rc = o_f_codegen_jx(g, _ba2492); rt_unborrow(_ba2492); __rc; });
     OxlStr apre = rt_str_lit("");
     OxlStr apost = rt_str_lit("");
     if ((il != 0)) {
@@ -44824,7 +44933,7 @@ struct o_s_codegen_GAv* o_f_codegen_jav_decl(struct o_s_codegen_G* g, struct o_s
     if ((susp == 1LL)) {
     jh = 2LL;
     }
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2482 = al->f_v; rt_borrow_read(_ba2482); __rc = o_f_codegen_jarg_c(g, _ba2482, v, il->f_v, bind, jh); rt_unborrow(_ba2482); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2493 = al->f_v; rt_borrow_read(_ba2493); __rc = o_f_codegen_jarg_c(g, _ba2493, v, il->f_v, bind, jh); rt_unborrow(_ba2493); __rc; });
     v = o.f_v;
     apre = o.f_pre;
     apost = o.f_post;
@@ -44890,9 +44999,9 @@ int64_t o_f_codegen_jfield_ty(struct o_s_codegen_G* g, OxlStr sname, OxlStr fnam
     rt_defer_drain_to(_dmark);
     return (-1LL);
     }
-    struct o_ret_collections_map_get _r2483 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2484 = g->f_ck->f_structs; rt_borrow_read(_ba2484); __rc = o_f_collections_map_get(_ba2484, sname); rt_unborrow(_ba2484); __rc; });
-    int64_t si = _r2483.val;
-    int64_t err = _r2483.err;
+    struct o_ret_collections_map_get _r2494 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2495 = g->f_ck->f_structs; rt_borrow_read(_ba2495); __rc = o_f_collections_map_get(_ba2495, sname); rt_unborrow(_ba2495); __rc; });
+    int64_t si = _r2494.val;
+    int64_t err = _r2494.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
@@ -44918,10 +45027,10 @@ OxlStr o_f_codegen_jxlit(struct o_s_codegen_G* g, struct o_en_parser_Node* obj, 
     OxlStr init = rt_str_lit("");
     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val; OxlStr name = (*_ms).u.v5.f_name;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2485 = val; rt_borrow_read(_ba2485); __rc = o_f_codegen_jx(g, _ba2485); rt_unborrow(_ba2485); __rc; });
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val; OxlStr name = (*_ms).u.v5.f_name;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2496 = val; rt_borrow_read(_ba2496); __rc = o_f_codegen_jx(g, _ba2496); rt_unborrow(_ba2496); __rc; });
     int64_t ft = o_f_codegen_jfield_ty(g, path, name);
     if ((ft >= 0LL)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2486 = val; rt_borrow_read(_ba2486); __rc = o_f_codegen_jconv_v(g, _ba2486, v, ft); rt_unborrow(_ba2486); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2497 = val; rt_borrow_read(_ba2497); __rc = o_f_codegen_jconv_v(g, _ba2497, v, ft); rt_unborrow(_ba2497); __rc; });
     }
     if ((rt_len(init) > 0LL)) {
     init = rt_strcat(init, rt_str_lit(","));
@@ -45006,7 +45115,7 @@ OxlStr o_f_codegen_jxname(struct o_s_codegen_G* g, OxlStr n) {
     return rt_str_lit("false");
     }
     if ((g->f_inframe == 1LL)) {
-    int64_t s = ({ int64_t __rc; struct o_s_check_Env* _ba2487 = g->f_fsl; rt_borrow_read(_ba2487); __rc = o_f_codegen_genv_get(_ba2487, n); rt_unborrow(_ba2487); __rc; });
+    int64_t s = ({ int64_t __rc; struct o_s_check_Env* _ba2498 = g->f_fsl; rt_borrow_read(_ba2498); __rc = o_f_codegen_genv_get(_ba2498, n); rt_unborrow(_ba2498); __rc; });
     if ((s != (-1LL))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_str_lit("fr."), o_f_codegen_fslot_str(n, s));
@@ -45032,9 +45141,9 @@ OxlStr o_f_codegen_jxname(struct o_s_codegen_G* g, OxlStr n) {
     }
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, n); });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, qn); })) {
-    struct o_ret_collections_map_get _r2488 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2489 = g->f_ck->f_fns; rt_borrow_read(_ba2489); __rc = o_f_collections_map_get(_ba2489, qn); rt_unborrow(_ba2489); __rc; });
-    int64_t fi = _r2488.val;
-    int64_t err = _r2488.err;
+    struct o_ret_collections_map_get _r2499 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2500 = g->f_ck->f_fns; rt_borrow_read(_ba2500); __rc = o_f_collections_map_get(_ba2500, qn); rt_unborrow(_ba2500); __rc; });
+    int64_t fi = _r2499.val;
+    int64_t err = _r2499.err;
     if ((err == 0)) {
     if (((!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, qn); })) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_retk != 2LL))) {
     rt_defer_drain_to(_dmark);
@@ -45325,7 +45434,7 @@ struct o_s_codegen_GArm o_f_codegen_jarm(struct o_s_codegen_G* g, struct o_en_pa
     return r;
     }
     if ((k == 36LL)) {
-    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     OxlStr lv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2490 = v; rt_borrow_read(_ba2490); __rc = o_f_codegen_jx(g, _ba2490); rt_unborrow(_ba2490); __rc; });
+    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     OxlStr lv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2501 = v; rt_borrow_read(_ba2501); __rc = o_f_codegen_jx(g, _ba2501); rt_unborrow(_ba2501); __rc; });
     if ((o_f_codegen_tyk(g, o_f_codegen_gdt(g, st)) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_str }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     r.f_has = 1LL;
     r.f_cond = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt.rt_streq("), acc), rt_str_lit(", ")), lv), rt_str_lit(")"));
@@ -45354,9 +45463,9 @@ struct o_s_codegen_GArm o_f_codegen_jarm(struct o_s_codegen_G* g, struct o_en_pa
     rt_defer_drain_to(_dmark);
     return r;
     }
-    struct o_ret_collections_map_get _r2491 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2492 = g->f_ck->f_structs; rt_borrow_read(_ba2492); __rc = o_f_collections_map_get(_ba2492, qpath); rt_unborrow(_ba2492); __rc; });
-    int64_t si = _r2491.val;
-    int64_t err = _r2491.err;
+    struct o_ret_collections_map_get _r2502 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2503 = g->f_ck->f_structs; rt_borrow_read(_ba2503); __rc = o_f_collections_map_get(_ba2503, qpath); rt_unborrow(_ba2503); __rc; });
+    int64_t si = _r2502.val;
+    int64_t err = _r2502.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return r;
@@ -45407,7 +45516,7 @@ OxlStr o_f_codegen_jmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scru
     int first = 1;
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2493 = pat; rt_borrow_read(_ba2493); __rc = o_f_codegen_jarm(g, _ba2493, acc, st); rt_unborrow(_ba2493); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2504 = pat; rt_borrow_read(_ba2504); __rc = o_f_codegen_jarm(g, _ba2504, acc, st); rt_unborrow(_ba2504); __rc; });
     if ((ga.f_has == 1LL)) {
     if (first) {
     o = rt_strcat(rt_strcat(rt_strcat(o, rt_str_lit("if (")), ga.f_cond), rt_str_lit(") { "));
@@ -45432,14 +45541,14 @@ OxlStr o_f_codegen_jmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scru
     o_f_codegen_wpush(g);
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* li = items;
     while ((li != 0)) {
-    ({ struct o_en_parser_Node* _ba2494 = li->f_v; rt_borrow_read(_ba2494); o_f_codegen_js(g, _ba2494); rt_unborrow(_ba2494); });
+    ({ struct o_en_parser_Node* _ba2505 = li->f_v; rt_borrow_read(_ba2505); o_f_codegen_js(g, _ba2505); rt_unborrow(_ba2505); });
     li = li->f_next;
     }
 } else { } });
     o_f_codegen_wpop(g);
     o = rt_strcat(o, o_f_codegen_wjoin(g->f_wlast));
     } else     if ((body != 0)) {
-    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2495 = body; rt_borrow_read(_ba2495); __rc = o_f_codegen_jx(g, _ba2495); rt_unborrow(_ba2495); __rc; });
+    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2506 = body; rt_borrow_read(_ba2506); __rc = o_f_codegen_jx(g, _ba2506); rt_unborrow(_ba2506); __rc; });
     if (valued) {
     o = rt_strcat(rt_strcat(rt_strcat(o, rt_str_lit("_mr = ")), bv), rt_str_lit("; "));
     } else {
@@ -45470,7 +45579,7 @@ void o_f_codegen_jmatch_stmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s
     int first = 1;
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2496 = pat; rt_borrow_read(_ba2496); __rc = o_f_codegen_jarm(g, _ba2496, acc, st); rt_unborrow(_ba2496); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2507 = pat; rt_borrow_read(_ba2507); __rc = o_f_codegen_jarm(g, _ba2507, acc, st); rt_unborrow(_ba2507); __rc; });
     if ((ga.f_has == 1LL)) {
     if (first) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      if ("), ga.f_cond), rt_str_lit(") {")));
@@ -45492,12 +45601,12 @@ void o_f_codegen_jmatch_stmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s
     pb = pb->f_next;
     }
     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba2497 = body; rt_borrow_read(_ba2497); o_f_codegen_jblk(g, _ba2497); rt_unborrow(_ba2497); });
+    ({ struct o_en_parser_Node* _ba2508 = body; rt_borrow_read(_ba2508); o_f_codegen_jblk(g, _ba2508); rt_unborrow(_ba2508); });
     } else     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 32LL))) {
-    ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2498 = e; rt_borrow_read(_ba2498); struct o_s_parser_NList* _ba2499 = arms; rt_borrow_read(_ba2499); o_f_codegen_jmatch_stmt(g, _ba2498, _ba2499); rt_unborrow(_ba2498); rt_unborrow(_ba2499); });
+    ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2509 = e; rt_borrow_read(_ba2509); struct o_s_parser_NList* _ba2510 = arms; rt_borrow_read(_ba2510); o_f_codegen_jmatch_stmt(g, _ba2509, _ba2510); rt_unborrow(_ba2509); rt_unborrow(_ba2510); });
 } else { } });
     } else     if ((body != 0)) {
-    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2500 = body; rt_borrow_read(_ba2500); __rc = o_f_codegen_jx(g, _ba2500); rt_unborrow(_ba2500); __rc; });
+    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2511 = body; rt_borrow_read(_ba2511); __rc = o_f_codegen_jx(g, _ba2511); rt_unborrow(_ba2511); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      ("), bv), rt_str_lit(");")));
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
@@ -45514,7 +45623,7 @@ OxlStr o_f_codegen_jclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     struct o_s_codegen_GS* sc = ({ struct o_s_codegen_GS *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GS)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GS)); _nb; });
     sc->f_l = 0;
     sc->f_binds = 0;
-    ({ struct o_s_codegen_GS* _ba2501 = sc; rt_borrow_mut(_ba2501); o_f_codegen_gscan_b(g, _ba2501, body); rt_unborrow(_ba2501); });
+    ({ struct o_s_codegen_GS* _ba2512 = sc; rt_borrow_mut(_ba2512); o_f_codegen_gscan_b(g, _ba2512, body); rt_unborrow(_ba2512); });
     struct o_s_codegen_GBnd* caps = 0;
     struct o_s_check_SList* u = sc->f_l;
     while ((u != 0)) {
@@ -45528,7 +45637,7 @@ OxlStr o_f_codegen_jclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     }
     int64_t t = o_f_codegen_gx_lookup(g, n);
     if ((t >= 0LL)) {
-    if ((o_f_codegen_g_local(g, n) && (!({ int __rc; struct o_s_codegen_GBnd* _ba2502 = caps; rt_borrow_read(_ba2502); __rc = o_f_codegen_gbnd_has(_ba2502, n); rt_unborrow(_ba2502); __rc; })))) {
+    if ((o_f_codegen_g_local(g, n) && (!({ int __rc; struct o_s_codegen_GBnd* _ba2513 = caps; rt_borrow_read(_ba2513); __rc = o_f_codegen_gbnd_has(_ba2513, n); rt_unborrow(_ba2513); __rc; })))) {
     caps = o_f_codegen_gbnd(n, rt_str_lit(""), t, caps);
     }
     break;
@@ -45556,7 +45665,7 @@ OxlStr o_f_codegen_jclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_benv); });
     struct o_s_parser_NList* pl2 = params;
     while ((pl2 != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl2->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2503 = ty; rt_borrow_read(_ba2503); __rc = o_f_codegen_gty(g, _ba2503); rt_unborrow(_ba2503); __rc; })); });
+    ({ struct o_en_parser_Node* _ms = pl2->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2514 = ty; rt_borrow_read(_ba2514); __rc = o_f_codegen_gty(g, _ba2514); rt_unborrow(_ba2514); __rc; })); });
 } else { } });
     pl2 = pl2->f_next;
     }
@@ -45719,7 +45828,7 @@ OxlStr o_f_codegen_jbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     return rt_strcat(rt_strcat(rt_str_lit("rt.rt_argv("), a0), rt_str_lit(")"));
     }
     if (((rt_streq(name, rt_str_lit("len"))) && (args != 0))) {
-    int64_t at = ({ int64_t __rc; struct o_en_parser_Node* _ba2504 = args->f_v; rt_borrow_read(_ba2504); __rc = o_f_codegen_xty(g, _ba2504); rt_unborrow(_ba2504); __rc; });
+    int64_t at = ({ int64_t __rc; struct o_en_parser_Node* _ba2515 = args->f_v; rt_borrow_read(_ba2515); __rc = o_f_codegen_xty(g, _ba2515); rt_unborrow(_ba2515); __rc; });
     if (((o_f_codegen_tyk(g, at) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) && (o_f_codegen_tyk(g, o_f_codegen_gdt(g, at)) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("rt.rt_len("), a0), rt_str_lit(".v)"));
@@ -45805,7 +45914,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al2 != 0)) {
     OxlStr v = av2->f_v;
     if ((il2 != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2505 = al2->f_v; rt_borrow_read(_ba2505); __rc = o_f_codegen_jconv_v(g, _ba2505, v, il2->f_v); rt_unborrow(_ba2505); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2516 = al2->f_v; rt_borrow_read(_ba2516); __rc = o_f_codegen_jconv_v(g, _ba2516, v, il2->f_v); rt_unborrow(_ba2516); __rc; });
     il2 = il2->f_next;
     }
     if ((!first)) {
@@ -45829,9 +45938,9 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if (ev.f_ok) {
     OxlStr pf = rt_str_lit("");
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, qn); })) {
-    struct o_ret_collections_map_get _r2506 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2507 = g->f_ck->f_structs; rt_borrow_read(_ba2507); __rc = o_f_collections_map_get(_ba2507, qn); rt_unborrow(_ba2507); __rc; });
-    int64_t si = _r2506.val;
-    int64_t err = _r2506.err;
+    struct o_ret_collections_map_get _r2517 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2518 = g->f_ck->f_structs; rt_borrow_read(_ba2518); __rc = o_f_collections_map_get(_ba2518, qn); rt_unborrow(_ba2518); __rc; });
+    int64_t si = _r2517.val;
+    int64_t err = _r2517.err;
     if ((err == 0)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     int64_t i = 0LL;
@@ -45839,7 +45948,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if ((i > 0LL)) {
     pf = rt_strcat(pf, rt_str_lit(","));
     }
-    pf = rt_strcat(rt_strcat(rt_strcat(rt_strcat(pf, rt_str_lit("f_")), fl->f_v->f_n), rt_str_lit(":")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2508 = argvs; rt_borrow_read(_ba2508); __rc = o_f_codegen_gav_at(_ba2508, i); rt_unborrow(_ba2508); __rc; }));
+    pf = rt_strcat(rt_strcat(rt_strcat(rt_strcat(pf, rt_str_lit("f_")), fl->f_v->f_n), rt_str_lit(":")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2519 = argvs; rt_borrow_read(_ba2519); __rc = o_f_codegen_gav_at(_ba2519, i); rt_unborrow(_ba2519); __rc; }));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     fl = fl->f_next;
     }
@@ -45850,10 +45959,10 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     if (((args == 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, f); }) == 9LL))) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     if ((rt_streq(name, rt_str_lit("kind")))) {
-    int64_t ot = ({ int64_t __rc; struct o_en_parser_Node* _ba2509 = obj; rt_borrow_read(_ba2509); __rc = o_f_codegen_xty(g, _ba2509); rt_unborrow(_ba2509); __rc; });
+    int64_t ot = ({ int64_t __rc; struct o_en_parser_Node* _ba2520 = obj; rt_borrow_read(_ba2520); __rc = o_f_codegen_xty(g, _ba2520); rt_unborrow(_ba2520); __rc; });
     if (((((o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     rt_defer_drain_to(_dmark);
-    return rt_strcat(rt_strcat(rt_str_lit("rt.rt_to_int(("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2510 = obj; rt_borrow_read(_ba2510); __rc = o_f_codegen_jx(g, _ba2510); rt_unborrow(_ba2510); __rc; })), rt_str_lit(").tag)"));
+    return rt_strcat(rt_strcat(rt_str_lit("rt.rt_to_int(("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2521 = obj; rt_borrow_read(_ba2521); __rc = o_f_codegen_jx(g, _ba2521); rt_unborrow(_ba2521); __rc; })), rt_str_lit(").tag)"));
     }
     }
 } else { } });
@@ -45865,7 +45974,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2511 = args->f_v; rt_borrow_read(_ba2511); __rc = o_f_codegen_xty(g, _ba2511); rt_unborrow(_ba2511); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2522 = args->f_v; rt_borrow_read(_ba2522); __rc = o_f_codegen_xty(g, _ba2522); rt_unborrow(_ba2522); __rc; }));
     }
     OxlStr sfx = rt_str_lit("i64");
     OxlStr a = a0;
@@ -45888,7 +45997,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2512 = args->f_v; rt_borrow_read(_ba2512); __rc = o_f_codegen_xty(g, _ba2512); rt_unborrow(_ba2512); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2523 = args->f_v; rt_borrow_read(_ba2523); __rc = o_f_codegen_xty(g, _ba2523); rt_unborrow(_ba2523); __rc; }));
     }
     if ((o_f_codegen_tyk(g, t) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
@@ -45918,7 +46027,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return o_f_codegen_jzero(g, nt);
     }
-    int64_t st2 = ({ int64_t __rc; struct o_en_parser_Node* _ba2513 = args->f_v; rt_borrow_read(_ba2513); __rc = o_f_codegen_xty(g, _ba2513); rt_unborrow(_ba2513); __rc; });
+    int64_t st2 = ({ int64_t __rc; struct o_en_parser_Node* _ba2524 = args->f_v; rt_borrow_read(_ba2524); __rc = o_f_codegen_xty(g, _ba2524); rt_unborrow(_ba2524); __rc; });
     if ((o_f_codegen_tyk(g, st2) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("rt.rt_slice_own("), argvs->f_v), rt_str_lit(")"));
@@ -45939,11 +46048,11 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, args->f_v); }) == 3LL)) {
-    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2514 = args->f_v; rt_borrow_read(_ba2514); __rc = o_f_codegen_gty(g, _ba2514); rt_unborrow(_ba2514); __rc; });
+    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2525 = args->f_v; rt_borrow_read(_ba2525); __rc = o_f_codegen_gty(g, _ba2525); rt_unborrow(_ba2525); __rc; });
     }
     OxlStr n = rt_str_lit("0n");
     if ((args->f_next != 0)) {
-    n = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2515 = argvs; rt_borrow_read(_ba2515); __rc = o_f_codegen_gav_at(_ba2515, 1LL); rt_unborrow(_ba2515); __rc; });
+    n = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2526 = argvs; rt_borrow_read(_ba2526); __rc = o_f_codegen_gav_at(_ba2526, 1LL); rt_unborrow(_ba2526); __rc; });
     }
     int64_t ek = o_f_codegen_tyk(g, o_f_codegen_gsub(g, et));
     if (((ek == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) && (o_f_codegen_tyk(g, o_f_codegen_tyi(g, o_f_codegen_gsub(g, et))) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_byte }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
@@ -45962,7 +46071,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("(() => { const _n = Number("), n), rt_str_lit("); const _a = new Array(_n); for (let _i = 0; _i < _n; _i++) _a[_i] = ")), o_f_codegen_jzero(g, et)), rt_str_lit("; return {a: _a, off: 0, len: _n, cap: _n}; })()"));
     }
     if (((rt_streq(qn, rt_str_lit("push"))) && (args != 0))) {
-    int64_t st = ({ int64_t __rc; struct o_en_parser_Node* _ba2516 = args->f_v; rt_borrow_read(_ba2516); __rc = o_f_codegen_xty(g, _ba2516); rt_unborrow(_ba2516); __rc; });
+    int64_t st = ({ int64_t __rc; struct o_en_parser_Node* _ba2527 = args->f_v; rt_borrow_read(_ba2527); __rc = o_f_codegen_xty(g, _ba2527); rt_unborrow(_ba2527); __rc; });
     int64_t el = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     int owned = 0;
     if ((o_f_codegen_tyk(g, st) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
@@ -45979,7 +46088,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if (owned) {
     sv = rt_strcat(sv, rt_str_lit(".v"));
     }
-    OxlStr v = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2517 = argvs; rt_borrow_read(_ba2517); __rc = o_f_codegen_gav_at(_ba2517, 1LL); rt_unborrow(_ba2517); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2528 = argvs; rt_borrow_read(_ba2528); __rc = o_f_codegen_gav_at(_ba2528, 1LL); rt_unborrow(_ba2528); __rc; });
     if ((o_f_codegen_tyk(g, el) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_byte }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt.rt_slice_push_b("), sv), rt_str_lit(", ")), v), rt_str_lit(")"));
@@ -45988,7 +46097,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     return rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt.rt_slice_push("), sv), rt_str_lit(", ")), v), rt_str_lit(")"));
     }
     if (((rt_streq(qn, rt_str_lit("len"))) && (args != 0))) {
-    int64_t at = ({ int64_t __rc; struct o_en_parser_Node* _ba2518 = args->f_v; rt_borrow_read(_ba2518); __rc = o_f_codegen_xty(g, _ba2518); rt_unborrow(_ba2518); __rc; });
+    int64_t at = ({ int64_t __rc; struct o_en_parser_Node* _ba2529 = args->f_v; rt_borrow_read(_ba2529); __rc = o_f_codegen_xty(g, _ba2529); rt_unborrow(_ba2529); __rc; });
     if (((o_f_codegen_tyk(g, at) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) && (o_f_codegen_tyk(g, o_f_codegen_gdt(g, at)) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("rt.rt_len("), argvs->f_v), rt_str_lit(".v)"));
@@ -45996,14 +46105,14 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_strcat(rt_str_lit("rt.rt_len("), argvs->f_v), rt_str_lit(")"));
     }
-    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2519 = argvs; rt_borrow_read(_ba2519); __rc = o_f_codegen_jbuiltin(g, qn, args, _ba2519); rt_unborrow(_ba2519); __rc; });
+    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2530 = argvs; rt_borrow_read(_ba2530); __rc = o_f_codegen_jbuiltin(g, qn, args, _ba2530); rt_unborrow(_ba2530); __rc; });
     if ((rt_len(b) > 0LL)) {
     rt_defer_drain_to(_dmark);
     return b;
     }
     struct o_s_codegen_GCP* cp = o_f_codegen_gcall_plan(g, f, args);
     if ((cp->f_k == 2LL)) {
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2520 = obj; rt_borrow_read(_ba2520); __rc = o_f_codegen_jx(g, _ba2520); rt_unborrow(_ba2520); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2531 = obj; rt_borrow_read(_ba2531); __rc = o_f_codegen_jx(g, _ba2531); rt_unborrow(_ba2531); __rc; });
     OxlStr argl = rt_str_lit("");
     OxlStr pre = rt_str_lit("");
     OxlStr post = rt_str_lit("");
@@ -46013,7 +46122,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al != 0)) {
     OxlStr v = av->f_v;
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2521 = al->f_v; rt_borrow_read(_ba2521); __rc = o_f_codegen_jarg_c(g, _ba2521, v, il->f_v, 0, 1LL); rt_unborrow(_ba2521); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2532 = al->f_v; rt_borrow_read(_ba2532); __rc = o_f_codegen_jarg_c(g, _ba2532, v, il->f_v, 0, 1LL); rt_unborrow(_ba2532); __rc; });
     v = o.f_v;
     pre = rt_strcat(pre, o.f_pre);
     post = rt_strcat(post, o.f_post);
@@ -46063,7 +46172,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(eq));
     if ((sig.f_typarams != 0)) {
     bind = o_f_codegen_gcall_bindf(g, fi, f, args, cp->f_dotted);
-    mangled = ({ OxlStr __rc; struct o_s_check_TPList* _ba2522 = sig.f_typarams; rt_borrow_read(_ba2522); struct o_s_collections_Map* _ba2523 = bind; rt_borrow_read(_ba2523); __rc = o_f_codegen_ginst_name(g, eq, _ba2522, _ba2523); rt_unborrow(_ba2522); rt_unborrow(_ba2523); __rc; });
+    mangled = ({ OxlStr __rc; struct o_s_check_TPList* _ba2533 = sig.f_typarams; rt_borrow_read(_ba2533); struct o_s_collections_Map* _ba2534 = bind; rt_borrow_read(_ba2534); __rc = o_f_codegen_ginst_name(g, eq, _ba2533, _ba2534); rt_unborrow(_ba2533); rt_unborrow(_ba2534); __rc; });
     callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(mangled));
     }
     }
@@ -46079,8 +46188,8 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     pt = o_f_codegen_gsub(g, pt);
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
-    c->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2525 = obj; rt_borrow_read(_ba2525); __rc = o_f_codegen_jadapt_v(g, _ba2525, ({ OxlStr __rc; struct o_en_parser_Node* _ba2524 = obj; rt_borrow_read(_ba2524); __rc = o_f_codegen_jx(g, _ba2524); rt_unborrow(_ba2524); __rc; }), pt); rt_unborrow(_ba2525); __rc; });
-    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2526 = obj; rt_borrow_read(_ba2526); __rc = o_f_codegen_xty(g, _ba2526); rt_unborrow(_ba2526); __rc; }));
+    c->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2536 = obj; rt_borrow_read(_ba2536); __rc = o_f_codegen_jadapt_v(g, _ba2536, ({ OxlStr __rc; struct o_en_parser_Node* _ba2535 = obj; rt_borrow_read(_ba2535); __rc = o_f_codegen_jx(g, _ba2535); rt_unborrow(_ba2535); __rc; }), pt); rt_unborrow(_ba2536); __rc; });
+    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2537 = obj; rt_borrow_read(_ba2537); __rc = o_f_codegen_xty(g, _ba2537); rt_unborrow(_ba2537); __rc; }));
     if ((o_f_codegen_tyk(g, raw) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     int64_t pk = o_f_codegen_tyk(g, pt);
     if (((pk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (pk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
@@ -46100,7 +46209,7 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al != 0)) {
     OxlStr v = av->f_v;
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2527 = al->f_v; rt_borrow_read(_ba2527); struct o_s_collections_Map* _ba2528 = bind; rt_borrow_read(_ba2528); __rc = o_f_codegen_jarg_c(g, _ba2527, v, il->f_v, _ba2528, 1LL); rt_unborrow(_ba2527); rt_unborrow(_ba2528); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2538 = al->f_v; rt_borrow_read(_ba2538); struct o_s_collections_Map* _ba2539 = bind; rt_borrow_read(_ba2539); __rc = o_f_codegen_jarg_c(g, _ba2538, v, il->f_v, _ba2539, 1LL); rt_unborrow(_ba2538); rt_unborrow(_ba2539); __rc; });
     v = o.f_v;
     pre = rt_strcat(pre, o.f_pre);
     post = rt_strcat(post, o.f_post);
@@ -46124,9 +46233,9 @@ OxlStr o_f_codegen_jcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     rt1 = o_f_codegen_gsub(g, rt1);
     if ((sig.f_typarams != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2529 = sig.f_typarams; rt_borrow_read(_ba2529); __rc = o_f_codegen_ginst_queue(g, eq, _ba2529, bind); rt_unborrow(_ba2529); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2540 = sig.f_typarams; rt_borrow_read(_ba2540); __rc = o_f_codegen_ginst_queue(g, eq, _ba2540, bind); rt_unborrow(_ba2540); __rc; });
     }
-    OxlStr inner = rt_strcat(rt_strcat(rt_strcat(callee, rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2530 = coerced; rt_borrow_read(_ba2530); __rc = o_f_codegen_gav_join(_ba2530); rt_unborrow(_ba2530); __rc; })), rt_str_lit(")"));
+    OxlStr inner = rt_strcat(rt_strcat(rt_strcat(callee, rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2541 = coerced; rt_borrow_read(_ba2541); __rc = o_f_codegen_gav_join(_ba2541); rt_unborrow(_ba2541); __rc; })), rt_str_lit(")"));
     if ((sig.f_is_extern != 0LL)) {
     if ((sig.f_retk == 1LL)) {
     inner = o_f_codegen_jffi_ret(g, inner, rt1);
@@ -46178,9 +46287,9 @@ void o_f_codegen_jdefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     al = al->f_next;
     } else {
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2531 = al->f_v; rt_borrow_read(_ba2531); __rc = o_f_codegen_xty(g, _ba2531); rt_unborrow(_ba2531); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2542 = al->f_v; rt_borrow_read(_ba2542); __rc = o_f_codegen_xty(g, _ba2542); rt_unborrow(_ba2542); __rc; });
     OxlStr an = rt_strcat(rt_strcat(rt_strcat(rt_str_lit("$da"), rt_itoa(di)), rt_str_lit("_")), rt_itoa(i));
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2532 = al->f_v; rt_borrow_read(_ba2532); __rc = o_f_codegen_jx(g, _ba2532); rt_unborrow(_ba2532); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2543 = al->f_v; rt_borrow_read(_ba2543); __rc = o_f_codegen_jx(g, _ba2543); rt_unborrow(_ba2543); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    const "), an), rt_str_lit(" = ")), v), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, an, t); });
     nargs = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_parser_ncons }; ((struct o_s_parser_NList* (*)(void*, struct o_en_parser_Node*, struct o_s_parser_NList*))_fv.fp)(_fv.env, ({ struct o_en_parser_Node *_nb = rt_alloc_own(sizeof(struct o_en_parser_Node)); *_nb = ((struct o_en_parser_Node){ .tag = 3, .u.v3 = (struct o_s_parser_Node_Name){ .f_n = an, .f_lo = 0LL, .f_hi = 0LL } }); _nb; }), nargs); });
@@ -46195,7 +46304,7 @@ void o_f_codegen_jdefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
 } else {     rewritten = call;
 } });
     o_f_codegen_wpush(g);
-    OxlStr v2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2533 = rewritten; rt_borrow_read(_ba2533); __rc = o_f_codegen_jx(g, _ba2533); rt_unborrow(_ba2533); __rc; });
+    OxlStr v2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2544 = rewritten; rt_borrow_read(_ba2544); __rc = o_f_codegen_jx(g, _ba2544); rt_unborrow(_ba2544); __rc; });
     o_f_codegen_wpop(g);
     OxlStr cbody = o_f_codegen_wjoin(g->f_wlast);
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    rt.rt_defer_push(() => { "), cbody), rt_str_lit("(")), v2), rt_str_lit("); });")));
@@ -46210,7 +46319,7 @@ void o_f_codegen_jblk(struct o_s_codegen_G* g, struct o_en_parser_Node* body) {
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2534 = l->f_v; rt_borrow_read(_ba2534); o_f_codegen_js(g, _ba2534); rt_unborrow(_ba2534); });
+    ({ struct o_en_parser_Node* _ba2545 = l->f_v; rt_borrow_read(_ba2545); o_f_codegen_js(g, _ba2545); rt_unborrow(_ba2545); });
     l = l->f_next;
     }
 } else { } });
@@ -46253,94 +46362,94 @@ void o_f_codegen_js(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2535 = ty; rt_borrow_read(_ba2535); __rc = o_f_codegen_gty(g, _ba2535); rt_unborrow(_ba2535); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2546 = ty; rt_borrow_read(_ba2546); __rc = o_f_codegen_gty(g, _ba2546); rt_unborrow(_ba2546); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2536 = init; rt_borrow_read(_ba2536); __rc = o_f_codegen_xty(g, _ba2536); rt_unborrow(_ba2536); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2547 = init; rt_borrow_read(_ba2547); __rc = o_f_codegen_xty(g, _ba2547); rt_unborrow(_ba2547); __rc; });
     }
     OxlStr v = o_f_codegen_jzero(g, t);
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2537 = init; rt_borrow_read(_ba2537); __rc = o_f_codegen_jx(g, _ba2537); rt_unborrow(_ba2537); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2548 = init; rt_borrow_read(_ba2548); __rc = o_f_codegen_jx(g, _ba2548); rt_unborrow(_ba2548); __rc; });
     }
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2538 = init; rt_borrow_read(_ba2538); __rc = o_f_codegen_jconv_v(g, _ba2538, v, t); rt_unborrow(_ba2538); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2549 = init; rt_borrow_read(_ba2549); __rc = o_f_codegen_jconv_v(g, _ba2549, v, t); rt_unborrow(_ba2549); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    let "), o_f_codegen_jname(name)), rt_str_lit(" = ")), v), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2539 = init; rt_borrow_read(_ba2539); __rc = o_f_codegen_xty(g, _ba2539); rt_unborrow(_ba2539); __rc; });
+} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2550 = init; rt_borrow_read(_ba2550); __rc = o_f_codegen_xty(g, _ba2550); rt_unborrow(_ba2550); __rc; });
     OxlStr v = o_f_codegen_jzero(g, t);
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2540 = init; rt_borrow_read(_ba2540); __rc = o_f_codegen_jx(g, _ba2540); rt_unborrow(_ba2540); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2551 = init; rt_borrow_read(_ba2551); __rc = o_f_codegen_jx(g, _ba2551); rt_unborrow(_ba2551); __rc; });
     }
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2541 = init; rt_borrow_read(_ba2541); __rc = o_f_codegen_jconv_v(g, _ba2541, v, t); rt_unborrow(_ba2541); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2552 = init; rt_borrow_read(_ba2552); __rc = o_f_codegen_jconv_v(g, _ba2552, v, t); rt_unborrow(_ba2552); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    let "), o_f_codegen_jname(name)), rt_str_lit(" = ")), v), rt_str_lit(";")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     ({ struct o_en_parser_Node* _ba2542 = call; rt_borrow_read(_ba2542); o_f_codegen_jlet2(g, names, _ba2542); rt_unborrow(_ba2542); });
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2543 = val; rt_borrow_read(_ba2543); __rc = o_f_codegen_jx(g, _ba2543); rt_unborrow(_ba2543); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2545 = val; rt_borrow_read(_ba2545); __rc = o_f_codegen_jconv_v(g, _ba2545, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2544 = target; rt_borrow_read(_ba2544); __rc = o_f_codegen_xty(g, _ba2544); rt_unborrow(_ba2544); __rc; })); rt_unborrow(_ba2545); __rc; });
-    ({ struct o_en_parser_Node* _ms = target; if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    rt.rt_sidx_set("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2546 = obj; rt_borrow_read(_ba2546); __rc = o_f_codegen_jxslice_val(g, _ba2546); rt_unborrow(_ba2546); __rc; })), rt_str_lit(", ")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2547 = idx; rt_borrow_read(_ba2547); __rc = o_f_codegen_jx(g, _ba2547); rt_unborrow(_ba2547); __rc; })), rt_str_lit(", ")), v), rt_str_lit(");")));
+} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     ({ struct o_en_parser_Node* _ba2553 = call; rt_borrow_read(_ba2553); o_f_codegen_jlet2(g, names, _ba2553); rt_unborrow(_ba2553); });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2554 = val; rt_borrow_read(_ba2554); __rc = o_f_codegen_jx(g, _ba2554); rt_unborrow(_ba2554); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2556 = val; rt_borrow_read(_ba2556); __rc = o_f_codegen_jconv_v(g, _ba2556, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2555 = target; rt_borrow_read(_ba2555); __rc = o_f_codegen_xty(g, _ba2555); rt_unborrow(_ba2555); __rc; })); rt_unborrow(_ba2556); __rc; });
+    ({ struct o_en_parser_Node* _ms = target; if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    rt.rt_sidx_set("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2557 = obj; rt_borrow_read(_ba2557); __rc = o_f_codegen_jxslice_val(g, _ba2557); rt_unborrow(_ba2557); __rc; })), rt_str_lit(", ")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2558 = idx; rt_borrow_read(_ba2558); __rc = o_f_codegen_jx(g, _ba2558); rt_unborrow(_ba2558); __rc; })), rt_str_lit(", ")), v), rt_str_lit(");")));
     rt_defer_drain_to(_dmark);
     return;
 } else { } });
-    OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2548 = target; rt_borrow_read(_ba2548); __rc = o_f_codegen_jx(g, _ba2548); rt_unborrow(_ba2548); __rc; });
+    OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2559 = target; rt_borrow_read(_ba2559); __rc = o_f_codegen_jx(g, _ba2559); rt_unborrow(_ba2559); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), t), rt_str_lit(" = ")), v), rt_str_lit(";")));
 } else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, e); }) == 32LL)) {
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2549 = e; rt_borrow_read(_ba2549); struct o_s_parser_NList* _ba2550 = arms; rt_borrow_read(_ba2550); o_f_codegen_jmatch_stmt(g, _ba2549, _ba2550); rt_unborrow(_ba2549); rt_unborrow(_ba2550); });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2560 = e; rt_borrow_read(_ba2560); struct o_s_parser_NList* _ba2561 = arms; rt_borrow_read(_ba2561); o_f_codegen_jmatch_stmt(g, _ba2560, _ba2561); rt_unborrow(_ba2560); rt_unborrow(_ba2561); });
     rt_defer_drain_to(_dmark);
     return;
 } else { } });
     }
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2551 = e; rt_borrow_read(_ba2551); __rc = o_f_codegen_jx(g, _ba2551); rt_unborrow(_ba2551); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2562 = e; rt_borrow_read(_ba2562); __rc = o_f_codegen_jx(g, _ba2562); rt_unborrow(_ba2562); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    ("), v), rt_str_lit(");")));
 } else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     o_f_codegen_jdefer(g, call);
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     o_f_codegen_jdefers(g);
     if ((vals == 0)) {
     o_f_codegen_wln(g, rt_str_lit("    return;"));
     } else     if (((g->f_retk == 2LL) && (vals->f_next != 0))) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2552 = vals->f_v; rt_borrow_read(_ba2552); __rc = o_f_codegen_jx(g, _ba2552); rt_unborrow(_ba2552); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2553 = vals->f_v; rt_borrow_read(_ba2553); __rc = o_f_codegen_jconv_v(g, _ba2553, v, g->f_cret); rt_unborrow(_ba2553); __rc; });
-    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2554 = vals->f_next->f_v; rt_borrow_read(_ba2554); __rc = o_f_codegen_jx(g, _ba2554); rt_unborrow(_ba2554); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2563 = vals->f_v; rt_borrow_read(_ba2563); __rc = o_f_codegen_jx(g, _ba2563); rt_unborrow(_ba2563); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2564 = vals->f_v; rt_borrow_read(_ba2564); __rc = o_f_codegen_jconv_v(g, _ba2564, v, g->f_cret); rt_unborrow(_ba2564); __rc; });
+    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2565 = vals->f_next->f_v; rt_borrow_read(_ba2565); __rc = o_f_codegen_jx(g, _ba2565); rt_unborrow(_ba2565); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    return {val: "), v), rt_str_lit(", err: ")), e2), rt_str_lit("};")));
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2555 = vals->f_v; rt_borrow_read(_ba2555); __rc = o_f_codegen_jx(g, _ba2555); rt_unborrow(_ba2555); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2566 = vals->f_v; rt_borrow_read(_ba2566); __rc = o_f_codegen_jx(g, _ba2566); rt_unborrow(_ba2566); __rc; });
     if ((g->f_retk == 2LL)) {
-    struct o_s_codegen_GPair pr = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2556 = vals->f_v; rt_borrow_read(_ba2556); __rc = o_f_codegen_gpair_info(g, _ba2556); rt_unborrow(_ba2556); __rc; });
+    struct o_s_codegen_GPair pr = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2567 = vals->f_v; rt_borrow_read(_ba2567); __rc = o_f_codegen_gpair_info(g, _ba2567); rt_unborrow(_ba2567); __rc; });
     if (((pr.f_vt >= 0LL) && (pr.f_vt != o_f_codegen_gsub(g, g->f_cret)))) {
     int64_t n = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
-    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2557 = vals->f_v; rt_borrow_read(_ba2557); __rc = o_f_codegen_jconv_v(g, _ba2557, rt_strcat(rt_strcat(rt_str_lit("_fw"), rt_itoa(n)), rt_str_lit(".val")), g->f_cret); rt_unborrow(_ba2557); __rc; });
+    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2568 = vals->f_v; rt_borrow_read(_ba2568); __rc = o_f_codegen_jconv_v(g, _ba2568, rt_strcat(rt_strcat(rt_str_lit("_fw"), rt_itoa(n)), rt_str_lit(".val")), g->f_cret); rt_unborrow(_ba2568); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _fw"), rt_itoa(n)), rt_str_lit(" = ")), v), rt_str_lit(";")));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      return {val: "), cv), rt_str_lit(", err: _fw")), rt_itoa(n)), rt_str_lit(".err}; }")));
     rt_defer_drain_to(_dmark);
     return;
     }
     }
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2558 = vals->f_v; rt_borrow_read(_ba2558); __rc = o_f_codegen_jconv_v(g, _ba2558, v, g->f_cret); rt_unborrow(_ba2558); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2569 = vals->f_v; rt_borrow_read(_ba2569); __rc = o_f_codegen_jconv_v(g, _ba2569, v, g->f_cret); rt_unborrow(_ba2569); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    return "), v), rt_str_lit(";")));
     }
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2559 = cond; rt_borrow_read(_ba2559); __rc = o_f_codegen_jx(g, _ba2559); rt_unborrow(_ba2559); __rc; });
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2570 = cond; rt_borrow_read(_ba2570); __rc = o_f_codegen_jx(g, _ba2570); rt_unborrow(_ba2570); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    if ("), c), rt_str_lit(") {")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2560 = then; rt_borrow_read(_ba2560); o_f_codegen_jblk(g, _ba2560); rt_unborrow(_ba2560); });
+    ({ struct o_en_parser_Node* _ba2571 = then; rt_borrow_read(_ba2571); o_f_codegen_jblk(g, _ba2571); rt_unborrow(_ba2571); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     if ((els == 0)) {
     o_f_codegen_wln(g, rt_str_lit("    }"));
     } else     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL)) {
     o_f_codegen_wln(g, rt_str_lit("    } else {"));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2561 = els; rt_borrow_read(_ba2561); o_f_codegen_jblk(g, _ba2561); rt_unborrow(_ba2561); });
+    ({ struct o_en_parser_Node* _ba2572 = els; rt_borrow_read(_ba2572); o_f_codegen_jblk(g, _ba2572); rt_unborrow(_ba2572); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("    }"));
     } else {
     o_f_codegen_wl(g, rt_str_lit("    } else "));
-    ({ struct o_en_parser_Node* _ba2562 = els; rt_borrow_read(_ba2562); o_f_codegen_js(g, _ba2562); rt_unborrow(_ba2562); });
+    ({ struct o_en_parser_Node* _ba2573 = els; rt_borrow_read(_ba2573); o_f_codegen_js(g, _ba2573); rt_unborrow(_ba2573); });
     }
 } else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body; struct o_en_parser_Node* cond = (*_ms).u.v26.f_cond;     if ((cond == 0)) {
     o_f_codegen_wln(g, rt_str_lit("    for (;;) {"));
     } else {
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2563 = cond; rt_borrow_read(_ba2563); __rc = o_f_codegen_jx(g, _ba2563); rt_unborrow(_ba2563); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2574 = cond; rt_borrow_read(_ba2574); __rc = o_f_codegen_jx(g, _ba2574); rt_unborrow(_ba2574); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    while ("), c), rt_str_lit(") {")));
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2564 = body; rt_borrow_read(_ba2564); o_f_codegen_jblk(g, _ba2564); rt_unborrow(_ba2564); });
+    ({ struct o_en_parser_Node* _ba2575 = body; rt_borrow_read(_ba2575); o_f_codegen_jblk(g, _ba2575); rt_unborrow(_ba2575); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("    }"));
 } else if ((*_ms).tag == 15) {     o_f_codegen_wln(g, rt_str_lit("    break;"));
@@ -46349,23 +46458,23 @@ void o_f_codegen_js(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_scopen = ((int64_t)((uint64_t)(g->f_scopen) + (uint64_t)(1LL)));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _sc"), rt_itoa(id)), rt_str_lit(" = rt.rt_scope_make(); rt.rt_scope_enter(_sc")), rt_itoa(id)), rt_str_lit(");")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2565 = body; rt_borrow_read(_ba2565); o_f_codegen_jblk(g, _ba2565); rt_unborrow(_ba2565); });
+    ({ struct o_en_parser_Node* _ba2576 = body; rt_borrow_read(_ba2576); o_f_codegen_jblk(g, _ba2576); rt_unborrow(_ba2576); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      rt.rt_scope_leave(_sc"), rt_itoa(id)), rt_str_lit("); }")));
-} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2566 = e; rt_borrow_read(_ba2566); o_f_codegen_jspawn(g, 0, _ba2566, 0); rt_unborrow(_ba2566); });
-} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2567 = e; rt_borrow_read(_ba2567); o_f_codegen_jspawn(g, 0, _ba2567, 0); rt_unborrow(_ba2567); });
-} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2568 = sc; rt_borrow_read(_ba2568); struct o_en_parser_Node* _ba2569 = e; rt_borrow_read(_ba2569); o_f_codegen_jspawn(g, _ba2568, _ba2569, 0); rt_unborrow(_ba2568); rt_unborrow(_ba2569); });
-} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2570 = e; rt_borrow_read(_ba2570); o_f_codegen_jspawn(g, 0, _ba2570, 1); rt_unborrow(_ba2570); });
+} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2577 = e; rt_borrow_read(_ba2577); o_f_codegen_jspawn(g, 0, _ba2577, 0); rt_unborrow(_ba2577); });
+} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2578 = e; rt_borrow_read(_ba2578); o_f_codegen_jspawn(g, 0, _ba2578, 0); rt_unborrow(_ba2578); });
+} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2579 = sc; rt_borrow_read(_ba2579); struct o_en_parser_Node* _ba2580 = e; rt_borrow_read(_ba2580); o_f_codegen_jspawn(g, _ba2579, _ba2580, 0); rt_unborrow(_ba2579); rt_unborrow(_ba2580); });
+} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2581 = e; rt_borrow_read(_ba2581); o_f_codegen_jspawn(g, 0, _ba2581, 1); rt_unborrow(_ba2581); });
 } else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     o_f_codegen_wln(g, rt_str_lit("    rt.rt_trap(21n);"));
 } else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
-    ({ struct o_en_parser_Node* _ba2571 = body; rt_borrow_read(_ba2571); o_f_codegen_jblk(g, _ba2571); rt_unborrow(_ba2571); });
+    ({ struct o_en_parser_Node* _ba2582 = body; rt_borrow_read(_ba2582); o_f_codegen_jblk(g, _ba2582); rt_unborrow(_ba2582); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2572 = l->f_v; rt_borrow_read(_ba2572); o_f_codegen_js(g, _ba2572); rt_unborrow(_ba2572); });
+    ({ struct o_en_parser_Node* _ba2583 = l->f_v; rt_borrow_read(_ba2583); o_f_codegen_js(g, _ba2583); rt_unborrow(_ba2583); });
     l = l->f_next;
     }
-} else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2573 = e; rt_borrow_read(_ba2573); struct o_s_parser_NList* _ba2574 = arms; rt_borrow_read(_ba2574); o_f_codegen_jmatch_stmt(g, _ba2573, _ba2574); rt_unborrow(_ba2573); rt_unborrow(_ba2574); });
+} else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2584 = e; rt_borrow_read(_ba2584); struct o_s_parser_NList* _ba2585 = arms; rt_borrow_read(_ba2585); o_f_codegen_jmatch_stmt(g, _ba2584, _ba2585); rt_unborrow(_ba2584); rt_unborrow(_ba2585); });
 } else { } });
     rt_defer_drain_to(_dmark);
 }
@@ -46444,9 +46553,9 @@ void o_f_codegen_jemvtab_one(struct o_s_codegen_G* g, struct o_s_codegen_GVU* vu
     OxlStr callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(fname));
     OxlStr ftag = fname;
     if ((sig.f_typarams != 0)) {
-    struct o_s_collections_Map* b2 = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2575 = m; rt_borrow_read(_ba2575); __rc = o_f_codegen_gvtab_bind(g, fi, _ba2575); rt_unborrow(_ba2575); __rc; });
+    struct o_s_collections_Map* b2 = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba2586 = m; rt_borrow_read(_ba2586); __rc = o_f_codegen_gvtab_bind(g, fi, _ba2586); rt_unborrow(_ba2586); __rc; });
     if ((b2 != 0)) {
-    ftag = ({ OxlStr __rc; struct o_s_check_TPList* _ba2576 = sig.f_typarams; rt_borrow_read(_ba2576); struct o_s_collections_Map* _ba2577 = b2; rt_borrow_read(_ba2577); __rc = o_f_codegen_ginst_name(g, fname, _ba2576, _ba2577); rt_unborrow(_ba2576); rt_unborrow(_ba2577); __rc; });
+    ftag = ({ OxlStr __rc; struct o_s_check_TPList* _ba2587 = sig.f_typarams; rt_borrow_read(_ba2587); struct o_s_collections_Map* _ba2588 = b2; rt_borrow_read(_ba2588); __rc = o_f_codegen_ginst_name(g, fname, _ba2587, _ba2588); rt_unborrow(_ba2587); rt_unborrow(_ba2588); __rc; });
     callee = rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(ftag));
     }
     }
@@ -46510,11 +46619,11 @@ void o_f_codegen_jemit_named_fn(struct o_s_codegen_G* g, int64_t i, OxlStr qn, O
     return;
     }
     g->f_cur = qn;
-    g->f_retk = ({ int64_t __rc; struct o_en_parser_Node* _ba2578 = ret; rt_borrow_read(_ba2578); __rc = o_f_codegen_gretdk(g, _ba2578); rt_unborrow(_ba2578); __rc; });
-    g->f_cret = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2579 = ret; rt_borrow_read(_ba2579); __rc = o_f_codegen_gret1(g, _ba2579); rt_unborrow(_ba2579); __rc; }));
+    g->f_retk = ({ int64_t __rc; struct o_en_parser_Node* _ba2589 = ret; rt_borrow_read(_ba2589); __rc = o_f_codegen_gretdk(g, _ba2589); rt_unborrow(_ba2589); __rc; });
+    g->f_cret = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2590 = ret; rt_borrow_read(_ba2590); __rc = o_f_codegen_gret1(g, _ba2590); rt_unborrow(_ba2590); __rc; }));
     g->f_defers = 0;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, base); })) {
-    ({ struct o_en_parser_Node* _ba2580 = recv; rt_borrow_read(_ba2580); struct o_s_parser_NList* _ba2581 = params; rt_borrow_read(_ba2581); struct o_en_parser_Node* _ba2582 = ret; rt_borrow_read(_ba2582); struct o_en_parser_Node* _ba2583 = body; rt_borrow_read(_ba2583); o_f_codegen_jframe(g, qn, _ba2580, _ba2581, _ba2582, _ba2583); rt_unborrow(_ba2580); rt_unborrow(_ba2581); rt_unborrow(_ba2582); rt_unborrow(_ba2583); });
+    ({ struct o_en_parser_Node* _ba2591 = recv; rt_borrow_read(_ba2591); struct o_s_parser_NList* _ba2592 = params; rt_borrow_read(_ba2592); struct o_en_parser_Node* _ba2593 = ret; rt_borrow_read(_ba2593); struct o_en_parser_Node* _ba2594 = body; rt_borrow_read(_ba2594); o_f_codegen_jframe(g, qn, _ba2591, _ba2592, _ba2593, _ba2594); rt_unborrow(_ba2591); rt_unborrow(_ba2592); rt_unborrow(_ba2593); rt_unborrow(_ba2594); });
     if ((rt_streq(qn, rt_str_lit("main")))) {
     g->f_maink = 1LL;
     }
@@ -46539,16 +46648,16 @@ void o_f_codegen_jemit_named_fn(struct o_s_codegen_G* g, int64_t i, OxlStr qn, O
     o_f_codegen_wln(g, rt_str_lit("    const _dmark = rt.rt_defer_mark();"));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2584 = ty; rt_borrow_read(_ba2584); __rc = o_f_codegen_gty(g, _ba2584); rt_unborrow(_ba2584); __rc; })); });
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2595 = ty; rt_borrow_read(_ba2595); __rc = o_f_codegen_gty(g, _ba2595); rt_unborrow(_ba2595); __rc; })); });
 } else { } });
     }
     struct o_s_parser_NList* pl2 = params;
     while ((pl2 != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl2->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2585 = ty; rt_borrow_read(_ba2585); __rc = o_f_codegen_gty(g, _ba2585); rt_unborrow(_ba2585); __rc; })); });
+    ({ struct o_en_parser_Node* _ms = pl2->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, ({ int64_t __rc; struct o_en_parser_Node* _ba2596 = ty; rt_borrow_read(_ba2596); __rc = o_f_codegen_gty(g, _ba2596); rt_unborrow(_ba2596); __rc; })); });
 } else { } });
     pl2 = pl2->f_next;
     }
-    ({ struct o_en_parser_Node* _ba2586 = body; rt_borrow_read(_ba2586); o_f_codegen_jblk(g, _ba2586); rt_unborrow(_ba2586); });
+    ({ struct o_en_parser_Node* _ba2597 = body; rt_borrow_read(_ba2597); o_f_codegen_jblk(g, _ba2597); rt_unborrow(_ba2597); });
     o_f_codegen_jdefers(g);
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_str_lit("}\n"));
@@ -46586,9 +46695,9 @@ void o_f_codegen_jfunc_inst(struct o_s_codegen_G* g, OxlStr iq, OxlStr im, struc
     o_f_codegen_gset_ctx(g, fi);
     int64_t si = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, iq); })) {
-    struct o_ret_collections_map_get _r2587 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2588 = g->f_ck->f_fns; rt_borrow_read(_ba2588); __rc = o_f_collections_map_get(_ba2588, iq); rt_unborrow(_ba2588); __rc; });
-    int64_t si2 = _r2587.val;
-    int64_t se = _r2587.err;
+    struct o_ret_collections_map_get _r2598 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2599 = g->f_ck->f_fns; rt_borrow_read(_ba2599); __rc = o_f_collections_map_get(_ba2599, iq); rt_unborrow(_ba2599); __rc; });
+    int64_t si2 = _r2598.val;
+    int64_t se = _r2598.err;
     if ((se == 0)) {
     si = si2;
     }
@@ -46687,11 +46796,11 @@ struct o_s_codegen_GAv* o_f_codegen_jav_ps(struct o_s_codegen_G* g, struct o_s_p
     struct o_s_check_IList* il = ps;
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2589 = al->f_v; rt_borrow_read(_ba2589); __rc = o_f_codegen_jx(g, _ba2589); rt_unborrow(_ba2589); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2600 = al->f_v; rt_borrow_read(_ba2600); __rc = o_f_codegen_jx(g, _ba2600); rt_unborrow(_ba2600); __rc; });
     OxlStr apre = rt_str_lit("");
     OxlStr apost = rt_str_lit("");
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2590 = al->f_v; rt_borrow_read(_ba2590); __rc = o_f_codegen_jarg_c(g, _ba2590, v, il->f_v, 0, 2LL); rt_unborrow(_ba2590); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2601 = al->f_v; rt_borrow_read(_ba2601); __rc = o_f_codegen_jarg_c(g, _ba2601, v, il->f_v, 0, 2LL); rt_unborrow(_ba2601); __rc; });
     v = o.f_v;
     apre = o.f_pre;
     apost = o.f_post;
@@ -46751,7 +46860,7 @@ void o_f_codegen_jfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     OxlStr cn = o_f_codegen_cname(name);
     struct o_s_codegen_GAv* argvs = 0;
     OxlStr bname = rt_str_lit("");
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2591 = f; rt_borrow_read(_ba2591); struct o_s_parser_NList* _ba2592 = args; rt_borrow_read(_ba2592); __rc = o_f_codegen_gcall_plan(g, _ba2591, _ba2592); rt_unborrow(_ba2591); rt_unborrow(_ba2592); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2602 = f; rt_borrow_read(_ba2602); struct o_s_parser_NList* _ba2603 = args; rt_borrow_read(_ba2603); __rc = o_f_codegen_gcall_plan(g, _ba2602, _ba2603); rt_unborrow(_ba2602); rt_unborrow(_ba2603); __rc; });
     bname = cp->f_q;
     int64_t fi = (-1LL);
     struct o_s_collections_Map* bind = 0;
@@ -46760,24 +46869,24 @@ void o_f_codegen_jfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     fi = o_f_codegen_gfn(g, cp->f_q);
     }
     if (((fi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2593 = f; rt_borrow_read(_ba2593); struct o_s_parser_NList* _ba2594 = args; rt_borrow_read(_ba2594); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2593, _ba2594, cp->f_dotted); rt_unborrow(_ba2593); rt_unborrow(_ba2594); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2604 = f; rt_borrow_read(_ba2604); struct o_s_parser_NList* _ba2605 = args; rt_borrow_read(_ba2605); __rc = o_f_codegen_gcall_bindf(g, fi, _ba2604, _ba2605, cp->f_dotted); rt_unborrow(_ba2604); rt_unborrow(_ba2605); __rc; });
     }
     if ((cp->f_dotted == 1LL)) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     rnode = obj;
 } else { } });
     }
-    argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2595 = args; rt_borrow_read(_ba2595); struct o_s_collections_Map* _ba2596 = bind; rt_borrow_read(_ba2596); __rc = o_f_codegen_jav_decl(g, _ba2595, fi, _ba2596, rnode, 1LL); rt_unborrow(_ba2595); rt_unborrow(_ba2596); __rc; });
+    argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2606 = args; rt_borrow_read(_ba2606); struct o_s_collections_Map* _ba2607 = bind; rt_borrow_read(_ba2607); __rc = o_f_codegen_jav_decl(g, _ba2606, fi, _ba2607, rnode, 1LL); rt_unborrow(_ba2606); rt_unborrow(_ba2607); __rc; });
 } else { } });
     if ((rt_len(bname) == 0LL)) {
     bname = name;
     }
     int64_t k = o_f_codegen_jfstate(g);
-    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2597 = argvs; rt_borrow_read(_ba2597); __rc = o_f_codegen_gav_borrows(_ba2597); rt_unborrow(_ba2597); __rc; });
+    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2608 = argvs; rt_borrow_read(_ba2608); __rc = o_f_codegen_gav_borrows(_ba2608); rt_unborrow(_ba2608); __rc; });
     if ((rt_len(bo.f_pre) > 0LL)) {
     o_f_codegen_wln(g, rt_strcat(rt_str_lit("    "), bo.f_pre));
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    { const _c"), rt_itoa(k)), rt_str_lit(" = {cur_scope: rt.rt_scope_current(), state: 0};")));
-    ({ struct o_s_codegen_GAv* _ba2598 = argvs; rt_borrow_read(_ba2598); o_f_codegen_jspawn_args(g, bname, rt_strcat(rt_str_lit("_c"), rt_itoa(k)), _ba2598); rt_unborrow(_ba2598); });
+    ({ struct o_s_codegen_GAv* _ba2609 = argvs; rt_borrow_read(_ba2609); o_f_codegen_jspawn_args(g, bname, rt_strcat(rt_str_lit("_c"), rt_itoa(k)), _ba2609); rt_unborrow(_ba2609); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      fr.child = _c"), rt_itoa(k)), rt_str_lit("; fr.state = ")), rt_itoa(k)), rt_str_lit("; }")));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    case "), rt_itoa(k)), rt_str_lit(":")));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      _p = o_poll_"), cn), rt_str_lit("(fr.child, t);")));
@@ -46810,17 +46919,17 @@ void o_f_codegen_jfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
 
 void o_f_codegen_jfsusp_vcall(struct o_s_codegen_G* g, struct o_en_parser_Node* call, int64_t dk, OxlStr da, OxlStr db, int64_t dt) {
     RtDefer *_dmark = rt_defer_mark();
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2599 = f; rt_borrow_read(_ba2599); struct o_s_parser_NList* _ba2600 = args; rt_borrow_read(_ba2600); __rc = o_f_codegen_gcall_plan(g, _ba2599, _ba2600); rt_unborrow(_ba2599); rt_unborrow(_ba2600); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2610 = f; rt_borrow_read(_ba2610); struct o_s_parser_NList* _ba2611 = args; rt_borrow_read(_ba2611); __rc = o_f_codegen_gcall_plan(g, _ba2610, _ba2611); rt_unborrow(_ba2610); rt_unborrow(_ba2611); __rc; });
     if ((cp->f_k != 2LL)) {
     rt_defer_drain_to(_dmark);
     return;
     }
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2601 = args; rt_borrow_read(_ba2601); struct o_s_check_IList* _ba2602 = cp->f_ps; rt_borrow_read(_ba2602); __rc = o_f_codegen_jav_ps(g, _ba2601, _ba2602); rt_unborrow(_ba2601); rt_unborrow(_ba2602); __rc; });
-    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2603 = argvs; rt_borrow_read(_ba2603); __rc = o_f_codegen_gav_borrows(_ba2603); rt_unborrow(_ba2603); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2612 = args; rt_borrow_read(_ba2612); struct o_s_check_IList* _ba2613 = cp->f_ps; rt_borrow_read(_ba2613); __rc = o_f_codegen_jav_ps(g, _ba2612, _ba2613); rt_unborrow(_ba2612); rt_unborrow(_ba2613); __rc; });
+    struct o_s_codegen_GArgOut bo = ({ struct o_s_codegen_GArgOut __rc; struct o_s_codegen_GAv* _ba2614 = argvs; rt_borrow_read(_ba2614); __rc = o_f_codegen_gav_borrows(_ba2614); rt_unborrow(_ba2614); __rc; });
     int64_t n = g->f_vsdn;
     g->f_vsdn = ((int64_t)((uint64_t)(g->f_vsdn) + (uint64_t)(1LL)));
     OxlStr ov = rt_str_lit("");
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2604 = obj; rt_borrow_read(_ba2604); __rc = o_f_codegen_jx(g, _ba2604); rt_unborrow(_ba2604); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2615 = obj; rt_borrow_read(_ba2615); __rc = o_f_codegen_jx(g, _ba2615); rt_unborrow(_ba2615); __rc; });
 } else { } });
     OxlStr argl = rt_str_lit("");
     struct o_s_codegen_GAv* av = argvs;
@@ -46875,30 +46984,30 @@ void o_f_codegen_jfsusp_leaf(struct o_s_codegen_G* g, OxlStr name, struct o_s_pa
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr.state = "), rt_itoa(k)), rt_str_lit(";")));
     OxlStr poll = rt_str_lit("");
     if ((rt_streq(name, rt_str_lit("recv")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_recv_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2605 = argvs; rt_borrow_read(_ba2605); __rc = o_f_codegen_gav_at(_ba2605, 0LL); rt_unborrow(_ba2605); __rc; })), rt_str_lit(", t)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_recv_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2616 = argvs; rt_borrow_read(_ba2616); __rc = o_f_codegen_gav_at(_ba2616, 0LL); rt_unborrow(_ba2616); __rc; })), rt_str_lit(", t)"));
     }
     if ((rt_streq(name, rt_str_lit("send")))) {
-    poll = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt.rt_send_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2606 = argvs; rt_borrow_read(_ba2606); __rc = o_f_codegen_gav_at(_ba2606, 0LL); rt_unborrow(_ba2606); __rc; })), rt_str_lit(", ")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2607 = argvs; rt_borrow_read(_ba2607); __rc = o_f_codegen_gav_at(_ba2607, 1LL); rt_unborrow(_ba2607); __rc; })), rt_str_lit(", t)"));
+    poll = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("rt.rt_send_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2617 = argvs; rt_borrow_read(_ba2617); __rc = o_f_codegen_gav_at(_ba2617, 0LL); rt_unborrow(_ba2617); __rc; })), rt_str_lit(", ")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2618 = argvs; rt_borrow_read(_ba2618); __rc = o_f_codegen_gav_at(_ba2618, 1LL); rt_unborrow(_ba2618); __rc; })), rt_str_lit(", t)"));
     }
     if ((rt_streq(name, rt_str_lit("sleep")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_sleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2608 = argvs; rt_borrow_read(_ba2608); __rc = o_f_codegen_gav_at(_ba2608, 0LL); rt_unborrow(_ba2608); __rc; })), rt_str_lit(", t)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_sleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2619 = argvs; rt_borrow_read(_ba2619); __rc = o_f_codegen_gav_at(_ba2619, 0LL); rt_unborrow(_ba2619); __rc; })), rt_str_lit(", t)"));
     }
     if ((rt_streq(name, rt_str_lit("msleep")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_msleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2609 = argvs; rt_borrow_read(_ba2609); __rc = o_f_codegen_gav_at(_ba2609, 0LL); rt_unborrow(_ba2609); __rc; })), rt_str_lit(", t)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_msleep_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2620 = argvs; rt_borrow_read(_ba2620); __rc = o_f_codegen_gav_at(_ba2620, 0LL); rt_unborrow(_ba2620); __rc; })), rt_str_lit(", t)"));
     }
     if ((rt_streq(name, rt_str_lit("sjoin")))) {
-    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_scope_join_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2610 = argvs; rt_borrow_read(_ba2610); __rc = o_f_codegen_gav_at(_ba2610, 0LL); rt_unborrow(_ba2610); __rc; })), rt_str_lit(", t)"));
+    poll = rt_strcat(rt_strcat(rt_str_lit("rt.rt_scope_join_poll("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2621 = argvs; rt_borrow_read(_ba2621); __rc = o_f_codegen_gav_at(_ba2621, 0LL); rt_unborrow(_ba2621); __rc; })), rt_str_lit(", t)"));
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    _p = "), poll), rt_str_lit(";")));
     o_f_codegen_wln(g, rt_str_lit("    if (_p === rt.RT_PENDING) { fr.cur_scope = rt.rt_scope_current(); rt.rt_scope_set(saved); return rt.RT_PENDING; }"));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    case "), rt_itoa(k)), rt_str_lit(":")));
     OxlStr res = rt_str_lit("rt.rt_task_data(t)");
     if ((rt_streq(name, rt_str_lit("sjoin")))) {
-    res = rt_strcat(rt_strcat(rt_str_lit("rt.rt_scope_finish_named("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2611 = argvs; rt_borrow_read(_ba2611); __rc = o_f_codegen_gav_at(_ba2611, 0LL); rt_unborrow(_ba2611); __rc; })), rt_str_lit(")"));
+    res = rt_strcat(rt_strcat(rt_str_lit("rt.rt_scope_finish_named("), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2622 = argvs; rt_borrow_read(_ba2622); __rc = o_f_codegen_gav_at(_ba2622, 0LL); rt_unborrow(_ba2622); __rc; })), rt_str_lit(")"));
     }
     if (((rt_streq(name, rt_str_lit("recv"))) && (dk != 0LL))) {
     int64_t bt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2612 = args->f_v; rt_borrow_read(_ba2612); __rc = o_f_codegen_xty(g, _ba2612); rt_unborrow(_ba2612); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2623 = args->f_v; rt_borrow_read(_ba2623); __rc = o_f_codegen_xty(g, _ba2623); rt_unborrow(_ba2623); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     bt = o_f_codegen_tyi(g, ct);
     }
@@ -46941,7 +47050,7 @@ void o_f_codegen_jfsusp_go(struct o_s_codegen_G* g, struct o_en_parser_Node* cal
     return;
     }
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2613 = args; rt_borrow_read(_ba2613); o_f_codegen_jfsusp_leaf(g, sn, _ba2613, dk, da, db); rt_unborrow(_ba2613); });
+    ({ struct o_s_parser_NList* _ba2624 = args; rt_borrow_read(_ba2624); o_f_codegen_jfsusp_leaf(g, sn, _ba2624, dk, da, db); rt_unborrow(_ba2624); });
     } else {
     o_f_codegen_jfsusp_call(g, call, sn, dk, da, db, dt);
     }
@@ -46955,7 +47064,7 @@ OxlStr o_f_codegen_jxsusp(struct o_s_codegen_G* g, struct o_en_parser_Node* e, O
     OxlStr fd = o_f_codegen_jfslot(g, rt_strcat(rt_str_lit("_h"), rt_itoa(g->f_hoistn)), o_f_codegen_jzero(g, rt));
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
     ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2614 = args; rt_borrow_read(_ba2614); o_f_codegen_jfsusp_leaf(g, sn, _ba2614, 1LL, fd, rt_str_lit("")); rt_unborrow(_ba2614); });
+    ({ struct o_s_parser_NList* _ba2625 = args; rt_borrow_read(_ba2625); o_f_codegen_jfsusp_leaf(g, sn, _ba2625, 1LL, fd, rt_str_lit("")); rt_unborrow(_ba2625); });
     } else {
     o_f_codegen_jfsusp_call(g, e, sn, 1LL, fd, rt_str_lit(""), rt);
     }
@@ -46993,7 +47102,7 @@ void o_f_codegen_jfblk(struct o_s_codegen_G* g, struct o_en_parser_Node* body) {
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2615 = l->f_v; rt_borrow_read(_ba2615); o_f_codegen_jfstmt(g, _ba2615); rt_unborrow(_ba2615); });
+    ({ struct o_en_parser_Node* _ba2626 = l->f_v; rt_borrow_read(_ba2626); o_f_codegen_jfstmt(g, _ba2626); rt_unborrow(_ba2626); });
     l = l->f_next;
     }
 } else { } });
@@ -47017,7 +47126,7 @@ void o_f_codegen_jfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     int64_t bs2 = o_f_codegen_jfstate(g);
-    struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2616 = pat; rt_borrow_read(_ba2616); __rc = o_f_codegen_jarm(g, _ba2616, acc, st); rt_unborrow(_ba2616); __rc; });
+    struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2627 = pat; rt_borrow_read(_ba2627); __rc = o_f_codegen_jarm(g, _ba2627, acc, st); rt_unborrow(_ba2627); __rc; });
     if ((ga.f_has == 1LL)) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    if ("), ga.f_cond), rt_str_lit(") { fr.state = ")), rt_itoa(bs2)), rt_str_lit("; continue dispatch; }")));
     } else {
@@ -47039,7 +47148,7 @@ void o_f_codegen_jfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     struct o_s_check_IList* bl = bs;
     a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2617 = pat; rt_borrow_read(_ba2617); __rc = o_f_codegen_jarm(g, _ba2617, acc, st); rt_unborrow(_ba2617); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_GArm ga = ({ struct o_s_codegen_GArm __rc; struct o_en_parser_Node* _ba2628 = pat; rt_borrow_read(_ba2628); __rc = o_f_codegen_jarm(g, _ba2628, acc, st); rt_unborrow(_ba2628); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    case "), rt_itoa(bl->f_v)), rt_str_lit(":")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
@@ -47051,9 +47160,9 @@ void o_f_codegen_jfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     pb = pb->f_next;
     }
     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba2618 = body; rt_borrow_read(_ba2618); o_f_codegen_jfblk(g, _ba2618); rt_unborrow(_ba2618); });
+    ({ struct o_en_parser_Node* _ba2629 = body; rt_borrow_read(_ba2629); o_f_codegen_jfblk(g, _ba2629); rt_unborrow(_ba2629); });
     } else     if ((body != 0)) {
-    ({ struct o_en_parser_Node* _ba2619 = body; rt_borrow_read(_ba2619); o_f_codegen_jfstmt_expr(g, _ba2619); rt_unborrow(_ba2619); });
+    ({ struct o_en_parser_Node* _ba2630 = body; rt_borrow_read(_ba2630); o_f_codegen_jfstmt_expr(g, _ba2630); rt_unborrow(_ba2630); });
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
@@ -47074,7 +47183,7 @@ void o_f_codegen_jfstmt_expr(struct o_s_codegen_G* g, struct o_en_parser_Node* e
     return;
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, e); }) == 32LL)) {
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2620 = e; rt_borrow_read(_ba2620); struct o_s_parser_NList* _ba2621 = arms; rt_borrow_read(_ba2621); o_f_codegen_jfmatch(g, _ba2620, _ba2621); rt_unborrow(_ba2620); rt_unborrow(_ba2621); });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba2631 = e; rt_borrow_read(_ba2631); struct o_s_parser_NList* _ba2632 = arms; rt_borrow_read(_ba2632); o_f_codegen_jfmatch(g, _ba2631, _ba2632); rt_unborrow(_ba2631); rt_unborrow(_ba2632); });
     rt_defer_drain_to(_dmark);
     return;
 } else { } });
@@ -47095,7 +47204,7 @@ void o_f_codegen_jfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* ms = (*_ms).u.v47.f_ms; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     if ((rt_streq(kind, rt_str_lit("recv")))) {
     struct o_s_codegen_GAv* cv = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
-    cv->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2622 = ch; rt_borrow_read(_ba2622); __rc = o_f_codegen_jx(g, _ba2622); rt_unborrow(_ba2622); __rc; });
+    cv->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2633 = ch; rt_borrow_read(_ba2633); __rc = o_f_codegen_jx(g, _ba2633); rt_unborrow(_ba2633); __rc; });
     if ((cvs == 0)) {
     cvs = cv;
     cvtail = cv;
@@ -47106,7 +47215,7 @@ void o_f_codegen_jfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     ncv = ((int64_t)((uint64_t)(ncv) + (uint64_t)(1LL)));
     }
     if ((rt_streq(kind, rt_str_lit("timeout")))) {
-    tmo = ({ OxlStr __rc; struct o_en_parser_Node* _ba2623 = ms; rt_borrow_read(_ba2623); __rc = o_f_codegen_jx(g, _ba2623); rt_unborrow(_ba2623); __rc; });
+    tmo = ({ OxlStr __rc; struct o_en_parser_Node* _ba2634 = ms; rt_borrow_read(_ba2634); __rc = o_f_codegen_jx(g, _ba2634); rt_unborrow(_ba2634); __rc; });
     }
     if ((rt_streq(kind, rt_str_lit("else")))) {
     has_else = 1;
@@ -47117,7 +47226,7 @@ void o_f_codegen_jfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     int64_t k = o_f_codegen_jfstate(g);
     o_f_codegen_jsusp_cancel(g);
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr.state = "), rt_itoa(k)), rt_str_lit(";")));
-    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _sc"), rt_itoa(k)), rt_str_lit(" = [")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2624 = cvs; rt_borrow_read(_ba2624); __rc = o_f_codegen_gav_join(_ba2624); rt_unborrow(_ba2624); __rc; })), rt_str_lit("];")));
+    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _sc"), rt_itoa(k)), rt_str_lit(" = [")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2635 = cvs; rt_borrow_read(_ba2635); __rc = o_f_codegen_gav_join(_ba2635); rt_unborrow(_ba2635); __rc; })), rt_str_lit("];")));
     OxlStr he = rt_str_lit("0");
     if (has_else) {
     he = rt_str_lit("1");
@@ -47179,7 +47288,7 @@ void o_f_codegen_jfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body; OxlStr bind = (*_ms).u.v47.f_bind; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    case "), rt_itoa(al->f_v)), rt_str_lit(":")));
     if (((rt_streq(kind, rt_str_lit("recv"))) && (rt_len(bind) > 0LL))) {
     int64_t bt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2625 = ch; rt_borrow_read(_ba2625); __rc = o_f_codegen_xty(g, _ba2625); rt_unborrow(_ba2625); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2636 = ch; rt_borrow_read(_ba2636); __rc = o_f_codegen_xty(g, _ba2636); rt_unborrow(_ba2636); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     bt = o_f_codegen_tyi(g, ct);
     }
@@ -47189,7 +47298,7 @@ void o_f_codegen_jfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2626 = body; rt_borrow_read(_ba2626); o_f_codegen_jfblk(g, _ba2626); rt_unborrow(_ba2626); });
+    ({ struct o_en_parser_Node* _ba2637 = body; rt_borrow_read(_ba2637); o_f_codegen_jfblk(g, _ba2637); rt_unborrow(_ba2637); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr.state = "), rt_itoa(lend)), rt_str_lit("; continue dispatch;")));
@@ -47209,34 +47318,34 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2627 = ty; rt_borrow_read(_ba2627); __rc = o_f_codegen_gty(g, _ba2627); rt_unborrow(_ba2627); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2638 = ty; rt_borrow_read(_ba2638); __rc = o_f_codegen_gty(g, _ba2638); rt_unborrow(_ba2638); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2628 = init; rt_borrow_read(_ba2628); __rc = o_f_codegen_xty(g, _ba2628); rt_unborrow(_ba2628); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2639 = init; rt_borrow_read(_ba2639); __rc = o_f_codegen_xty(g, _ba2639); rt_unborrow(_ba2639); __rc; });
     }
     OxlStr fd = o_f_codegen_jfslot(g, name, o_f_codegen_jzero(g, t));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2629 = init; rt_borrow_read(_ba2629); __rc = o_f_codegen_g_call_susp(g, _ba2629); rt_unborrow(_ba2629); __rc; })) > 0LL)) {
-    ({ struct o_en_parser_Node* _ba2630 = init; rt_borrow_read(_ba2630); o_f_codegen_jfsusp_go(g, _ba2630, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2630); });
+    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2640 = init; rt_borrow_read(_ba2640); __rc = o_f_codegen_g_call_susp(g, _ba2640); rt_unborrow(_ba2640); __rc; })) > 0LL)) {
+    ({ struct o_en_parser_Node* _ba2641 = init; rt_borrow_read(_ba2641); o_f_codegen_jfsusp_go(g, _ba2641, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2641); });
     } else {
     OxlStr v = o_f_codegen_jzero(g, t);
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2631 = init; rt_borrow_read(_ba2631); __rc = o_f_codegen_jx(g, _ba2631); rt_unborrow(_ba2631); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2642 = init; rt_borrow_read(_ba2642); __rc = o_f_codegen_jx(g, _ba2642); rt_unborrow(_ba2642); __rc; });
     }
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2632 = init; rt_borrow_read(_ba2632); __rc = o_f_codegen_jconv_v(g, _ba2632, v, t); rt_unborrow(_ba2632); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2643 = init; rt_borrow_read(_ba2643); __rc = o_f_codegen_jconv_v(g, _ba2643, v, t); rt_unborrow(_ba2643); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr."), fd), rt_str_lit(" = ")), v), rt_str_lit(";")));
     }
-} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2633 = init; rt_borrow_read(_ba2633); __rc = o_f_codegen_xty(g, _ba2633); rt_unborrow(_ba2633); __rc; });
+} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2644 = init; rt_borrow_read(_ba2644); __rc = o_f_codegen_xty(g, _ba2644); rt_unborrow(_ba2644); __rc; });
     OxlStr fd = o_f_codegen_jfslot(g, name, o_f_codegen_jzero(g, t));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
-    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2634 = init; rt_borrow_read(_ba2634); __rc = o_f_codegen_g_call_susp(g, _ba2634); rt_unborrow(_ba2634); __rc; })) > 0LL)) {
-    ({ struct o_en_parser_Node* _ba2635 = init; rt_borrow_read(_ba2635); o_f_codegen_jfsusp_go(g, _ba2635, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2635); });
+    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2645 = init; rt_borrow_read(_ba2645); __rc = o_f_codegen_g_call_susp(g, _ba2645); rt_unborrow(_ba2645); __rc; })) > 0LL)) {
+    ({ struct o_en_parser_Node* _ba2646 = init; rt_borrow_read(_ba2646); o_f_codegen_jfsusp_go(g, _ba2646, 1LL, fd, rt_str_lit(""), t); rt_unborrow(_ba2646); });
     } else {
     OxlStr v = o_f_codegen_jzero(g, t);
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2636 = init; rt_borrow_read(_ba2636); __rc = o_f_codegen_jx(g, _ba2636); rt_unborrow(_ba2636); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2647 = init; rt_borrow_read(_ba2647); __rc = o_f_codegen_jx(g, _ba2647); rt_unborrow(_ba2647); __rc; });
     }
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2637 = init; rt_borrow_read(_ba2637); __rc = o_f_codegen_jconv_v(g, _ba2637, v, t); rt_unborrow(_ba2637); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2648 = init; rt_borrow_read(_ba2648); __rc = o_f_codegen_jconv_v(g, _ba2648, v, t); rt_unborrow(_ba2648); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr."), fd), rt_str_lit(" = ")), v), rt_str_lit(";")));
     }
 } else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     int64_t i = rt_find(names, rt_str_lit(","));
@@ -47246,10 +47355,10 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     na = rt_substr(names, 0LL, i);
     nb = rt_substr(names, ((int64_t)((uint64_t)(i) + (uint64_t)(1LL))), rt_len(names));
     }
-    OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2638 = call; rt_borrow_read(_ba2638); __rc = o_f_codegen_g_call_susp(g, _ba2638); rt_unborrow(_ba2638); __rc; });
+    OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2649 = call; rt_borrow_read(_ba2649); __rc = o_f_codegen_g_call_susp(g, _ba2649); rt_unborrow(_ba2649); __rc; });
     OxlStr fa = rt_str_lit("");
     OxlStr fb = rt_str_lit("");
-    struct o_s_codegen_GPair pr = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2639 = call; rt_borrow_read(_ba2639); __rc = o_f_codegen_gpair_info(g, _ba2639); rt_unborrow(_ba2639); __rc; });
+    struct o_s_codegen_GPair pr = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2650 = call; rt_borrow_read(_ba2650); __rc = o_f_codegen_gpair_info(g, _ba2650); rt_unborrow(_ba2650); __rc; });
     int64_t vt = pr.f_vt;
     if ((vt < 0LL)) {
     vt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
@@ -47264,9 +47373,9 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     if ((rt_len(sn) > 0LL)) {
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2640 = args; rt_borrow_read(_ba2640); o_f_codegen_jfsusp_leaf(g, sn, _ba2640, 3LL, fa, fb); rt_unborrow(_ba2640); });
+    ({ struct o_s_parser_NList* _ba2651 = args; rt_borrow_read(_ba2651); o_f_codegen_jfsusp_leaf(g, sn, _ba2651, 3LL, fa, fb); rt_unborrow(_ba2651); });
     } else {
-    ({ struct o_en_parser_Node* _ba2641 = call; rt_borrow_read(_ba2641); o_f_codegen_jfsusp_call(g, _ba2641, sn, 3LL, fa, fb, vt); rt_unborrow(_ba2641); });
+    ({ struct o_en_parser_Node* _ba2652 = call; rt_borrow_read(_ba2652); o_f_codegen_jfsusp_call(g, _ba2652, sn, 3LL, fa, fb, vt); rt_unborrow(_ba2652); });
     }
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -47274,7 +47383,7 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     int64_t n = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2642 = call; rt_borrow_read(_ba2642); __rc = o_f_codegen_jx(g, _ba2642); rt_unborrow(_ba2642); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2653 = call; rt_borrow_read(_ba2653); __rc = o_f_codegen_jx(g, _ba2653); rt_unborrow(_ba2653); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _r"), rt_itoa(n)), rt_str_lit(" = ")), c), rt_str_lit(";")));
     if ((rt_len(fa) > 0LL)) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      fr."), fa), rt_str_lit(" = _r")), rt_itoa(n)), rt_str_lit(".val;")));
@@ -47283,7 +47392,7 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      fr."), fb), rt_str_lit(" = _r")), rt_itoa(n)), rt_str_lit(".err;")));
     }
     o_f_codegen_wln(g, rt_str_lit("    }"));
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2643 = val; rt_borrow_read(_ba2643); __rc = o_f_codegen_g_call_susp(g, _ba2643); rt_unborrow(_ba2643); __rc; });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     OxlStr sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2654 = val; rt_borrow_read(_ba2654); __rc = o_f_codegen_g_call_susp(g, _ba2654); rt_unborrow(_ba2654); __rc; });
     if ((rt_len(sn) > 0LL)) {
     int isidx = 0;
     ({ struct o_en_parser_Node* _ms = target; if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     isidx = 1;
@@ -47291,44 +47400,44 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
     OxlStr iv = o_f_codegen_jfslot(g, rt_strcat(rt_str_lit("_ti"), rt_itoa(g->f_hoistn)), rt_str_lit("0"));
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
-    OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2644 = obj; rt_borrow_read(_ba2644); __rc = o_f_codegen_jx(g, _ba2644); rt_unborrow(_ba2644); __rc; });
+    OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2655 = obj; rt_borrow_read(_ba2655); __rc = o_f_codegen_jx(g, _ba2655); rt_unborrow(_ba2655); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr."), of), rt_str_lit(" = ")), ov), rt_str_lit(";")));
-    OxlStr ivv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2645 = idx; rt_borrow_read(_ba2645); __rc = o_f_codegen_jx(g, _ba2645); rt_unborrow(_ba2645); __rc; });
+    OxlStr ivv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2656 = idx; rt_borrow_read(_ba2656); __rc = o_f_codegen_jx(g, _ba2656); rt_unborrow(_ba2656); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr."), iv), rt_str_lit(" = ")), ivv), rt_str_lit(";")));
     ({ struct o_en_parser_Node* _ms = val; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2646 = args; rt_borrow_read(_ba2646); o_f_codegen_jfsusp_leaf(g, sn, _ba2646, 4LL, rt_strcat(rt_str_lit("fr."), of), rt_strcat(rt_str_lit("fr."), iv)); rt_unborrow(_ba2646); });
+    ({ struct o_s_parser_NList* _ba2657 = args; rt_borrow_read(_ba2657); o_f_codegen_jfsusp_leaf(g, sn, _ba2657, 4LL, rt_strcat(rt_str_lit("fr."), of), rt_strcat(rt_str_lit("fr."), iv)); rt_unborrow(_ba2657); });
     } else {
-    ({ struct o_en_parser_Node* _ba2648 = val; rt_borrow_read(_ba2648); o_f_codegen_jfsusp_call(g, _ba2648, sn, 4LL, rt_strcat(rt_str_lit("fr."), of), rt_strcat(rt_str_lit("fr."), iv), ({ int64_t __rc; struct o_en_parser_Node* _ba2647 = target; rt_borrow_read(_ba2647); __rc = o_f_codegen_xty(g, _ba2647); rt_unborrow(_ba2647); __rc; })); rt_unborrow(_ba2648); });
+    ({ struct o_en_parser_Node* _ba2659 = val; rt_borrow_read(_ba2659); o_f_codegen_jfsusp_call(g, _ba2659, sn, 4LL, rt_strcat(rt_str_lit("fr."), of), rt_strcat(rt_str_lit("fr."), iv), ({ int64_t __rc; struct o_en_parser_Node* _ba2658 = target; rt_borrow_read(_ba2658); __rc = o_f_codegen_xty(g, _ba2658); rt_unborrow(_ba2658); __rc; })); rt_unborrow(_ba2659); });
     }
 } else { } });
 } else { } });
     if ((!isidx)) {
-    OxlStr tc = ({ OxlStr __rc; struct o_en_parser_Node* _ba2649 = target; rt_borrow_read(_ba2649); __rc = o_f_codegen_jx(g, _ba2649); rt_unborrow(_ba2649); __rc; });
+    OxlStr tc = ({ OxlStr __rc; struct o_en_parser_Node* _ba2660 = target; rt_borrow_read(_ba2660); __rc = o_f_codegen_jx(g, _ba2660); rt_unborrow(_ba2660); __rc; });
     ({ struct o_en_parser_Node* _ms = val; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba2650 = args; rt_borrow_read(_ba2650); o_f_codegen_jfsusp_leaf(g, sn, _ba2650, 2LL, tc, rt_str_lit("")); rt_unborrow(_ba2650); });
+    ({ struct o_s_parser_NList* _ba2661 = args; rt_borrow_read(_ba2661); o_f_codegen_jfsusp_leaf(g, sn, _ba2661, 2LL, tc, rt_str_lit("")); rt_unborrow(_ba2661); });
     } else {
-    ({ struct o_en_parser_Node* _ba2652 = val; rt_borrow_read(_ba2652); o_f_codegen_jfsusp_call(g, _ba2652, sn, 2LL, tc, rt_str_lit(""), ({ int64_t __rc; struct o_en_parser_Node* _ba2651 = target; rt_borrow_read(_ba2651); __rc = o_f_codegen_xty(g, _ba2651); rt_unborrow(_ba2651); __rc; })); rt_unborrow(_ba2652); });
+    ({ struct o_en_parser_Node* _ba2663 = val; rt_borrow_read(_ba2663); o_f_codegen_jfsusp_call(g, _ba2663, sn, 2LL, tc, rt_str_lit(""), ({ int64_t __rc; struct o_en_parser_Node* _ba2662 = target; rt_borrow_read(_ba2662); __rc = o_f_codegen_xty(g, _ba2662); rt_unborrow(_ba2662); __rc; })); rt_unborrow(_ba2663); });
     }
 } else { } });
     }
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2653 = val; rt_borrow_read(_ba2653); __rc = o_f_codegen_jx(g, _ba2653); rt_unborrow(_ba2653); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2655 = val; rt_borrow_read(_ba2655); __rc = o_f_codegen_jconv_v(g, _ba2655, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2654 = target; rt_borrow_read(_ba2654); __rc = o_f_codegen_xty(g, _ba2654); rt_unborrow(_ba2654); __rc; })); rt_unborrow(_ba2655); __rc; });
-    ({ struct o_en_parser_Node* _ms = target; if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    rt.rt_sidx_set("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2656 = obj; rt_borrow_read(_ba2656); __rc = o_f_codegen_jxslice_val(g, _ba2656); rt_unborrow(_ba2656); __rc; })), rt_str_lit(", ")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2657 = idx; rt_borrow_read(_ba2657); __rc = o_f_codegen_jx(g, _ba2657); rt_unborrow(_ba2657); __rc; })), rt_str_lit(", ")), v), rt_str_lit(");")));
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2664 = val; rt_borrow_read(_ba2664); __rc = o_f_codegen_jx(g, _ba2664); rt_unborrow(_ba2664); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2666 = val; rt_borrow_read(_ba2666); __rc = o_f_codegen_jconv_v(g, _ba2666, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2665 = target; rt_borrow_read(_ba2665); __rc = o_f_codegen_xty(g, _ba2665); rt_unborrow(_ba2665); __rc; })); rt_unborrow(_ba2666); __rc; });
+    ({ struct o_en_parser_Node* _ms = target; if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    rt.rt_sidx_set("), ({ OxlStr __rc; struct o_en_parser_Node* _ba2667 = obj; rt_borrow_read(_ba2667); __rc = o_f_codegen_jxslice_val(g, _ba2667); rt_unborrow(_ba2667); __rc; })), rt_str_lit(", ")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2668 = idx; rt_borrow_read(_ba2668); __rc = o_f_codegen_jx(g, _ba2668); rt_unborrow(_ba2668); __rc; })), rt_str_lit(", ")), v), rt_str_lit(");")));
     rt_defer_drain_to(_dmark);
     return;
 } else { } });
-    OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2658 = target; rt_borrow_read(_ba2658); __rc = o_f_codegen_jx(g, _ba2658); rt_unborrow(_ba2658); __rc; });
+    OxlStr t = ({ OxlStr __rc; struct o_en_parser_Node* _ba2669 = target; rt_borrow_read(_ba2669); __rc = o_f_codegen_jx(g, _ba2669); rt_unborrow(_ba2669); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    "), t), rt_str_lit(" = ")), v), rt_str_lit(";")));
     }
-} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ({ struct o_en_parser_Node* _ba2659 = e; rt_borrow_read(_ba2659); o_f_codegen_jfstmt_expr(g, _ba2659); rt_unborrow(_ba2659); });
+} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ({ struct o_en_parser_Node* _ba2670 = e; rt_borrow_read(_ba2670); o_f_codegen_jfstmt_expr(g, _ba2670); rt_unborrow(_ba2670); });
 } else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     o_f_codegen_jdefer(g, call);
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     OxlStr sn = rt_str_lit("");
     if (((vals != 0) && (vals->f_next == 0))) {
-    sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2660 = vals->f_v; rt_borrow_read(_ba2660); __rc = o_f_codegen_g_call_susp(g, _ba2660); rt_unborrow(_ba2660); __rc; });
+    sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2671 = vals->f_v; rt_borrow_read(_ba2671); __rc = o_f_codegen_g_call_susp(g, _ba2671); rt_unborrow(_ba2671); __rc; });
     }
     if ((rt_len(sn) > 0LL)) {
-    struct o_s_codegen_GPair pr2 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2661 = vals->f_v; rt_borrow_read(_ba2661); __rc = o_f_codegen_gpair_info(g, _ba2661); rt_unborrow(_ba2661); __rc; });
+    struct o_s_codegen_GPair pr2 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2672 = vals->f_v; rt_borrow_read(_ba2672); __rc = o_f_codegen_gpair_info(g, _ba2672); rt_unborrow(_ba2672); __rc; });
     if ((rt_len(pr2.f_tag) > 0LL)) {
     OxlStr pa = o_f_codegen_jfslot(g, rt_strcat(rt_str_lit("_pa"), rt_itoa(g->f_hoistn)), o_f_codegen_jzero(g, pr2.f_vt));
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
@@ -47336,8 +47445,8 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_hoistn = ((int64_t)((uint64_t)(g->f_hoistn) + (uint64_t)(1LL)));
     o_f_codegen_jfscope_drain(g, 0LL);
     o_f_codegen_jdefers(g);
-    ({ struct o_en_parser_Node* _ba2662 = vals->f_v; rt_borrow_read(_ba2662); o_f_codegen_jfsusp_call(g, _ba2662, sn, 3LL, pa, pe, pr2.f_vt); rt_unborrow(_ba2662); });
-    OxlStr cv2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2663 = vals->f_v; rt_borrow_read(_ba2663); __rc = o_f_codegen_jconv_v(g, _ba2663, rt_strcat(rt_str_lit("fr."), pa), g->f_cret); rt_unborrow(_ba2663); __rc; });
+    ({ struct o_en_parser_Node* _ba2673 = vals->f_v; rt_borrow_read(_ba2673); o_f_codegen_jfsusp_call(g, _ba2673, sn, 3LL, pa, pe, pr2.f_vt); rt_unborrow(_ba2673); });
+    OxlStr cv2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2674 = vals->f_v; rt_borrow_read(_ba2674); __rc = o_f_codegen_jconv_v(g, _ba2674, rt_strcat(rt_str_lit("fr."), pa), g->f_cret); rt_unborrow(_ba2674); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr.result = {val: "), cv2), rt_str_lit(", err: fr.")), pe), rt_str_lit("};")));
     o_f_codegen_jsusp_ret(g, rt_str_lit("rt.RT_READY"));
     rt_defer_drain_to(_dmark);
@@ -47348,30 +47457,30 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_jdefers(g);
     if ((vals != 0)) {
     if (((g->f_retk == 2LL) && (vals->f_next != 0))) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2664 = vals->f_v; rt_borrow_read(_ba2664); __rc = o_f_codegen_jx(g, _ba2664); rt_unborrow(_ba2664); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2665 = vals->f_v; rt_borrow_read(_ba2665); __rc = o_f_codegen_jconv_v(g, _ba2665, v, g->f_cret); rt_unborrow(_ba2665); __rc; });
-    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2666 = vals->f_next->f_v; rt_borrow_read(_ba2666); __rc = o_f_codegen_jx(g, _ba2666); rt_unborrow(_ba2666); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2675 = vals->f_v; rt_borrow_read(_ba2675); __rc = o_f_codegen_jx(g, _ba2675); rt_unborrow(_ba2675); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2676 = vals->f_v; rt_borrow_read(_ba2676); __rc = o_f_codegen_jconv_v(g, _ba2676, v, g->f_cret); rt_unborrow(_ba2676); __rc; });
+    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2677 = vals->f_next->f_v; rt_borrow_read(_ba2677); __rc = o_f_codegen_jx(g, _ba2677); rt_unborrow(_ba2677); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    fr.result = {val: "), v), rt_str_lit(", err: ")), e2), rt_str_lit("};")));
     } else     if ((g->f_retk == 2LL)) {
-    struct o_s_codegen_GPair pr3 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2667 = vals->f_v; rt_borrow_read(_ba2667); __rc = o_f_codegen_gpair_info(g, _ba2667); rt_unborrow(_ba2667); __rc; });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2668 = vals->f_v; rt_borrow_read(_ba2668); __rc = o_f_codegen_jx(g, _ba2668); rt_unborrow(_ba2668); __rc; });
+    struct o_s_codegen_GPair pr3 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2678 = vals->f_v; rt_borrow_read(_ba2678); __rc = o_f_codegen_gpair_info(g, _ba2678); rt_unborrow(_ba2678); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2679 = vals->f_v; rt_borrow_read(_ba2679); __rc = o_f_codegen_jx(g, _ba2679); rt_unborrow(_ba2679); __rc; });
     int64_t n = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
     if (((pr3.f_vt >= 0LL) && (pr3.f_vt != o_f_codegen_gsub(g, g->f_cret)))) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _fw"), rt_itoa(n)), rt_str_lit(" = ")), v), rt_str_lit(";")));
-    OxlStr cv3 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2669 = vals->f_v; rt_borrow_read(_ba2669); __rc = o_f_codegen_jconv_v(g, _ba2669, rt_strcat(rt_strcat(rt_str_lit("_fw"), rt_itoa(n)), rt_str_lit(".val")), g->f_cret); rt_unborrow(_ba2669); __rc; });
+    OxlStr cv3 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2680 = vals->f_v; rt_borrow_read(_ba2680); __rc = o_f_codegen_jconv_v(g, _ba2680, rt_strcat(rt_strcat(rt_str_lit("_fw"), rt_itoa(n)), rt_str_lit(".val")), g->f_cret); rt_unborrow(_ba2680); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      fr.result = {val: "), cv3), rt_str_lit(", err: _fw")), rt_itoa(n)), rt_str_lit(".err}; }")));
     } else {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr.result = "), v), rt_str_lit(";")));
     }
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2670 = vals->f_v; rt_borrow_read(_ba2670); __rc = o_f_codegen_jx(g, _ba2670); rt_unborrow(_ba2670); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2671 = vals->f_v; rt_borrow_read(_ba2671); __rc = o_f_codegen_jconv_v(g, _ba2671, v, g->f_cret); rt_unborrow(_ba2671); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2681 = vals->f_v; rt_borrow_read(_ba2681); __rc = o_f_codegen_jx(g, _ba2681); rt_unborrow(_ba2681); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2682 = vals->f_v; rt_borrow_read(_ba2682); __rc = o_f_codegen_jconv_v(g, _ba2682, v, g->f_cret); rt_unborrow(_ba2682); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr.result = "), v), rt_str_lit(";")));
     }
     }
     o_f_codegen_jsusp_ret(g, rt_str_lit("rt.RT_READY"));
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2672 = cond; rt_borrow_read(_ba2672); __rc = o_f_codegen_jx(g, _ba2672); rt_unborrow(_ba2672); __rc; });
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2683 = cond; rt_borrow_read(_ba2683); __rc = o_f_codegen_jx(g, _ba2683); rt_unborrow(_ba2683); __rc; });
     int64_t lelse = o_f_codegen_jfstate(g);
     int64_t lend = lelse;
     if ((els != 0)) {
@@ -47380,7 +47489,7 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    if (!("), c), rt_str_lit(")) { fr.state = ")), rt_itoa(lelse)), rt_str_lit("; continue dispatch; }")));
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2673 = then; rt_borrow_read(_ba2673); o_f_codegen_jfblk(g, _ba2673); rt_unborrow(_ba2673); });
+    ({ struct o_en_parser_Node* _ba2684 = then; rt_borrow_read(_ba2684); o_f_codegen_jfblk(g, _ba2684); rt_unborrow(_ba2684); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    fr.state = "), rt_itoa(lend)), rt_str_lit("; continue dispatch;")));
@@ -47389,9 +47498,9 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL)) {
-    ({ struct o_en_parser_Node* _ba2674 = els; rt_borrow_read(_ba2674); o_f_codegen_jfblk(g, _ba2674); rt_unborrow(_ba2674); });
+    ({ struct o_en_parser_Node* _ba2685 = els; rt_borrow_read(_ba2685); o_f_codegen_jfblk(g, _ba2685); rt_unborrow(_ba2685); });
     } else {
-    ({ struct o_en_parser_Node* _ba2675 = els; rt_borrow_read(_ba2675); o_f_codegen_jfstmt(g, _ba2675); rt_unborrow(_ba2675); });
+    ({ struct o_en_parser_Node* _ba2686 = els; rt_borrow_read(_ba2686); o_f_codegen_jfstmt(g, _ba2686); rt_unborrow(_ba2686); });
     }
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
@@ -47402,13 +47511,13 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     int64_t lend = o_f_codegen_jfstate(g);
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("    case "), rt_itoa(lhead)), rt_str_lit(":")));
     if ((cond != 0)) {
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2676 = cond; rt_borrow_read(_ba2676); __rc = o_f_codegen_jx(g, _ba2676); rt_unborrow(_ba2676); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2687 = cond; rt_borrow_read(_ba2687); __rc = o_f_codegen_jx(g, _ba2687); rt_unborrow(_ba2687); __rc; });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    if (!("), c), rt_str_lit(")) { fr.state = ")), rt_itoa(lend)), rt_str_lit("; continue dispatch; }")));
     }
     g->f_loops = ({ struct o_s_codegen_GLab _pv = (struct o_s_codegen_GLab){ .f_c = rt_itoa(lhead), .f_b = rt_itoa(lend), .f_d = (g->f_sopen).len }; rt_slice_push(g->f_loops, sizeof(struct o_s_codegen_GLab), &_pv); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2677 = body; rt_borrow_read(_ba2677); o_f_codegen_jfblk(g, _ba2677); rt_unborrow(_ba2677); });
+    ({ struct o_en_parser_Node* _ba2688 = body; rt_borrow_read(_ba2688); o_f_codegen_jfblk(g, _ba2688); rt_unborrow(_ba2688); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_jfpop_loop(g);
@@ -47428,24 +47537,24 @@ void o_f_codegen_jfstmt(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     g->f_sopen = ({ int64_t _pv = i; rt_slice_push(g->f_sopen, sizeof(int64_t), &_pv); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2678 = body; rt_borrow_read(_ba2678); o_f_codegen_jfblk(g, _ba2678); rt_unborrow(_ba2678); });
+    ({ struct o_en_parser_Node* _ba2689 = body; rt_borrow_read(_ba2689); o_f_codegen_jfblk(g, _ba2689); rt_unborrow(_ba2689); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     o_f_codegen_jfpop_sopen(g);
     o_f_codegen_jfscope_close(g, i);
-} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2679 = e; rt_borrow_read(_ba2679); o_f_codegen_jspawn(g, 0, _ba2679, 0); rt_unborrow(_ba2679); });
-} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2680 = e; rt_borrow_read(_ba2680); o_f_codegen_jspawn(g, 0, _ba2680, 0); rt_unborrow(_ba2680); });
-} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2681 = sc; rt_borrow_read(_ba2681); struct o_en_parser_Node* _ba2682 = e; rt_borrow_read(_ba2682); o_f_codegen_jspawn(g, _ba2681, _ba2682, 0); rt_unborrow(_ba2681); rt_unborrow(_ba2682); });
-} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2683 = e; rt_borrow_read(_ba2683); o_f_codegen_jspawn(g, 0, _ba2683, 1); rt_unborrow(_ba2683); });
-} else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     ({ struct o_s_parser_NList* _ba2684 = arms; rt_borrow_read(_ba2684); o_f_codegen_jfselect(g, _ba2684); rt_unborrow(_ba2684); });
+} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     ({ struct o_en_parser_Node* _ba2690 = e; rt_borrow_read(_ba2690); o_f_codegen_jspawn(g, 0, _ba2690, 0); rt_unborrow(_ba2690); });
+} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     ({ struct o_en_parser_Node* _ba2691 = e; rt_borrow_read(_ba2691); o_f_codegen_jspawn(g, 0, _ba2691, 0); rt_unborrow(_ba2691); });
+} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba2692 = sc; rt_borrow_read(_ba2692); struct o_en_parser_Node* _ba2693 = e; rt_borrow_read(_ba2693); o_f_codegen_jspawn(g, _ba2692, _ba2693, 0); rt_unborrow(_ba2692); rt_unborrow(_ba2693); });
+} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     ({ struct o_en_parser_Node* _ba2694 = e; rt_borrow_read(_ba2694); o_f_codegen_jspawn(g, 0, _ba2694, 1); rt_unborrow(_ba2694); });
+} else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     ({ struct o_s_parser_NList* _ba2695 = arms; rt_borrow_read(_ba2695); o_f_codegen_jfselect(g, _ba2695); rt_unborrow(_ba2695); });
 } else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
-    ({ struct o_en_parser_Node* _ba2685 = body; rt_borrow_read(_ba2685); o_f_codegen_jfblk(g, _ba2685); rt_unborrow(_ba2685); });
+    ({ struct o_en_parser_Node* _ba2696 = body; rt_borrow_read(_ba2696); o_f_codegen_jfblk(g, _ba2696); rt_unborrow(_ba2696); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_fsl); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_pop }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2686 = l->f_v; rt_borrow_read(_ba2686); o_f_codegen_jfstmt(g, _ba2686); rt_unborrow(_ba2686); });
+    ({ struct o_en_parser_Node* _ba2697 = l->f_v; rt_borrow_read(_ba2697); o_f_codegen_jfstmt(g, _ba2697); rt_unborrow(_ba2697); });
     l = l->f_next;
     }
 } else { } });
@@ -47515,22 +47624,22 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     rt_defer_drain_to(_dmark);
     return;
     }
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int64_t ftv = ({ int64_t __rc; struct o_en_parser_Node* _ba2687 = f; rt_borrow_read(_ba2687); __rc = o_f_codegen_xfnval_ty(g, _ba2687); rt_unborrow(_ba2687); __rc; });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int64_t ftv = ({ int64_t __rc; struct o_en_parser_Node* _ba2698 = f; rt_borrow_read(_ba2698); __rc = o_f_codegen_xfnval_ty(g, _ba2698); rt_unborrow(_ba2698); __rc; });
     if (((ftv >= 0LL) && (o_f_codegen_tyk(g, ftv) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_fn }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     int64_t id = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
     OxlStr sid = rt_itoa(id);
     o_f_codegen_wln(g, rt_str_lit("    {"));
-    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      const _c"), sid), rt_str_lit(" = ")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2688 = f; rt_borrow_read(_ba2688); __rc = o_f_codegen_jx(g, _ba2688); rt_unborrow(_ba2688); __rc; })), rt_str_lit(";")));
+    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      const _c"), sid), rt_str_lit(" = ")), ({ OxlStr __rc; struct o_en_parser_Node* _ba2699 = f; rt_borrow_read(_ba2699); __rc = o_f_codegen_jx(g, _ba2699); rt_unborrow(_ba2699); __rc; })), rt_str_lit(";")));
     struct o_s_check_IList* il2 = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = ftv; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_args;
     struct o_s_parser_NList* al = args;
     int64_t i = 0LL;
     struct o_s_codegen_GAv* afs = 0;
     struct o_s_codegen_GAv* atail = 0;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2689 = al->f_v; rt_borrow_read(_ba2689); __rc = o_f_codegen_jx(g, _ba2689); rt_unborrow(_ba2689); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2700 = al->f_v; rt_borrow_read(_ba2700); __rc = o_f_codegen_jx(g, _ba2700); rt_unborrow(_ba2700); __rc; });
     if ((il2 != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2690 = al->f_v; rt_borrow_read(_ba2690); __rc = o_f_codegen_jconv_v(g, _ba2690, v, il2->f_v); rt_unborrow(_ba2690); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2701 = al->f_v; rt_borrow_read(_ba2701); __rc = o_f_codegen_jconv_v(g, _ba2701, v, il2->f_v); rt_unborrow(_ba2701); __rc; });
     il2 = il2->f_next;
     }
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      const _a"), sid), rt_str_lit("_")), rt_itoa(i)), rt_str_lit(" = ")), v), rt_str_lit(";")));
@@ -47546,7 +47655,7 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     al = al->f_next;
     }
-    OxlStr body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("_c"), sid), rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2691 = afs; rt_borrow_read(_ba2691); __rc = o_f_codegen_gav_join(_ba2691); rt_unborrow(_ba2691); __rc; })), rt_str_lit(");"));
+    OxlStr body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("_c"), sid), rt_str_lit("(")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2702 = afs; rt_borrow_read(_ba2702); __rc = o_f_codegen_gav_join(_ba2702); rt_unborrow(_ba2702); __rc; })), rt_str_lit(");"));
     if ((sc != 0)) {
     OxlStr sv = o_f_codegen_jx(g, sc);
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("      rt.rt_spawn_task(rt.rt_task_new_in("), sv), rt_str_lit(", (fr2, t2) => { ")), body), rt_str_lit(" return rt.RT_READY; }));")));
@@ -47562,7 +47671,7 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     rt_defer_drain_to(_dmark);
     return;
     }
-    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2692 = f; rt_borrow_read(_ba2692); struct o_s_parser_NList* _ba2693 = args; rt_borrow_read(_ba2693); __rc = o_f_codegen_gcall_plan(g, _ba2692, _ba2693); rt_unborrow(_ba2692); rt_unborrow(_ba2693); __rc; });
+    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba2703 = f; rt_borrow_read(_ba2703); struct o_s_parser_NList* _ba2704 = args; rt_borrow_read(_ba2704); __rc = o_f_codegen_gcall_plan(g, _ba2703, _ba2704); rt_unborrow(_ba2703); rt_unborrow(_ba2704); __rc; });
     OxlStr base = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, name); });
     int64_t fi2 = (-1LL);
     if ((cp->f_k == 1LL)) {
@@ -47572,8 +47681,8 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     struct o_s_collections_Map* bind = 0;
     OxlStr ename = base;
     if (((fi2 >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2694 = f; rt_borrow_read(_ba2694); struct o_s_parser_NList* _ba2695 = args; rt_borrow_read(_ba2695); __rc = o_f_codegen_gcall_bindf(g, fi2, _ba2694, _ba2695, cp->f_dotted); rt_unborrow(_ba2694); rt_unborrow(_ba2695); __rc; });
-    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba2696 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2696); struct o_s_collections_Map* _ba2697 = bind; rt_borrow_read(_ba2697); __rc = o_f_codegen_ginst_name(g, base, _ba2696, _ba2697); rt_unborrow(_ba2696); rt_unborrow(_ba2697); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba2705 = f; rt_borrow_read(_ba2705); struct o_s_parser_NList* _ba2706 = args; rt_borrow_read(_ba2706); __rc = o_f_codegen_gcall_bindf(g, fi2, _ba2705, _ba2706, cp->f_dotted); rt_unborrow(_ba2705); rt_unborrow(_ba2706); __rc; });
+    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba2707 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2707); struct o_s_collections_Map* _ba2708 = bind; rt_borrow_read(_ba2708); __rc = o_f_codegen_ginst_name(g, base, _ba2707, _ba2708); rt_unborrow(_ba2707); rt_unborrow(_ba2708); __rc; });
     }
     struct o_en_parser_Node* rnode = 0;
     if (((cp->f_k == 1LL) && (cp->f_dotted == 1LL))) {
@@ -47582,9 +47691,9 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     if (((cp->f_k == 1LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, base); }))) {
     OxlStr cn = o_f_codegen_cname(ename);
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2698 = args; rt_borrow_read(_ba2698); struct o_s_collections_Map* _ba2699 = bind; rt_borrow_read(_ba2699); __rc = o_f_codegen_jav_decl(g, _ba2698, fi2, _ba2699, rnode, 0LL); rt_unborrow(_ba2698); rt_unborrow(_ba2699); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2709 = args; rt_borrow_read(_ba2709); struct o_s_collections_Map* _ba2710 = bind; rt_borrow_read(_ba2710); __rc = o_f_codegen_jav_decl(g, _ba2709, fi2, _ba2710, rnode, 0LL); rt_unborrow(_ba2709); rt_unborrow(_ba2710); __rc; });
     if ((bind != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2700 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2700); __rc = o_f_codegen_ginst_queue(g, base, _ba2700, bind); rt_unborrow(_ba2700); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2711 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2711); __rc = o_f_codegen_ginst_queue(g, base, _ba2711, bind); rt_unborrow(_ba2711); __rc; });
     }
     OxlStr tnew = rt_strcat(rt_strcat(rt_str_lit("o_frm_"), cn), rt_str_lit("()"));
     if ((sc != 0)) {
@@ -47594,7 +47703,7 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     int64_t id = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    { const _t"), rt_itoa(id)), rt_str_lit(" = ")), tnew), rt_str_lit(";")));
-    ({ struct o_s_codegen_GAv* _ba2701 = argvs; rt_borrow_read(_ba2701); o_f_codegen_jspawn_args(g, base, rt_strcat(rt_str_lit("_t"), rt_itoa(id)), _ba2701); rt_unborrow(_ba2701); });
+    ({ struct o_s_codegen_GAv* _ba2712 = argvs; rt_borrow_read(_ba2712); o_f_codegen_jspawn_args(g, base, rt_strcat(rt_str_lit("_t"), rt_itoa(id)), _ba2712); rt_unborrow(_ba2712); });
     o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_str_lit("      rt.rt_spawn_task(_t"), rt_itoa(id)), rt_str_lit("); }")));
     rt_defer_drain_to(_dmark);
     return;
@@ -47606,9 +47715,9 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     int64_t id = g->f_tmpn;
     g->f_tmpn = ((int64_t)((uint64_t)(g->f_tmpn) + (uint64_t)(1LL)));
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2702 = args; rt_borrow_read(_ba2702); struct o_s_collections_Map* _ba2703 = bind; rt_borrow_read(_ba2703); __rc = o_f_codegen_jav_decl(g, _ba2702, fi2, _ba2703, rnode, 0LL); rt_unborrow(_ba2702); rt_unborrow(_ba2703); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2713 = args; rt_borrow_read(_ba2713); struct o_s_collections_Map* _ba2714 = bind; rt_borrow_read(_ba2714); __rc = o_f_codegen_jav_decl(g, _ba2713, fi2, _ba2714, rnode, 0LL); rt_unborrow(_ba2713); rt_unborrow(_ba2714); __rc; });
     if ((bind != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2704 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2704); __rc = o_f_codegen_ginst_queue(g, base, _ba2704, bind); rt_unborrow(_ba2704); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2715 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2715); __rc = o_f_codegen_ginst_queue(g, base, _ba2715, bind); rt_unborrow(_ba2715); __rc; });
     }
     o_f_codegen_wln(g, rt_str_lit("    {"));
     struct o_s_codegen_GAv* afs = 0;
@@ -47629,14 +47738,14 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     av = av->f_next;
     }
-    OxlStr arefs = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2705 = afs; rt_borrow_read(_ba2705); __rc = o_f_codegen_gav_join(_ba2705); rt_unborrow(_ba2705); __rc; });
+    OxlStr arefs = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2716 = afs; rt_borrow_read(_ba2716); __rc = o_f_codegen_gav_join(_ba2716); rt_unborrow(_ba2716); __rc; });
     OxlStr body = rt_str_lit("");
     if ((((rt_streq(name, rt_str_lit("print"))) || (rt_streq(name, rt_str_lit("println")))) || (rt_streq(name, rt_str_lit("new"))))) {
     body = rt_str_lit("rt.rt_trap(9n);");
     } else     if ((rt_streq(name, rt_str_lit("close")))) {
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2706 = args->f_v; rt_borrow_read(_ba2706); __rc = o_f_codegen_xty(g, _ba2706); rt_unborrow(_ba2706); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2717 = args->f_v; rt_borrow_read(_ba2717); __rc = o_f_codegen_xty(g, _ba2717); rt_unborrow(_ba2717); __rc; }));
     }
     if ((o_f_codegen_tyk(g, t) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     body = rt_strcat(rt_strcat(rt_str_lit("rt.rt_close(_a"), rt_itoa(id)), rt_str_lit("_0);"));
@@ -47644,7 +47753,7 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     body = rt_strcat(rt_strcat(rt_str_lit("globalThis.__oxl_ffi.close(_a"), rt_itoa(id)), rt_str_lit("_0);"));
     }
     } else {
-    OxlStr bb = ({ OxlStr __rc; struct o_s_parser_NList* _ba2707 = args; rt_borrow_read(_ba2707); struct o_s_codegen_GAv* _ba2708 = afs; rt_borrow_read(_ba2708); __rc = o_f_codegen_jbuiltin(g, name, _ba2707, _ba2708); rt_unborrow(_ba2707); rt_unborrow(_ba2708); __rc; });
+    OxlStr bb = ({ OxlStr __rc; struct o_s_parser_NList* _ba2718 = args; rt_borrow_read(_ba2718); struct o_s_codegen_GAv* _ba2719 = afs; rt_borrow_read(_ba2719); __rc = o_f_codegen_jbuiltin(g, name, _ba2718, _ba2719); rt_unborrow(_ba2718); rt_unborrow(_ba2719); __rc; });
     if ((rt_len(bb) > 0LL)) {
     body = rt_strcat(bb, rt_str_lit(";"));
     } else {
@@ -47655,7 +47764,7 @@ void o_f_codegen_jspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     callee = rt_strcat(rt_strcat(rt_strcat(rt_str_lit("_a"), rt_itoa(id)), rt_str_lit("_0.methods.")), cp->f_mname);
     arefs = rt_strcat(rt_strcat(rt_str_lit("_a"), rt_itoa(id)), rt_str_lit("_0.obj"));
     if (((afs != 0) && (afs->f_next != 0))) {
-    arefs = rt_strcat(rt_strcat(arefs, rt_str_lit(", ")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2709 = afs->f_next; rt_borrow_read(_ba2709); __rc = o_f_codegen_gav_join(_ba2709); rt_unborrow(_ba2709); __rc; }));
+    arefs = rt_strcat(rt_strcat(arefs, rt_str_lit(", ")), ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2720 = afs->f_next; rt_borrow_read(_ba2720); __rc = o_f_codegen_gav_join(_ba2720); rt_unborrow(_ba2720); __rc; }));
     }
     } else {
     callee = name;
@@ -47689,14 +47798,14 @@ void o_f_codegen_jframe(struct o_s_codegen_G* g, OxlStr qn, struct o_en_parser_N
     g->f_defers = 0;
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_push }; ((void (*)(void*, struct o_s_check_Env*))_fv.fp)(_fv.env, g->f_env); });
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2710 = ty; rt_borrow_read(_ba2710); __rc = o_f_codegen_gty(g, _ba2710); rt_unborrow(_ba2710); __rc; });
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2721 = ty; rt_borrow_read(_ba2721); __rc = o_f_codegen_gty(g, _ba2721); rt_unborrow(_ba2721); __rc; });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fsl, name, (-2LL)); });
 } else { } });
     }
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2711 = ty; rt_borrow_read(_ba2711); __rc = o_f_codegen_gty(g, _ba2711); rt_unborrow(_ba2711); __rc; });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2722 = ty; rt_borrow_read(_ba2722); __rc = o_f_codegen_gty(g, _ba2722); rt_unborrow(_ba2722); __rc; });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_env, name, t); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_env_bind }; ((void (*)(void*, struct o_s_check_Env*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fsl, name, (-2LL)); });
 } else { } });
@@ -47777,7 +47886,7 @@ OxlStr o_f_codegen_jgenall(struct o_s_codegen_G* g) {
     o_f_codegen_gudrain(g, ui, s);
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); });
     o_f_codegen_gdef(g, ui, rt_strcat(rt_str_lit("o_f_"), o_f_codegen_cname(qn)));
-    if ((({ int64_t __rc; struct o_en_parser_Node* _ba2712 = ret; rt_borrow_read(_ba2712); __rc = o_f_codegen_gretdk(g, _ba2712); rt_unborrow(_ba2712); __rc; }) == 2LL)) {
+    if ((({ int64_t __rc; struct o_en_parser_Node* _ba2723 = ret; rt_borrow_read(_ba2723); __rc = o_f_codegen_gretdk(g, _ba2723); rt_unborrow(_ba2723); __rc; }) == 2LL)) {
     o_f_codegen_gdef(g, ui, rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(qn)));
     }
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, qn); })) {
@@ -47795,20 +47904,20 @@ OxlStr o_f_codegen_jgenall(struct o_s_codegen_G* g) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     o_f_codegen_gset_ctx(g, i);
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2713 = ty; rt_borrow_read(_ba2713); __rc = o_f_codegen_gty(g, _ba2713); rt_unborrow(_ba2713); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2724 = ty; rt_borrow_read(_ba2724); __rc = o_f_codegen_gty(g, _ba2724); rt_unborrow(_ba2724); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2714 = init; rt_borrow_read(_ba2714); __rc = o_f_codegen_xty(g, _ba2714); rt_unborrow(_ba2714); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2725 = init; rt_borrow_read(_ba2725); __rc = o_f_codegen_xty(g, _ba2725); rt_unborrow(_ba2725); __rc; });
     }
-    struct o_ret_collections_map_get _r2715 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2716 = uof; rt_borrow_read(_ba2716); __rc = o_f_collections_map_get(_ba2716, rt_itoa(i)); rt_unborrow(_ba2716); __rc; });
-    int64_t ui = _r2715.val;
-    int64_t uerr = _r2715.err;
+    struct o_ret_collections_map_get _r2726 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2727 = uof; rt_borrow_read(_ba2727); __rc = o_f_collections_map_get(_ba2727, rt_itoa(i)); rt_unborrow(_ba2727); __rc; });
+    int64_t ui = _r2726.val;
+    int64_t uerr = _r2726.err;
     if ((uerr == 0)) {
     struct o_s_codegen_GSnp s = o_f_codegen_gusnap(g);
     OxlStr v = o_f_codegen_jzero(g, t);
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2717 = init; rt_borrow_read(_ba2717); __rc = o_f_codegen_jx(g, _ba2717); rt_unborrow(_ba2717); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2718 = init; rt_borrow_read(_ba2718); __rc = o_f_codegen_jconv_v(g, _ba2718, v, t); rt_unborrow(_ba2718); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2728 = init; rt_borrow_read(_ba2728); __rc = o_f_codegen_jx(g, _ba2728); rt_unborrow(_ba2728); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2729 = init; rt_borrow_read(_ba2729); __rc = o_f_codegen_jconv_v(g, _ba2729, v, t); rt_unborrow(_ba2729); __rc; });
     }
     g->f_ginit = ({ OxlStr _pv = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("    o_g_"), o_f_codegen_cname(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, name); }))), rt_str_lit(" = ")), v), rt_str_lit(";")); rt_slice_push(g->f_ginit, sizeof(OxlStr), &_pv); });
     o_f_codegen_gudrain_init(g, ui, s);
@@ -47841,7 +47950,7 @@ OxlStr o_f_codegen_jgenall(struct o_s_codegen_G* g) {
     while ((vu != 0)) {
     int64_t ui = o_f_codegen_gubegin(g);
     struct o_s_codegen_GSnp s = o_f_codegen_gusnap(g);
-    ({ struct o_s_codegen_GVU* _ba2719 = vu; rt_borrow_read(_ba2719); o_f_codegen_jemvtab_one(g, _ba2719); rt_unborrow(_ba2719); });
+    ({ struct o_s_codegen_GVU* _ba2730 = vu; rt_borrow_read(_ba2730); o_f_codegen_jemvtab_one(g, _ba2730); rt_unborrow(_ba2730); });
     o_f_codegen_gudrain(g, ui, s);
     o_f_codegen_gdef(g, ui, rt_strcat(rt_strcat(rt_strcat(rt_str_lit("o_vt_"), o_f_codegen_cname(vu->f_w)), rt_str_lit("_")), o_f_codegen_gvtkey(vu->f_impl)));
     vu = vu->f_next;
@@ -48039,7 +48148,7 @@ OxlStr o_f_codegen_emit_js(struct o_s_check_CkRes* r, int64_t testm, OxlStr only
     int64_t i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
-    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name;     ({ struct o_s_codegen_G* _ba2720 = g; rt_borrow_mut(_ba2720); o_f_codegen_gset_ctx(_ba2720, i); rt_unborrow(_ba2720); });
+    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name;     ({ struct o_s_codegen_G* _ba2731 = g; rt_borrow_mut(_ba2731); o_f_codegen_gset_ctx(_ba2731, i); rt_unborrow(_ba2731); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_set }; ((void (*)(void*, struct o_s_collections_Map*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fidx, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); }), i); });
 } else { } });
     }
@@ -48094,7 +48203,7 @@ OxlStr o_f_codegen_emit_js(struct o_s_check_CkRes* r, int64_t testm, OxlStr only
     g->f_uhits = rt_mkslice(0LL, sizeof(int64_t));
     g->f_live = rt_mkslice(0LL, sizeof(int64_t));
     rt_defer_drain_to(_dmark);
-    return ({ OxlStr __rc; struct o_s_codegen_G* _ba2721 = g; rt_borrow_mut(_ba2721); __rc = o_f_codegen_jgenall(_ba2721); rt_unborrow(_ba2721); __rc; });
+    return ({ OxlStr __rc; struct o_s_codegen_G* _ba2732 = g; rt_borrow_mut(_ba2732); __rc = o_f_codegen_jgenall(_ba2732); rt_unborrow(_ba2732); __rc; });
     rt_defer_drain_to(_dmark);
 }
 
@@ -48169,13 +48278,13 @@ OxlStr o_f_codegen_jx(struct o_s_codegen_G* g, struct o_en_parser_Node* e) {
     rt_defer_drain_to(_dmark);
     return o_f_codegen_jxsusp(g, e, sn);
     }
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba2722 = r; rt_borrow_read(_ba2722); __rc = o_f_codegen_gexpr_has_susp(g, _ba2722); rt_unborrow(_ba2722); __rc; }))) {
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba2733 = r; rt_borrow_read(_ba2733); __rc = o_f_codegen_gexpr_has_susp(g, _ba2733); rt_unborrow(_ba2733); __rc; }))) {
     rt_defer_drain_to(_dmark);
-    return ({ OxlStr __rc; struct o_en_parser_Node* _ba2723 = l; rt_borrow_read(_ba2723); struct o_en_parser_Node* _ba2724 = r; rt_borrow_read(_ba2724); __rc = o_f_codegen_jxguard(g, op, _ba2723, _ba2724); rt_unborrow(_ba2723); rt_unborrow(_ba2724); __rc; });
+    return ({ OxlStr __rc; struct o_en_parser_Node* _ba2734 = l; rt_borrow_read(_ba2734); struct o_en_parser_Node* _ba2735 = r; rt_borrow_read(_ba2735); __rc = o_f_codegen_jxguard(g, op, _ba2734, _ba2735); rt_unborrow(_ba2734); rt_unborrow(_ba2735); __rc; });
     }
 } else { } });
     }
-    OxlStr out = ({ struct o_en_parser_Node* _ms = e; OxlStr _mr; if ((*_ms).tag == 0) { int64_t v = (*_ms).u.v0.f_f0; _mr = rt_strcat(rt_itoa(v), rt_str_lit("n")); } else if ((*_ms).tag == 1) { OxlStr v = (*_ms).u.v1.f_f0; _mr = v; } else if ((*_ms).tag == 2) { OxlStr v = (*_ms).u.v2.f_f0; _mr = rt_strcat(rt_strcat(rt_str_lit("rt.rt_str_lit(\""), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_base64_encode }; ((OxlStr (*)(void*, RtSlice))_fv.fp)(_fv.env, (*o_f_codegen_junesc(v))); })), rt_str_lit("\")")); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_jxname(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2725 = f; rt_borrow_read(_ba2725); struct o_s_parser_NList* _ba2726 = args; rt_borrow_read(_ba2726); __rc = o_f_codegen_jcall(g, _ba2725, _ba2726); rt_unborrow(_ba2725); rt_unborrow(_ba2726); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2727 = obj; rt_borrow_read(_ba2727); __rc = o_f_codegen_jxfield(g, _ba2727, name); rt_unborrow(_ba2727); __rc; }); } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2728 = obj; rt_borrow_read(_ba2728); struct o_s_parser_NList* _ba2729 = fields; rt_borrow_read(_ba2729); __rc = o_f_codegen_jxlit(g, _ba2728, _ba2729); rt_unborrow(_ba2728); rt_unborrow(_ba2729); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; struct o_en_parser_Node* e = (*_ms).u.v38.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2730 = e; rt_borrow_read(_ba2730); struct o_en_parser_Node* _ba2731 = ty; rt_borrow_read(_ba2731); __rc = o_f_codegen_jxas(g, _ba2730, _ba2731); rt_unborrow(_ba2730); rt_unborrow(_ba2731); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2732 = l; rt_borrow_read(_ba2732); struct o_en_parser_Node* _ba2733 = r; rt_borrow_read(_ba2733); __rc = o_f_codegen_jxbin(g, op, _ba2732, _ba2733, e); rt_unborrow(_ba2732); rt_unborrow(_ba2733); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2734 = e; rt_borrow_read(_ba2734); __rc = o_f_codegen_jxun(g, op, _ba2734); rt_unborrow(_ba2734); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2735 = e; rt_borrow_read(_ba2735); struct o_s_parser_NList* _ba2736 = arms; rt_borrow_read(_ba2736); __rc = o_f_codegen_jmatch(g, _ba2735, _ba2736); rt_unborrow(_ba2735); rt_unborrow(_ba2736); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2737 = obj; rt_borrow_read(_ba2737); struct o_en_parser_Node* _ba2738 = idx; rt_borrow_read(_ba2738); __rc = o_f_codegen_jxindex(g, _ba2737, _ba2738); rt_unborrow(_ba2737); rt_unborrow(_ba2738); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2739 = obj; rt_borrow_read(_ba2739); struct o_en_parser_Node* _ba2740 = lo; rt_borrow_read(_ba2740); struct o_en_parser_Node* _ba2741 = hi; rt_borrow_read(_ba2741); __rc = o_f_codegen_jxslice(g, _ba2739, _ba2740, _ba2741); rt_unborrow(_ba2739); rt_unborrow(_ba2740); rt_unborrow(_ba2741); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ OxlStr __rc; struct o_s_parser_NList* _ba2742 = params; rt_borrow_read(_ba2742); struct o_en_parser_Node* _ba2743 = body; rt_borrow_read(_ba2743); __rc = o_f_codegen_jclosure(g, _ba2742, _ba2743); rt_unborrow(_ba2742); rt_unborrow(_ba2743); __rc; }); } else { _mr = rt_str_lit("null"); } _mr; });
+    OxlStr out = ({ struct o_en_parser_Node* _ms = e; OxlStr _mr; if ((*_ms).tag == 0) { int64_t v = (*_ms).u.v0.f_f0; _mr = rt_strcat(rt_itoa(v), rt_str_lit("n")); } else if ((*_ms).tag == 1) { OxlStr v = (*_ms).u.v1.f_f0; _mr = v; } else if ((*_ms).tag == 2) { OxlStr v = (*_ms).u.v2.f_f0; _mr = rt_strcat(rt_strcat(rt_str_lit("rt.rt_str_lit(\""), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_base64_encode }; ((OxlStr (*)(void*, RtSlice))_fv.fp)(_fv.env, (*o_f_codegen_junesc(v))); })), rt_str_lit("\")")); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_jxname(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2736 = f; rt_borrow_read(_ba2736); struct o_s_parser_NList* _ba2737 = args; rt_borrow_read(_ba2737); __rc = o_f_codegen_jcall(g, _ba2736, _ba2737); rt_unborrow(_ba2736); rt_unborrow(_ba2737); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2738 = obj; rt_borrow_read(_ba2738); __rc = o_f_codegen_jxfield(g, _ba2738, name); rt_unborrow(_ba2738); __rc; }); } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2739 = obj; rt_borrow_read(_ba2739); struct o_s_parser_NList* _ba2740 = fields; rt_borrow_read(_ba2740); __rc = o_f_codegen_jxlit(g, _ba2739, _ba2740); rt_unborrow(_ba2739); rt_unborrow(_ba2740); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; struct o_en_parser_Node* e = (*_ms).u.v38.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2741 = e; rt_borrow_read(_ba2741); struct o_en_parser_Node* _ba2742 = ty; rt_borrow_read(_ba2742); __rc = o_f_codegen_jxas(g, _ba2741, _ba2742); rt_unborrow(_ba2741); rt_unborrow(_ba2742); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2743 = l; rt_borrow_read(_ba2743); struct o_en_parser_Node* _ba2744 = r; rt_borrow_read(_ba2744); __rc = o_f_codegen_jxbin(g, op, _ba2743, _ba2744, e); rt_unborrow(_ba2743); rt_unborrow(_ba2744); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2745 = e; rt_borrow_read(_ba2745); __rc = o_f_codegen_jxun(g, op, _ba2745); rt_unborrow(_ba2745); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2746 = e; rt_borrow_read(_ba2746); struct o_s_parser_NList* _ba2747 = arms; rt_borrow_read(_ba2747); __rc = o_f_codegen_jmatch(g, _ba2746, _ba2747); rt_unborrow(_ba2746); rt_unborrow(_ba2747); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2748 = obj; rt_borrow_read(_ba2748); struct o_en_parser_Node* _ba2749 = idx; rt_borrow_read(_ba2749); __rc = o_f_codegen_jxindex(g, _ba2748, _ba2749); rt_unborrow(_ba2748); rt_unborrow(_ba2749); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2750 = obj; rt_borrow_read(_ba2750); struct o_en_parser_Node* _ba2751 = lo; rt_borrow_read(_ba2751); struct o_en_parser_Node* _ba2752 = hi; rt_borrow_read(_ba2752); __rc = o_f_codegen_jxslice(g, _ba2750, _ba2751, _ba2752); rt_unborrow(_ba2750); rt_unborrow(_ba2751); rt_unborrow(_ba2752); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ OxlStr __rc; struct o_s_parser_NList* _ba2753 = params; rt_borrow_read(_ba2753); struct o_en_parser_Node* _ba2754 = body; rt_borrow_read(_ba2754); __rc = o_f_codegen_jclosure(g, _ba2753, _ba2754); rt_unborrow(_ba2753); rt_unborrow(_ba2754); __rc; }); } else { _mr = rt_str_lit("null"); } _mr; });
     rt_defer_drain_to(_dmark);
     return out;
     rt_defer_drain_to(_dmark);
@@ -48422,12 +48531,12 @@ int64_t o_f_codegen_lalign(struct o_s_codegen_G* g, int64_t t) {
     }
     if ((k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); })) {
-    struct o_ret_collections_map_get _r2744 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2745 = g->f_ck->f_structs; rt_borrow_read(_ba2745); __rc = o_f_collections_map_get(_ba2745, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2745); __rc; });
-    int64_t si = _r2744.val;
-    int64_t err = _r2744.err;
+    struct o_ret_collections_map_get _r2755 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2756 = g->f_ck->f_structs; rt_borrow_read(_ba2756); __rc = o_f_collections_map_get(_ba2756, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2756); __rc; });
+    int64_t si = _r2755.val;
+    int64_t err = _r2755.err;
     if ((err == 0)) {
     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_s_check_FList* _ba2746 = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields; rt_borrow_read(_ba2746); __rc = o_f_codegen_lalign_fields(g, _ba2746); rt_unborrow(_ba2746); __rc; });
+    return ({ int64_t __rc; struct o_s_check_FList* _ba2757 = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields; rt_borrow_read(_ba2757); __rc = o_f_codegen_lalign_fields(g, _ba2757); rt_unborrow(_ba2757); __rc; });
     }
     }
     rt_defer_drain_to(_dmark);
@@ -48446,14 +48555,14 @@ int64_t o_f_codegen_lenum_payload(struct o_s_codegen_G* g, OxlStr name) {
     RtDefer *_dmark = rt_defer_mark();
     int64_t psz = 0LL;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, name); })) {
-    struct o_ret_collections_map_get _r2747 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2748 = g->f_ck->f_enums; rt_borrow_read(_ba2748); __rc = o_f_collections_map_get(_ba2748, name); rt_unborrow(_ba2748); __rc; });
-    int64_t ei = _r2747.val;
-    int64_t err = _r2747.err;
+    struct o_ret_collections_map_get _r2758 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2759 = g->f_ck->f_enums; rt_borrow_read(_ba2759); __rc = o_f_collections_map_get(_ba2759, name); rt_unborrow(_ba2759); __rc; });
+    int64_t ei = _r2758.val;
+    int64_t err = _r2758.err;
     if ((err == 0)) {
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
     while ((vl != 0)) {
     if ((vl->f_v->f_fields != 0)) {
-    int64_t vs = ({ int64_t __rc; struct o_s_check_FList* _ba2749 = vl->f_v->f_fields; rt_borrow_read(_ba2749); __rc = o_f_codegen_lsize_fields(g, _ba2749); rt_unborrow(_ba2749); __rc; });
+    int64_t vs = ({ int64_t __rc; struct o_s_check_FList* _ba2760 = vl->f_v->f_fields; rt_borrow_read(_ba2760); __rc = o_f_codegen_lsize_fields(g, _ba2760); rt_unborrow(_ba2760); __rc; });
     if ((vs > psz)) {
     psz = vs;
     }
@@ -48489,12 +48598,12 @@ int64_t o_f_codegen_lsize(struct o_s_codegen_G* g, int64_t t) {
     }
     if ((k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); })) {
-    struct o_ret_collections_map_get _r2750 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2751 = g->f_ck->f_structs; rt_borrow_read(_ba2751); __rc = o_f_collections_map_get(_ba2751, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2751); __rc; });
-    int64_t si = _r2750.val;
-    int64_t err = _r2750.err;
+    struct o_ret_collections_map_get _r2761 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2762 = g->f_ck->f_structs; rt_borrow_read(_ba2762); __rc = o_f_collections_map_get(_ba2762, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2762); __rc; });
+    int64_t si = _r2761.val;
+    int64_t err = _r2761.err;
     if ((err == 0)) {
     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_s_check_FList* _ba2752 = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields; rt_borrow_read(_ba2752); __rc = o_f_codegen_lsize_fields(g, _ba2752); rt_unborrow(_ba2752); __rc; });
+    return ({ int64_t __rc; struct o_s_check_FList* _ba2763 = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields; rt_borrow_read(_ba2763); __rc = o_f_codegen_lsize_fields(g, _ba2763); rt_unborrow(_ba2763); __rc; });
     }
     }
     rt_defer_drain_to(_dmark);
@@ -48534,9 +48643,9 @@ int64_t o_f_codegen_lfield_idx(struct o_s_codegen_G* g, OxlStr sname, OxlStr fna
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
-    struct o_ret_collections_map_get _r2753 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2754 = g->f_ck->f_structs; rt_borrow_read(_ba2754); __rc = o_f_collections_map_get(_ba2754, sname); rt_unborrow(_ba2754); __rc; });
-    int64_t si = _r2753.val;
-    int64_t err = _r2753.err;
+    struct o_ret_collections_map_get _r2764 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2765 = g->f_ck->f_structs; rt_borrow_read(_ba2765); __rc = o_f_collections_map_get(_ba2765, sname); rt_unborrow(_ba2765); __rc; });
+    int64_t si = _r2764.val;
+    int64_t err = _r2764.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return 0LL;
@@ -48620,9 +48729,9 @@ OxlStr o_f_codegen_lstrlit(struct o_s_codegen_G* g, OxlStr s) {
     RtDefer *_dmark = rt_defer_mark();
     OxlStr d = o_f_codegen_lunesc(s);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_lstrs, d); })) {
-    struct o_ret_collections_map_get _r2755 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2756 = g->f_lstrs; rt_borrow_read(_ba2756); __rc = o_f_collections_map_get(_ba2756, d); rt_unborrow(_ba2756); __rc; });
-    int64_t v = _r2755.val;
-    int64_t err = _r2755.err;
+    struct o_ret_collections_map_get _r2766 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2767 = g->f_lstrs; rt_borrow_read(_ba2767); __rc = o_f_collections_map_get(_ba2767, d); rt_unborrow(_ba2767); __rc; });
+    int64_t v = _r2766.val;
+    int64_t err = _r2766.err;
     if ((err == 0)) {
     rt_defer_drain_to(_dmark);
     return rt_strcat(rt_str_lit("@.str_"), rt_itoa(v));
@@ -48712,9 +48821,9 @@ void o_f_codegen_labi_eb_at(struct o_s_codegen_G* g, int64_t t, int64_t off, str
     int64_t k = o_f_codegen_tyk(g, t);
     if ((k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); })) {
-    struct o_ret_collections_map_get _r2759 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2760 = g->f_ck->f_structs; rt_borrow_read(_ba2760); __rc = o_f_collections_map_get(_ba2760, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2760); __rc; });
-    int64_t si = _r2759.val;
-    int64_t err = _r2759.err;
+    struct o_ret_collections_map_get _r2770 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2771 = g->f_ck->f_structs; rt_borrow_read(_ba2771); __rc = o_f_collections_map_get(_ba2771, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2771); __rc; });
+    int64_t si = _r2770.val;
+    int64_t err = _r2770.err;
     if ((err == 0)) {
     int64_t fof = 0LL;
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
@@ -48733,16 +48842,16 @@ void o_f_codegen_labi_eb_at(struct o_s_codegen_G* g, int64_t t, int64_t off, str
     o_f_codegen_leb_span(ws, off, 8LL, 1LL);
     OxlStr en = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, en); })) {
-    struct o_ret_collections_map_get _r2761 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2762 = g->f_ck->f_enums; rt_borrow_read(_ba2762); __rc = o_f_collections_map_get(_ba2762, en); rt_unborrow(_ba2762); __rc; });
-    int64_t ei = _r2761.val;
-    int64_t err = _r2761.err;
+    struct o_ret_collections_map_get _r2772 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2773 = g->f_ck->f_enums; rt_borrow_read(_ba2773); __rc = o_f_collections_map_get(_ba2773, en); rt_unborrow(_ba2773); __rc; });
+    int64_t ei = _r2772.val;
+    int64_t err = _r2772.err;
     if ((err == 0)) {
     int64_t psz = 0LL;
     struct o_s_check_FList* bv = 0;
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
     while ((vl != 0)) {
     if ((vl->f_v->f_fields != 0)) {
-    int64_t vs = ({ int64_t __rc; struct o_s_check_FList* _ba2763 = vl->f_v->f_fields; rt_borrow_read(_ba2763); __rc = o_f_codegen_lsize_fields(g, _ba2763); rt_unborrow(_ba2763); __rc; });
+    int64_t vs = ({ int64_t __rc; struct o_s_check_FList* _ba2774 = vl->f_v->f_fields; rt_borrow_read(_ba2774); __rc = o_f_codegen_lsize_fields(g, _ba2774); rt_unborrow(_ba2774); __rc; });
     if ((vs > psz)) {
     psz = vs;
     bv = vl->f_v->f_fields;
@@ -48809,7 +48918,7 @@ struct o_s_codegen_LEb* o_f_codegen_labi_eb(struct o_s_codegen_G* g, int64_t t) 
     }
     if (((k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (k == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     struct o_s_codegen_LEb* cls = ({ struct o_s_codegen_LEb *_nb = rt_alloc_own(sizeof(struct o_s_codegen_LEb)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_LEb)); _nb; });
-    ({ struct o_s_codegen_LEb* _ba2764 = cls; rt_borrow_mut(_ba2764); o_f_codegen_labi_eb_at(g, t, 0LL, _ba2764); rt_unborrow(_ba2764); });
+    ({ struct o_s_codegen_LEb* _ba2775 = cls; rt_borrow_mut(_ba2775); o_f_codegen_labi_eb_at(g, t, 0LL, _ba2775); rt_unborrow(_ba2775); });
     if ((cls->f_gp == 1LL)) {
     ws->f_gp = ((int64_t)((uint64_t)(ws->f_gp) + (uint64_t)(1LL)));
     }
@@ -48989,7 +49098,7 @@ OxlStr o_f_codegen_labi_args(struct o_s_codegen_G* g, OxlStr a, int64_t gp0) {
     if ((i > 0LL)) {
     out = rt_strcat(out, rt_str_lit(", "));
     }
-    out = rt_strcat(out, ({ OxlStr __rc; struct o_s_codegen_LEb* _ba2765 = m; rt_borrow_mut(_ba2765); __rc = o_f_codegen_labi_arg(g, (*({ RtSlice _ms = ps; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), _ba2765); rt_unborrow(_ba2765); __rc; }));
+    out = rt_strcat(out, ({ OxlStr __rc; struct o_s_codegen_LEb* _ba2776 = m; rt_borrow_mut(_ba2776); __rc = o_f_codegen_labi_arg(g, (*({ RtSlice _ms = ps; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), _ba2776); rt_unborrow(_ba2776); __rc; }));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     rt_defer_drain_to(_dmark);
@@ -49087,7 +49196,7 @@ OxlStr o_f_codegen_labi_sig(struct o_s_codegen_G* g, OxlStr d) {
     if ((i > 0LL)) {
     np = rt_strcat(np, rt_str_lit(", "));
     }
-    np = rt_strcat(np, ({ OxlStr __rc; struct o_s_codegen_LEb* _ba2766 = m; rt_borrow_mut(_ba2766); __rc = o_f_codegen_labi_sig_pt(g, (*({ RtSlice _ms = ps; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), _ba2766); rt_unborrow(_ba2766); __rc; }));
+    np = rt_strcat(np, ({ OxlStr __rc; struct o_s_codegen_LEb* _ba2777 = m; rt_borrow_mut(_ba2777); __rc = o_f_codegen_labi_sig_pt(g, (*({ RtSlice _ms = ps; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), _ba2777); rt_unborrow(_ba2777); __rc; }));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     }
@@ -49790,7 +49899,7 @@ OxlStr o_f_codegen_lunword(struct o_s_codegen_G* g, OxlStr v, int64_t t) {
 
 OxlStr o_f_codegen_lref_p(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
-    int64_t si = ({ int64_t __rc; struct o_s_check_Env* _ba2767 = g->f_fsl; rt_borrow_read(_ba2767); __rc = o_f_codegen_genv_get(_ba2767, n); rt_unborrow(_ba2767); __rc; });
+    int64_t si = ({ int64_t __rc; struct o_s_check_Env* _ba2778 = g->f_fsl; rt_borrow_read(_ba2778); __rc = o_f_codegen_genv_get(_ba2778, n); rt_unborrow(_ba2778); __rc; });
     if ((si >= 0LL)) {
     if ((g->f_inframe == 1LL)) {
     rt_defer_drain_to(_dmark);
@@ -49815,7 +49924,7 @@ OxlStr o_f_codegen_lref_p(struct o_s_codegen_G* g, OxlStr n) {
 
 int o_f_codegen_lbound_p(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
-    if ((({ int64_t __rc; struct o_s_check_Env* _ba2768 = g->f_fsl; rt_borrow_read(_ba2768); __rc = o_f_codegen_genv_get(_ba2768, n); rt_unborrow(_ba2768); __rc; }) >= 0LL)) {
+    if ((({ int64_t __rc; struct o_s_check_Env* _ba2779 = g->f_fsl; rt_borrow_read(_ba2779); __rc = o_f_codegen_genv_get(_ba2779, n); rt_unborrow(_ba2779); __rc; }) >= 0LL)) {
     rt_defer_drain_to(_dmark);
     return 1;
     }
@@ -49854,23 +49963,23 @@ OxlStr o_f_codegen_laddr(struct o_s_codegen_G* g, struct o_en_parser_Node* e) {
     rt_defer_drain_to(_dmark);
     return p;
     }
-} else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     int64_t ot = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2769 = obj; rt_borrow_read(_ba2769); __rc = o_f_codegen_xty(g, _ba2769); rt_unborrow(_ba2769); __rc; }));
+} else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     int64_t ot = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2780 = obj; rt_borrow_read(_ba2780); __rc = o_f_codegen_xty(g, _ba2780); rt_unborrow(_ba2780); __rc; }));
     int64_t ok = o_f_codegen_tyk(g, ot);
     OxlStr base = rt_str_lit("");
     OxlStr sty = rt_str_lit("");
     OxlStr sn = o_f_codegen_laggr_name(g, ot);
     if ((((ok == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (ok == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) || (ok == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
-    base = ({ OxlStr __rc; struct o_en_parser_Node* _ba2770 = obj; rt_borrow_read(_ba2770); __rc = o_f_codegen_lx(g, _ba2770); rt_unborrow(_ba2770); __rc; });
+    base = ({ OxlStr __rc; struct o_en_parser_Node* _ba2781 = obj; rt_borrow_read(_ba2781); __rc = o_f_codegen_lx(g, _ba2781); rt_unborrow(_ba2781); __rc; });
     sty = o_f_codegen_lty(g, o_f_codegen_gdt(g, ot));
     } else {
-    base = ({ OxlStr __rc; struct o_en_parser_Node* _ba2771 = obj; rt_borrow_read(_ba2771); __rc = o_f_codegen_laddr(g, _ba2771); rt_unborrow(_ba2771); __rc; });
+    base = ({ OxlStr __rc; struct o_en_parser_Node* _ba2782 = obj; rt_borrow_read(_ba2782); __rc = o_f_codegen_laddr(g, _ba2782); rt_unborrow(_ba2782); __rc; });
     sty = o_f_codegen_lty(g, ot);
     }
     int64_t fi = o_f_codegen_lfield_idx(g, sn, name);
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lgepf(g, sty, base, fi);
 } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     rt_defer_drain_to(_dmark);
-    return ({ OxlStr __rc; struct o_en_parser_Node* _ba2772 = obj; rt_borrow_read(_ba2772); struct o_en_parser_Node* _ba2773 = idx; rt_borrow_read(_ba2773); __rc = o_f_codegen_lindex_ptr(g, _ba2772, _ba2773); rt_unborrow(_ba2772); rt_unborrow(_ba2773); __rc; });
+    return ({ OxlStr __rc; struct o_en_parser_Node* _ba2783 = obj; rt_borrow_read(_ba2783); struct o_en_parser_Node* _ba2784 = idx; rt_borrow_read(_ba2784); __rc = o_f_codegen_lindex_ptr(g, _ba2783, _ba2784); rt_unborrow(_ba2783); rt_unborrow(_ba2784); __rc; });
 } else { } });
     int64_t t = o_f_codegen_xty(g, e);
     OxlStr v = o_f_codegen_lx(g, e);
@@ -49953,13 +50062,13 @@ OxlStr o_f_codegen_lx(struct o_s_codegen_G* g, struct o_en_parser_Node* e) {
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lxsusp_pop(g, e, sn);
     }
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba2774 = r; rt_borrow_read(_ba2774); __rc = o_f_codegen_gexpr_has_susp(g, _ba2774); rt_unborrow(_ba2774); __rc; }))) {
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba2785 = r; rt_borrow_read(_ba2785); __rc = o_f_codegen_gexpr_has_susp(g, _ba2785); rt_unborrow(_ba2785); __rc; }))) {
     rt_defer_drain_to(_dmark);
-    return ({ OxlStr __rc; struct o_en_parser_Node* _ba2775 = l; rt_borrow_read(_ba2775); struct o_en_parser_Node* _ba2776 = r; rt_borrow_read(_ba2776); __rc = o_f_codegen_lxguard(g, op, _ba2775, _ba2776); rt_unborrow(_ba2775); rt_unborrow(_ba2776); __rc; });
+    return ({ OxlStr __rc; struct o_en_parser_Node* _ba2786 = l; rt_borrow_read(_ba2786); struct o_en_parser_Node* _ba2787 = r; rt_borrow_read(_ba2787); __rc = o_f_codegen_lxguard(g, op, _ba2786, _ba2787); rt_unborrow(_ba2786); rt_unborrow(_ba2787); __rc; });
     }
 } else { } });
     }
-    OxlStr out = ({ struct o_en_parser_Node* _ms = e; OxlStr _mr; if ((*_ms).tag == 0) { int64_t v = (*_ms).u.v0.f_f0; _mr = rt_itoa(v); } else if ((*_ms).tag == 1) { OxlStr s = (*_ms).u.v1.f_f0; _mr = s; } else if ((*_ms).tag == 2) { OxlStr s = (*_ms).u.v2.f_f0; _mr = o_f_codegen_lxstr(g, s); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_lxname(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2777 = f; rt_borrow_read(_ba2777); struct o_s_parser_NList* _ba2778 = args; rt_borrow_read(_ba2778); __rc = o_f_codegen_lcall(g, _ba2777, _ba2778); rt_unborrow(_ba2777); rt_unborrow(_ba2778); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2779 = obj; rt_borrow_read(_ba2779); __rc = o_f_codegen_lxfield(g, _ba2779, name); rt_unborrow(_ba2779); __rc; }); } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2780 = obj; rt_borrow_read(_ba2780); struct o_s_parser_NList* _ba2781 = fields; rt_borrow_read(_ba2781); __rc = o_f_codegen_lxlit(g, _ba2780, _ba2781); rt_unborrow(_ba2780); rt_unborrow(_ba2781); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; struct o_en_parser_Node* e = (*_ms).u.v38.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2782 = e; rt_borrow_read(_ba2782); struct o_en_parser_Node* _ba2783 = ty; rt_borrow_read(_ba2783); __rc = o_f_codegen_lxas(g, _ba2782, _ba2783); rt_unborrow(_ba2782); rt_unborrow(_ba2783); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2784 = l; rt_borrow_read(_ba2784); struct o_en_parser_Node* _ba2785 = r; rt_borrow_read(_ba2785); __rc = o_f_codegen_lxbin(g, op, _ba2784, _ba2785, e); rt_unborrow(_ba2784); rt_unborrow(_ba2785); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2786 = e; rt_borrow_read(_ba2786); __rc = o_f_codegen_lxun(g, op, _ba2786); rt_unborrow(_ba2786); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2787 = e; rt_borrow_read(_ba2787); struct o_s_parser_NList* _ba2788 = arms; rt_borrow_read(_ba2788); __rc = o_f_codegen_lmatch(g, _ba2787, _ba2788); rt_unborrow(_ba2787); rt_unborrow(_ba2788); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2789 = obj; rt_borrow_read(_ba2789); struct o_en_parser_Node* _ba2790 = idx; rt_borrow_read(_ba2790); __rc = o_f_codegen_lxindex(g, _ba2789, _ba2790); rt_unborrow(_ba2789); rt_unborrow(_ba2790); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2791 = obj; rt_borrow_read(_ba2791); struct o_en_parser_Node* _ba2792 = lo; rt_borrow_read(_ba2792); struct o_en_parser_Node* _ba2793 = hi; rt_borrow_read(_ba2793); __rc = o_f_codegen_lxslice(g, _ba2791, _ba2792, _ba2793); rt_unborrow(_ba2791); rt_unborrow(_ba2792); rt_unborrow(_ba2793); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ OxlStr __rc; struct o_s_parser_NList* _ba2794 = params; rt_borrow_read(_ba2794); struct o_en_parser_Node* _ba2795 = body; rt_borrow_read(_ba2795); __rc = o_f_codegen_lclosure(g, _ba2794, _ba2795); rt_unborrow(_ba2794); rt_unborrow(_ba2795); __rc; }); } else { _mr = rt_str_lit("zeroinitializer"); } _mr; });
+    OxlStr out = ({ struct o_en_parser_Node* _ms = e; OxlStr _mr; if ((*_ms).tag == 0) { int64_t v = (*_ms).u.v0.f_f0; _mr = rt_itoa(v); } else if ((*_ms).tag == 1) { OxlStr s = (*_ms).u.v1.f_f0; _mr = s; } else if ((*_ms).tag == 2) { OxlStr s = (*_ms).u.v2.f_f0; _mr = o_f_codegen_lxstr(g, s); } else if ((*_ms).tag == 3) { OxlStr n = (*_ms).u.v3.f_n; _mr = o_f_codegen_lxname(g, n); } else if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2788 = f; rt_borrow_read(_ba2788); struct o_s_parser_NList* _ba2789 = args; rt_borrow_read(_ba2789); __rc = o_f_codegen_lcall(g, _ba2788, _ba2789); rt_unborrow(_ba2788); rt_unborrow(_ba2789); __rc; }); } else if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2790 = obj; rt_borrow_read(_ba2790); __rc = o_f_codegen_lxfield(g, _ba2790, name); rt_unborrow(_ba2790); __rc; }); } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields; struct o_en_parser_Node* obj = (*_ms).u.v8.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2791 = obj; rt_borrow_read(_ba2791); struct o_s_parser_NList* _ba2792 = fields; rt_borrow_read(_ba2792); __rc = o_f_codegen_lxlit(g, _ba2791, _ba2792); rt_unborrow(_ba2791); rt_unborrow(_ba2792); __rc; }); } else if ((*_ms).tag == 38) { struct o_en_parser_Node* ty = (*_ms).u.v38.f_ty; struct o_en_parser_Node* e = (*_ms).u.v38.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2793 = e; rt_borrow_read(_ba2793); struct o_en_parser_Node* _ba2794 = ty; rt_borrow_read(_ba2794); __rc = o_f_codegen_lxas(g, _ba2793, _ba2794); rt_unborrow(_ba2793); rt_unborrow(_ba2794); __rc; }); } else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2795 = l; rt_borrow_read(_ba2795); struct o_en_parser_Node* _ba2796 = r; rt_borrow_read(_ba2796); __rc = o_f_codegen_lxbin(g, op, _ba2795, _ba2796, e); rt_unborrow(_ba2795); rt_unborrow(_ba2796); __rc; }); } else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e; OxlStr op = (*_ms).u.v11.f_op; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2797 = e; rt_borrow_read(_ba2797); __rc = o_f_codegen_lxun(g, op, _ba2797); rt_unborrow(_ba2797); __rc; }); } else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2798 = e; rt_borrow_read(_ba2798); struct o_s_parser_NList* _ba2799 = arms; rt_borrow_read(_ba2799); __rc = o_f_codegen_lmatch(g, _ba2798, _ba2799); rt_unborrow(_ba2798); rt_unborrow(_ba2799); __rc; }); } else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2800 = obj; rt_borrow_read(_ba2800); struct o_en_parser_Node* _ba2801 = idx; rt_borrow_read(_ba2801); __rc = o_f_codegen_lxindex(g, _ba2800, _ba2801); rt_unborrow(_ba2800); rt_unborrow(_ba2801); __rc; }); } else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj; _mr = ({ OxlStr __rc; struct o_en_parser_Node* _ba2802 = obj; rt_borrow_read(_ba2802); struct o_en_parser_Node* _ba2803 = lo; rt_borrow_read(_ba2803); struct o_en_parser_Node* _ba2804 = hi; rt_borrow_read(_ba2804); __rc = o_f_codegen_lxslice(g, _ba2802, _ba2803, _ba2804); rt_unborrow(_ba2802); rt_unborrow(_ba2803); rt_unborrow(_ba2804); __rc; }); } else if ((*_ms).tag == 48) { struct o_en_parser_Node* body = (*_ms).u.v48.f_body; struct o_s_parser_NList* params = (*_ms).u.v48.f_params; _mr = ({ OxlStr __rc; struct o_s_parser_NList* _ba2805 = params; rt_borrow_read(_ba2805); struct o_en_parser_Node* _ba2806 = body; rt_borrow_read(_ba2806); __rc = o_f_codegen_lclosure(g, _ba2805, _ba2806); rt_unborrow(_ba2805); rt_unborrow(_ba2806); __rc; }); } else { _mr = rt_str_lit("zeroinitializer"); } _mr; });
     rt_defer_drain_to(_dmark);
     return out;
     rt_defer_drain_to(_dmark);
@@ -50014,9 +50123,9 @@ OxlStr o_f_codegen_lxfnv(struct o_s_codegen_G* g, OxlStr n) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
     }
-    struct o_ret_collections_map_get _r2796 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2797 = g->f_ck->f_fns; rt_borrow_read(_ba2797); __rc = o_f_collections_map_get(_ba2797, qn); rt_unborrow(_ba2797); __rc; });
-    int64_t fi = _r2796.val;
-    int64_t err = _r2796.err;
+    struct o_ret_collections_map_get _r2807 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2808 = g->f_ck->f_fns; rt_borrow_read(_ba2808); __rc = o_f_collections_map_get(_ba2808, qn); rt_unborrow(_ba2808); __rc; });
+    int64_t fi = _r2807.val;
+    int64_t err = _r2807.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
@@ -50057,9 +50166,9 @@ OxlStr o_f_codegen_lxfield(struct o_s_codegen_G* g, struct o_en_parser_Node* obj
     }
     }
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_globals, qn); })) {
-    struct o_ret_collections_map_get _r2798 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2799 = g->f_ck->f_globals; rt_borrow_read(_ba2799); __rc = o_f_collections_map_get(_ba2799, qn); rt_unborrow(_ba2799); __rc; });
-    int64_t gt = _r2798.val;
-    int64_t gerr = _r2798.err;
+    struct o_ret_collections_map_get _r2809 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2810 = g->f_ck->f_globals; rt_borrow_read(_ba2810); __rc = o_f_collections_map_get(_ba2810, qn); rt_unborrow(_ba2810); __rc; });
+    int64_t gt = _r2809.val;
+    int64_t gerr = _r2809.err;
     if ((gerr == 0)) {
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lload(g, o_f_codegen_lty(g, gt), rt_strcat(rt_str_lit("@o_g_"), o_f_codegen_cname(qn)));
@@ -50095,10 +50204,10 @@ OxlStr o_f_codegen_lxlit(struct o_s_codegen_G* g, struct o_en_parser_Node* obj, 
     OxlStr pv = rt_str_lit("zeroinitializer");
     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val; OxlStr name = (*_ms).u.v5.f_name;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2800 = val; rt_borrow_read(_ba2800); __rc = o_f_codegen_lx(g, _ba2800); rt_unborrow(_ba2800); __rc; });
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val; OxlStr name = (*_ms).u.v5.f_name;     OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2811 = val; rt_borrow_read(_ba2811); __rc = o_f_codegen_lx(g, _ba2811); rt_unborrow(_ba2811); __rc; });
     int64_t ft = o_f_codegen_gfield_ty(g, path, name);
     if ((ft >= 0LL)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2801 = val; rt_borrow_read(_ba2801); __rc = o_f_codegen_lconv_v(g, _ba2801, v, ft); rt_unborrow(_ba2801); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2812 = val; rt_borrow_read(_ba2812); __rc = o_f_codegen_lconv_v(g, _ba2812, v, ft); rt_unborrow(_ba2812); __rc; });
     pv = o_f_codegen_linsv(g, pty, pv, o_f_codegen_lty(g, ft), v, o_f_codegen_lfield_idx(g, path, name));
     }
 } else { } });
@@ -50758,7 +50867,7 @@ struct o_s_codegen_GAv* o_f_codegen_lav(struct o_s_codegen_G* g, struct o_s_pars
     }
     }
     if ((!isty)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2802 = l->f_v; rt_borrow_read(_ba2802); __rc = o_f_codegen_lx(g, _ba2802); rt_unborrow(_ba2802); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2813 = l->f_v; rt_borrow_read(_ba2813); __rc = o_f_codegen_lx(g, _ba2813); rt_unborrow(_ba2813); __rc; });
     }
     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
     c->f_v = v;
@@ -50783,11 +50892,11 @@ struct o_s_codegen_GAv* o_f_codegen_lav_ps(struct o_s_codegen_G* g, struct o_s_p
     struct o_s_check_IList* il = ps;
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2803 = al->f_v; rt_borrow_read(_ba2803); __rc = o_f_codegen_lx(g, _ba2803); rt_unborrow(_ba2803); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2814 = al->f_v; rt_borrow_read(_ba2814); __rc = o_f_codegen_lx(g, _ba2814); rt_unborrow(_ba2814); __rc; });
     OxlStr apre = rt_str_lit("");
     OxlStr apost = rt_str_lit("");
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2804 = al->f_v; rt_borrow_read(_ba2804); __rc = o_f_codegen_larg_c(g, _ba2804, v, il->f_v, 0, 2LL); rt_unborrow(_ba2804); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2815 = al->f_v; rt_borrow_read(_ba2815); __rc = o_f_codegen_larg_c(g, _ba2815, v, il->f_v, 0, 2LL); rt_unborrow(_ba2815); __rc; });
     v = o.f_v;
     apre = o.f_pre;
     apost = o.f_post;
@@ -50819,7 +50928,7 @@ OxlStr o_f_codegen_lclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     struct o_s_codegen_GS* sc = ({ struct o_s_codegen_GS *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GS)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GS)); _nb; });
     sc->f_l = 0;
     sc->f_binds = 0;
-    ({ struct o_s_codegen_GS* _ba2805 = sc; rt_borrow_mut(_ba2805); o_f_codegen_gscan_b(g, _ba2805, body); rt_unborrow(_ba2805); });
+    ({ struct o_s_codegen_GS* _ba2816 = sc; rt_borrow_mut(_ba2816); o_f_codegen_gscan_b(g, _ba2816, body); rt_unborrow(_ba2816); });
     struct o_s_codegen_GBnd* caps = 0;
     struct o_s_check_SList* u = sc->f_l;
     while ((u != 0)) {
@@ -50833,7 +50942,7 @@ OxlStr o_f_codegen_lclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     }
     int64_t t = o_f_codegen_gx_lookup(g, n);
     if ((t >= 0LL)) {
-    if ((((rt_streq(n, u->f_v)) || o_f_codegen_g_local(g, n)) && (!({ int __rc; struct o_s_codegen_GBnd* _ba2806 = caps; rt_borrow_read(_ba2806); __rc = o_f_codegen_gbnd_has(_ba2806, n); rt_unborrow(_ba2806); __rc; })))) {
+    if ((((rt_streq(n, u->f_v)) || o_f_codegen_g_local(g, n)) && (!({ int __rc; struct o_s_codegen_GBnd* _ba2817 = caps; rt_borrow_read(_ba2817); __rc = o_f_codegen_gbnd_has(_ba2817, n); rt_unborrow(_ba2817); __rc; })))) {
     caps = o_f_codegen_gbnd(n, rt_str_lit(""), t, caps);
     }
     break;
@@ -50849,7 +50958,7 @@ OxlStr o_f_codegen_lclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     OxlStr psig = rt_str_lit("");
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     psig = rt_strcat(rt_strcat(rt_strcat(rt_strcat(psig, rt_str_lit(", ")), o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2807 = ty; rt_borrow_read(_ba2807); __rc = o_f_codegen_gty(g, _ba2807); rt_unborrow(_ba2807); __rc; }))), rt_str_lit(" %p_")), o_f_codegen_vname(name));
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     psig = rt_strcat(rt_strcat(rt_strcat(rt_strcat(psig, rt_str_lit(", ")), o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2818 = ty; rt_borrow_read(_ba2818); __rc = o_f_codegen_gty(g, _ba2818); rt_unborrow(_ba2818); __rc; }))), rt_str_lit(" %p_")), o_f_codegen_vname(name));
 } else { } });
     pl = pl->f_next;
     }
@@ -50910,7 +51019,7 @@ OxlStr o_f_codegen_lclosure(struct o_s_codegen_G* g, struct o_s_parser_NList* pa
     }
     pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2808 = ty; rt_borrow_read(_ba2808); __rc = o_f_codegen_gty(g, _ba2808); rt_unborrow(_ba2808); __rc; });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2819 = ty; rt_borrow_read(_ba2819); __rc = o_f_codegen_gty(g, _ba2819); rt_unborrow(_ba2819); __rc; });
     OxlStr sp = o_f_codegen_lbind(g, name, t);
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), rt_strcat(rt_str_lit("%p_"), o_f_codegen_vname(name)), sp);
 } else { } });
@@ -50987,7 +51096,7 @@ struct o_s_codegen_LArm o_f_codegen_larm(struct o_s_codegen_G* g, struct o_en_pa
     return r;
     }
     if ((k == 36LL)) {
-    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     OxlStr lv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2809 = v; rt_borrow_read(_ba2809); __rc = o_f_codegen_lx(g, _ba2809); rt_unborrow(_ba2809); __rc; });
+    ({ struct o_en_parser_Node* _ms = pat; if ((*_ms).tag == 43) { struct o_en_parser_Node* v = (*_ms).u.v43.f_v;     OxlStr lv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2820 = v; rt_borrow_read(_ba2820); __rc = o_f_codegen_lx(g, _ba2820); rt_unborrow(_ba2820); __rc; });
     int64_t st2 = o_f_codegen_gdt(g, st);
     if ((o_f_codegen_tyk(g, st2) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_str }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     OxlStr s = o_f_codegen_lcallrt(g, rt_str_lit("i32"), rt_str_lit("rt_streq"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%OxlStr "), sv), rt_str_lit(", %OxlStr ")), lv));
@@ -50996,14 +51105,14 @@ struct o_s_codegen_LArm o_f_codegen_larm(struct o_s_codegen_G* g, struct o_en_pa
     r.f_has = 1LL;
     r.f_cond = c;
     } else     if ((o_f_codegen_tyk(g, st2) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_float }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    lv = o_f_codegen_lfit(g, lv, ({ int64_t __rc; struct o_en_parser_Node* _ba2810 = v; rt_borrow_read(_ba2810); __rc = o_f_codegen_xty(g, _ba2810); rt_unborrow(_ba2810); __rc; }), st2);
+    lv = o_f_codegen_lfit(g, lv, ({ int64_t __rc; struct o_en_parser_Node* _ba2821 = v; rt_borrow_read(_ba2821); __rc = o_f_codegen_xty(g, _ba2821); rt_unborrow(_ba2821); __rc; }), st2);
     OxlStr c = o_f_codegen_lreg(g);
     o_f_codegen_lw(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(c, rt_str_lit(" = fcmp oeq double ")), sv), rt_str_lit(", ")), lv));
     r.f_has = 1LL;
     r.f_cond = c;
     } else {
     OxlStr w = o_f_codegen_lty(g, st2);
-    lv = o_f_codegen_lfit(g, lv, ({ int64_t __rc; struct o_en_parser_Node* _ba2811 = v; rt_borrow_read(_ba2811); __rc = o_f_codegen_xty(g, _ba2811); rt_unborrow(_ba2811); __rc; }), st2);
+    lv = o_f_codegen_lfit(g, lv, ({ int64_t __rc; struct o_en_parser_Node* _ba2822 = v; rt_borrow_read(_ba2822); __rc = o_f_codegen_xty(g, _ba2822); rt_unborrow(_ba2822); __rc; }), st2);
     OxlStr c = o_f_codegen_lreg(g);
     o_f_codegen_lw(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(c, rt_str_lit(" = icmp eq ")), w), rt_str_lit(" ")), sv), rt_str_lit(", ")), lv));
     r.f_has = 1LL;
@@ -51035,9 +51144,9 @@ struct o_s_codegen_LArm o_f_codegen_larm(struct o_s_codegen_G* g, struct o_en_pa
     rt_defer_drain_to(_dmark);
     return r;
     }
-    struct o_ret_collections_map_get _r2812 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2813 = g->f_ck->f_structs; rt_borrow_read(_ba2813); __rc = o_f_collections_map_get(_ba2813, qpath); rt_unborrow(_ba2813); __rc; });
-    int64_t si = _r2812.val;
-    int64_t err = _r2812.err;
+    struct o_ret_collections_map_get _r2823 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2824 = g->f_ck->f_structs; rt_borrow_read(_ba2824); __rc = o_f_collections_map_get(_ba2824, qpath); rt_unborrow(_ba2824); __rc; });
+    int64_t si = _r2823.val;
+    int64_t err = _r2823.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return r;
@@ -51097,7 +51206,7 @@ OxlStr o_f_codegen_lmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scru
     OxlStr done = o_f_codegen_llab(g);
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_LArm la = ({ struct o_s_codegen_LArm __rc; struct o_en_parser_Node* _ba2814 = pat; rt_borrow_read(_ba2814); __rc = o_f_codegen_larm(g, _ba2814, mb, sv, st); rt_unborrow(_ba2814); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_LArm la = ({ struct o_s_codegen_LArm __rc; struct o_en_parser_Node* _ba2825 = pat; rt_borrow_read(_ba2825); __rc = o_f_codegen_larm(g, _ba2825, mb, sv, st); rt_unborrow(_ba2825); __rc; });
     OxlStr abl = o_f_codegen_llab(g);
     OxlStr nbl = o_f_codegen_llab(g);
     if ((la.f_has == 1LL)) {
@@ -51130,11 +51239,11 @@ OxlStr o_f_codegen_lmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scru
     pb = pb->f_next;
     }
     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba2815 = body; rt_borrow_read(_ba2815); o_f_codegen_lblk(g, _ba2815); rt_unborrow(_ba2815); });
+    ({ struct o_en_parser_Node* _ba2826 = body; rt_borrow_read(_ba2826); o_f_codegen_lblk(g, _ba2826); rt_unborrow(_ba2826); });
     } else     if ((body != 0)) {
-    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2816 = body; rt_borrow_read(_ba2816); __rc = o_f_codegen_lx(g, _ba2816); rt_unborrow(_ba2816); __rc; });
+    OxlStr bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2827 = body; rt_borrow_read(_ba2827); __rc = o_f_codegen_lx(g, _ba2827); rt_unborrow(_ba2827); __rc; });
     if (valued) {
-    bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2817 = body; rt_borrow_read(_ba2817); __rc = o_f_codegen_lconv_v(g, _ba2817, bv, rt); rt_unborrow(_ba2817); __rc; });
+    bv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2828 = body; rt_borrow_read(_ba2828); __rc = o_f_codegen_lconv_v(g, _ba2828, bv, rt); rt_unborrow(_ba2828); __rc; });
     o_f_codegen_lstore(g, o_f_codegen_lty(g, rt), bv, mr);
     }
     }
@@ -51238,85 +51347,85 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     }
     ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2818 = ty; rt_borrow_read(_ba2818); __rc = o_f_codegen_gty(g, _ba2818); rt_unborrow(_ba2818); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2829 = ty; rt_borrow_read(_ba2829); __rc = o_f_codegen_gty(g, _ba2829); rt_unborrow(_ba2829); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2819 = init; rt_borrow_read(_ba2819); __rc = o_f_codegen_xty(g, _ba2819); rt_unborrow(_ba2819); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba2830 = init; rt_borrow_read(_ba2830); __rc = o_f_codegen_xty(g, _ba2830); rt_unborrow(_ba2830); __rc; });
     }
     if ((g->f_inframe == 1LL)) {
     int64_t fd = o_f_codegen_lfbind(g, name, t);
     if ((init == 0)) {
     o_f_codegen_lstore(g, o_f_codegen_lfty(g, t), rt_str_lit("zeroinitializer"), o_f_codegen_lfgep(g, fd));
-    } else     if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2820 = init; rt_borrow_read(_ba2820); __rc = o_f_codegen_g_call_susp(g, _ba2820); rt_unborrow(_ba2820); __rc; })) > 0LL)) {
-    ({ struct o_en_parser_Node* _ba2821 = init; rt_borrow_read(_ba2821); o_f_codegen_lfsusp_go(g, _ba2821, 1LL, fd, (-1LL), t); rt_unborrow(_ba2821); });
+    } else     if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2831 = init; rt_borrow_read(_ba2831); __rc = o_f_codegen_g_call_susp(g, _ba2831); rt_unborrow(_ba2831); __rc; })) > 0LL)) {
+    ({ struct o_en_parser_Node* _ba2832 = init; rt_borrow_read(_ba2832); o_f_codegen_lfsusp_go(g, _ba2832, 1LL, fd, (-1LL), t); rt_unborrow(_ba2832); });
     } else {
-    ({ struct o_en_parser_Node* _ba2822 = init; rt_borrow_read(_ba2822); o_f_codegen_lscan_susp(g, _ba2822); rt_unborrow(_ba2822); });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2823 = init; rt_borrow_read(_ba2823); __rc = o_f_codegen_lx(g, _ba2823); rt_unborrow(_ba2823); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2824 = init; rt_borrow_read(_ba2824); __rc = o_f_codegen_lconv_v(g, _ba2824, v, t); rt_unborrow(_ba2824); __rc; });
+    ({ struct o_en_parser_Node* _ba2833 = init; rt_borrow_read(_ba2833); o_f_codegen_lscan_susp(g, _ba2833); rt_unborrow(_ba2833); });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2834 = init; rt_borrow_read(_ba2834); __rc = o_f_codegen_lx(g, _ba2834); rt_unborrow(_ba2834); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2835 = init; rt_borrow_read(_ba2835); __rc = o_f_codegen_lconv_v(g, _ba2835, v, t); rt_unborrow(_ba2835); __rc; });
     o_f_codegen_lstore(g, o_f_codegen_lfty(g, t), v, o_f_codegen_lfgep(g, fd));
     }
     } else {
     OxlStr v = rt_str_lit("zeroinitializer");
     if ((init != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2825 = init; rt_borrow_read(_ba2825); __rc = o_f_codegen_lx(g, _ba2825); rt_unborrow(_ba2825); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2826 = init; rt_borrow_read(_ba2826); __rc = o_f_codegen_lconv_v(g, _ba2826, v, t); rt_unborrow(_ba2826); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2836 = init; rt_borrow_read(_ba2836); __rc = o_f_codegen_lx(g, _ba2836); rt_unborrow(_ba2836); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2837 = init; rt_borrow_read(_ba2837); __rc = o_f_codegen_lconv_v(g, _ba2837, v, t); rt_unborrow(_ba2837); __rc; });
     }
     OxlStr sp = o_f_codegen_lbind(g, name, t);
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), v, sp);
     }
 } else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     if ((g->f_inframe == 1LL)) {
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2827 = init; rt_borrow_read(_ba2827); __rc = o_f_codegen_xty(g, _ba2827); rt_unborrow(_ba2827); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2838 = init; rt_borrow_read(_ba2838); __rc = o_f_codegen_xty(g, _ba2838); rt_unborrow(_ba2838); __rc; });
     int64_t fd = o_f_codegen_lfbind(g, name, t);
-    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2828 = init; rt_borrow_read(_ba2828); __rc = o_f_codegen_g_call_susp(g, _ba2828); rt_unborrow(_ba2828); __rc; })) > 0LL)) {
-    ({ struct o_en_parser_Node* _ba2829 = init; rt_borrow_read(_ba2829); o_f_codegen_lfsusp_go(g, _ba2829, 1LL, fd, (-1LL), t); rt_unborrow(_ba2829); });
+    if ((rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2839 = init; rt_borrow_read(_ba2839); __rc = o_f_codegen_g_call_susp(g, _ba2839); rt_unborrow(_ba2839); __rc; })) > 0LL)) {
+    ({ struct o_en_parser_Node* _ba2840 = init; rt_borrow_read(_ba2840); o_f_codegen_lfsusp_go(g, _ba2840, 1LL, fd, (-1LL), t); rt_unborrow(_ba2840); });
     } else {
-    ({ struct o_en_parser_Node* _ba2830 = init; rt_borrow_read(_ba2830); o_f_codegen_lscan_susp(g, _ba2830); rt_unborrow(_ba2830); });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2831 = init; rt_borrow_read(_ba2831); __rc = o_f_codegen_lx(g, _ba2831); rt_unborrow(_ba2831); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2832 = init; rt_borrow_read(_ba2832); __rc = o_f_codegen_lconv_v(g, _ba2832, v, t); rt_unborrow(_ba2832); __rc; });
+    ({ struct o_en_parser_Node* _ba2841 = init; rt_borrow_read(_ba2841); o_f_codegen_lscan_susp(g, _ba2841); rt_unborrow(_ba2841); });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2842 = init; rt_borrow_read(_ba2842); __rc = o_f_codegen_lx(g, _ba2842); rt_unborrow(_ba2842); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2843 = init; rt_borrow_read(_ba2843); __rc = o_f_codegen_lconv_v(g, _ba2843, v, t); rt_unborrow(_ba2843); __rc; });
     o_f_codegen_lstore(g, o_f_codegen_lfty(g, t), v, o_f_codegen_lfgep(g, fd));
     }
     } else {
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2833 = init; rt_borrow_read(_ba2833); __rc = o_f_codegen_xty(g, _ba2833); rt_unborrow(_ba2833); __rc; });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2834 = init; rt_borrow_read(_ba2834); __rc = o_f_codegen_lx(g, _ba2834); rt_unborrow(_ba2834); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2835 = init; rt_borrow_read(_ba2835); __rc = o_f_codegen_lconv_v(g, _ba2835, v, t); rt_unborrow(_ba2835); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2844 = init; rt_borrow_read(_ba2844); __rc = o_f_codegen_xty(g, _ba2844); rt_unborrow(_ba2844); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2845 = init; rt_borrow_read(_ba2845); __rc = o_f_codegen_lx(g, _ba2845); rt_unborrow(_ba2845); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2846 = init; rt_borrow_read(_ba2846); __rc = o_f_codegen_lconv_v(g, _ba2846, v, t); rt_unborrow(_ba2846); __rc; });
     OxlStr sp = o_f_codegen_lbind(g, name, t);
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), v, sp);
     }
-} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     if (((g->f_inframe == 1LL) && (rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2836 = call; rt_borrow_read(_ba2836); __rc = o_f_codegen_g_call_susp(g, _ba2836); rt_unborrow(_ba2836); __rc; })) > 0LL))) {
-    ({ struct o_en_parser_Node* _ba2837 = call; rt_borrow_read(_ba2837); o_f_codegen_lflet2_susp(g, names, _ba2837); rt_unborrow(_ba2837); });
+} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call; OxlStr names = (*_ms).u.v22.f_names;     if (((g->f_inframe == 1LL) && (rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2847 = call; rt_borrow_read(_ba2847); __rc = o_f_codegen_g_call_susp(g, _ba2847); rt_unborrow(_ba2847); __rc; })) > 0LL))) {
+    ({ struct o_en_parser_Node* _ba2848 = call; rt_borrow_read(_ba2848); o_f_codegen_lflet2_susp(g, names, _ba2848); rt_unborrow(_ba2848); });
     } else {
     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2838 = call; rt_borrow_read(_ba2838); o_f_codegen_lscan_susp(g, _ba2838); rt_unborrow(_ba2838); });
+    ({ struct o_en_parser_Node* _ba2849 = call; rt_borrow_read(_ba2849); o_f_codegen_lscan_susp(g, _ba2849); rt_unborrow(_ba2849); });
     }
-    ({ struct o_en_parser_Node* _ba2839 = call; rt_borrow_read(_ba2839); o_f_codegen_llet2(g, names, _ba2839); rt_unborrow(_ba2839); });
+    ({ struct o_en_parser_Node* _ba2850 = call; rt_borrow_read(_ba2850); o_f_codegen_llet2(g, names, _ba2850); rt_unborrow(_ba2850); });
     }
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     if (((g->f_inframe == 1LL) && (rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2840 = val; rt_borrow_read(_ba2840); __rc = o_f_codegen_g_call_susp(g, _ba2840); rt_unborrow(_ba2840); __rc; })) > 0LL))) {
-    ({ struct o_en_parser_Node* _ba2841 = target; rt_borrow_read(_ba2841); o_f_codegen_lscan_susp(g, _ba2841); rt_unborrow(_ba2841); });
-    int64_t dt = ({ int64_t __rc; struct o_en_parser_Node* _ba2842 = target; rt_borrow_read(_ba2842); __rc = o_f_codegen_xty(g, _ba2842); rt_unborrow(_ba2842); __rc; });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     if (((g->f_inframe == 1LL) && (rt_len(({ OxlStr __rc; struct o_en_parser_Node* _ba2851 = val; rt_borrow_read(_ba2851); __rc = o_f_codegen_g_call_susp(g, _ba2851); rt_unborrow(_ba2851); __rc; })) > 0LL))) {
+    ({ struct o_en_parser_Node* _ba2852 = target; rt_borrow_read(_ba2852); o_f_codegen_lscan_susp(g, _ba2852); rt_unborrow(_ba2852); });
+    int64_t dt = ({ int64_t __rc; struct o_en_parser_Node* _ba2853 = target; rt_borrow_read(_ba2853); __rc = o_f_codegen_xty(g, _ba2853); rt_unborrow(_ba2853); __rc; });
     int64_t h = o_f_codegen_lfpush(g, o_f_codegen_lfty(g, dt));
-    ({ struct o_en_parser_Node* _ba2843 = val; rt_borrow_read(_ba2843); o_f_codegen_lfsusp_go(g, _ba2843, 1LL, h, (-1LL), dt); rt_unborrow(_ba2843); });
-    OxlStr p = ({ OxlStr __rc; struct o_en_parser_Node* _ba2844 = target; rt_borrow_read(_ba2844); __rc = o_f_codegen_laddr(g, _ba2844); rt_unborrow(_ba2844); __rc; });
+    ({ struct o_en_parser_Node* _ba2854 = val; rt_borrow_read(_ba2854); o_f_codegen_lfsusp_go(g, _ba2854, 1LL, h, (-1LL), dt); rt_unborrow(_ba2854); });
+    OxlStr p = ({ OxlStr __rc; struct o_en_parser_Node* _ba2855 = target; rt_borrow_read(_ba2855); __rc = o_f_codegen_laddr(g, _ba2855); rt_unborrow(_ba2855); __rc; });
     OxlStr hv = o_f_codegen_lload(g, o_f_codegen_lfty(g, dt), o_f_codegen_lfgep(g, h));
     o_f_codegen_lstore(g, o_f_codegen_lfty(g, dt), hv, p);
     } else {
     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2845 = target; rt_borrow_read(_ba2845); o_f_codegen_lscan_susp(g, _ba2845); rt_unborrow(_ba2845); });
-    ({ struct o_en_parser_Node* _ba2846 = val; rt_borrow_read(_ba2846); o_f_codegen_lscan_susp(g, _ba2846); rt_unborrow(_ba2846); });
+    ({ struct o_en_parser_Node* _ba2856 = target; rt_borrow_read(_ba2856); o_f_codegen_lscan_susp(g, _ba2856); rt_unborrow(_ba2856); });
+    ({ struct o_en_parser_Node* _ba2857 = val; rt_borrow_read(_ba2857); o_f_codegen_lscan_susp(g, _ba2857); rt_unborrow(_ba2857); });
     }
-    OxlStr p = ({ OxlStr __rc; struct o_en_parser_Node* _ba2847 = target; rt_borrow_read(_ba2847); __rc = o_f_codegen_laddr(g, _ba2847); rt_unborrow(_ba2847); __rc; });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2848 = val; rt_borrow_read(_ba2848); __rc = o_f_codegen_lx(g, _ba2848); rt_unborrow(_ba2848); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2850 = val; rt_borrow_read(_ba2850); __rc = o_f_codegen_lconv_v(g, _ba2850, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2849 = target; rt_borrow_read(_ba2849); __rc = o_f_codegen_xty(g, _ba2849); rt_unborrow(_ba2849); __rc; })); rt_unborrow(_ba2850); __rc; });
-    o_f_codegen_lstore(g, o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2851 = target; rt_borrow_read(_ba2851); __rc = o_f_codegen_xty(g, _ba2851); rt_unborrow(_ba2851); __rc; })), v, p);
+    OxlStr p = ({ OxlStr __rc; struct o_en_parser_Node* _ba2858 = target; rt_borrow_read(_ba2858); __rc = o_f_codegen_laddr(g, _ba2858); rt_unborrow(_ba2858); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2859 = val; rt_borrow_read(_ba2859); __rc = o_f_codegen_lx(g, _ba2859); rt_unborrow(_ba2859); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2861 = val; rt_borrow_read(_ba2861); __rc = o_f_codegen_lconv_v(g, _ba2861, v, ({ int64_t __rc; struct o_en_parser_Node* _ba2860 = target; rt_borrow_read(_ba2860); __rc = o_f_codegen_xty(g, _ba2860); rt_unborrow(_ba2860); __rc; })); rt_unborrow(_ba2861); __rc; });
+    o_f_codegen_lstore(g, o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2862 = target; rt_borrow_read(_ba2862); __rc = o_f_codegen_xty(g, _ba2862); rt_unborrow(_ba2862); __rc; })), v, p);
     }
 } else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2852 = e; rt_borrow_read(_ba2852); o_f_codegen_lfstmt_expr(g, _ba2852); rt_unborrow(_ba2852); });
+    ({ struct o_en_parser_Node* _ba2863 = e; rt_borrow_read(_ba2863); o_f_codegen_lfstmt_expr(g, _ba2863); rt_unborrow(_ba2863); });
     } else {
-    ({ OxlStr __rc; struct o_en_parser_Node* _ba2853 = e; rt_borrow_read(_ba2853); __rc = o_f_codegen_lx(g, _ba2853); rt_unborrow(_ba2853); __rc; });
+    ({ OxlStr __rc; struct o_en_parser_Node* _ba2864 = e; rt_borrow_read(_ba2864); __rc = o_f_codegen_lx(g, _ba2864); rt_unborrow(_ba2864); __rc; });
     }
 } else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     if ((g->f_inframe == 1LL)) {
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba2854 = al->f_v; rt_borrow_read(_ba2854); o_f_codegen_lscan_susp(g, _ba2854); rt_unborrow(_ba2854); });
+    ({ struct o_en_parser_Node* _ba2865 = al->f_v; rt_borrow_read(_ba2865); o_f_codegen_lscan_susp(g, _ba2865); rt_unborrow(_ba2865); });
     al = al->f_next;
     }
 } else { } });
@@ -51325,18 +51434,18 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     if ((g->f_inframe == 1LL)) {
     OxlStr sn = rt_str_lit("");
     if (((vals != 0) && (vals->f_next == 0))) {
-    sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2855 = vals->f_v; rt_borrow_read(_ba2855); __rc = o_f_codegen_g_call_susp(g, _ba2855); rt_unborrow(_ba2855); __rc; });
+    sn = ({ OxlStr __rc; struct o_en_parser_Node* _ba2866 = vals->f_v; rt_borrow_read(_ba2866); __rc = o_f_codegen_g_call_susp(g, _ba2866); rt_unborrow(_ba2866); __rc; });
     }
     if ((rt_len(sn) > 0LL)) {
-    struct o_s_codegen_GPair pr2 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2856 = vals->f_v; rt_borrow_read(_ba2856); __rc = o_f_codegen_gpair_info(g, _ba2856); rt_unborrow(_ba2856); __rc; });
+    struct o_s_codegen_GPair pr2 = ({ struct o_s_codegen_GPair __rc; struct o_en_parser_Node* _ba2867 = vals->f_v; rt_borrow_read(_ba2867); __rc = o_f_codegen_gpair_info(g, _ba2867); rt_unborrow(_ba2867); __rc; });
     if ((rt_len(pr2.f_tag) > 0LL)) {
     int64_t pa = o_f_codegen_lfpush(g, o_f_codegen_lfty(g, pr2.f_vt));
     int64_t pe = o_f_codegen_lfpush(g, rt_str_lit("i64"));
     o_f_codegen_lfscope_drain(g, 0LL);
     o_f_codegen_ldefers(g);
-    ({ struct o_en_parser_Node* _ba2857 = vals->f_v; rt_borrow_read(_ba2857); o_f_codegen_lfsusp_go(g, _ba2857, 3LL, pa, pe, pr2.f_vt); rt_unborrow(_ba2857); });
+    ({ struct o_en_parser_Node* _ba2868 = vals->f_v; rt_borrow_read(_ba2868); o_f_codegen_lfsusp_go(g, _ba2868, 3LL, pa, pe, pr2.f_vt); rt_unborrow(_ba2868); });
     OxlStr vav = o_f_codegen_lload(g, o_f_codegen_lfty(g, pr2.f_vt), o_f_codegen_lfgep(g, pa));
-    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2858 = vals->f_v; rt_borrow_read(_ba2858); __rc = o_f_codegen_lconv_v(g, _ba2858, vav, g->f_cret); rt_unborrow(_ba2858); __rc; });
+    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2869 = vals->f_v; rt_borrow_read(_ba2869); __rc = o_f_codegen_lconv_v(g, _ba2869, vav, g->f_cret); rt_unborrow(_ba2869); __rc; });
     OxlStr vev = o_f_codegen_lload(g, rt_str_lit("i64"), o_f_codegen_lfgep(g, pe));
     OxlStr rtag = rt_strcat(rt_str_lit("%o_ret_"), o_f_codegen_cname(g->f_cur));
     OxlStr ra = o_f_codegen_linsv(g, rtag, rt_str_lit("zeroinitializer"), o_f_codegen_lty(g, g->f_cret), cv, 0LL);
@@ -51350,24 +51459,24 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_lfscope_drain(g, 0LL);
     o_f_codegen_ldefers(g);
     if (((vals != 0) && (vals->f_next != 0))) {
-    ({ struct o_en_parser_Node* _ba2859 = vals->f_v; rt_borrow_read(_ba2859); o_f_codegen_lscan_susp(g, _ba2859); rt_unborrow(_ba2859); });
-    ({ struct o_en_parser_Node* _ba2860 = vals->f_next->f_v; rt_borrow_read(_ba2860); o_f_codegen_lscan_susp(g, _ba2860); rt_unborrow(_ba2860); });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2861 = vals->f_v; rt_borrow_read(_ba2861); __rc = o_f_codegen_lx(g, _ba2861); rt_unborrow(_ba2861); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2862 = vals->f_v; rt_borrow_read(_ba2862); __rc = o_f_codegen_lconv_v(g, _ba2862, v, g->f_cret); rt_unborrow(_ba2862); __rc; });
-    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2863 = vals->f_next->f_v; rt_borrow_read(_ba2863); __rc = o_f_codegen_lx(g, _ba2863); rt_unborrow(_ba2863); __rc; });
-    e2 = o_f_codegen_lfit(g, e2, ({ int64_t __rc; struct o_en_parser_Node* _ba2864 = vals->f_next->f_v; rt_borrow_read(_ba2864); __rc = o_f_codegen_xty(g, _ba2864); rt_unborrow(_ba2864); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_err }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
+    ({ struct o_en_parser_Node* _ba2870 = vals->f_v; rt_borrow_read(_ba2870); o_f_codegen_lscan_susp(g, _ba2870); rt_unborrow(_ba2870); });
+    ({ struct o_en_parser_Node* _ba2871 = vals->f_next->f_v; rt_borrow_read(_ba2871); o_f_codegen_lscan_susp(g, _ba2871); rt_unborrow(_ba2871); });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2872 = vals->f_v; rt_borrow_read(_ba2872); __rc = o_f_codegen_lx(g, _ba2872); rt_unborrow(_ba2872); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2873 = vals->f_v; rt_borrow_read(_ba2873); __rc = o_f_codegen_lconv_v(g, _ba2873, v, g->f_cret); rt_unborrow(_ba2873); __rc; });
+    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2874 = vals->f_next->f_v; rt_borrow_read(_ba2874); __rc = o_f_codegen_lx(g, _ba2874); rt_unborrow(_ba2874); __rc; });
+    e2 = o_f_codegen_lfit(g, e2, ({ int64_t __rc; struct o_en_parser_Node* _ba2875 = vals->f_next->f_v; rt_borrow_read(_ba2875); __rc = o_f_codegen_xty(g, _ba2875); rt_unborrow(_ba2875); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_err }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
     OxlStr rtag = rt_strcat(rt_str_lit("%o_ret_"), o_f_codegen_cname(g->f_cur));
     OxlStr ra = o_f_codegen_linsv(g, rtag, rt_str_lit("zeroinitializer"), o_f_codegen_lty(g, g->f_cret), v, 0LL);
     OxlStr rb = o_f_codegen_linsv(g, rtag, ra, rt_str_lit("i64"), e2, 1LL);
     o_f_codegen_lstore(g, rtag, rb, o_f_codegen_lfresult_p(g));
     } else     if (((vals != 0) && (g->f_retk == 2LL))) {
-    ({ struct o_en_parser_Node* _ba2865 = vals->f_v; rt_borrow_read(_ba2865); o_f_codegen_lscan_susp(g, _ba2865); rt_unborrow(_ba2865); });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2866 = vals->f_v; rt_borrow_read(_ba2866); __rc = o_f_codegen_lx(g, _ba2866); rt_unborrow(_ba2866); __rc; });
-    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2867 = vals->f_v; rt_borrow_read(_ba2867); __rc = o_f_codegen_gpairsig(g, _ba2867); rt_unborrow(_ba2867); __rc; });
+    ({ struct o_en_parser_Node* _ba2876 = vals->f_v; rt_borrow_read(_ba2876); o_f_codegen_lscan_susp(g, _ba2876); rt_unborrow(_ba2876); });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2877 = vals->f_v; rt_borrow_read(_ba2877); __rc = o_f_codegen_lx(g, _ba2877); rt_unborrow(_ba2877); __rc; });
+    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2878 = vals->f_v; rt_borrow_read(_ba2878); __rc = o_f_codegen_gpairsig(g, _ba2878); rt_unborrow(_ba2878); __rc; });
     OxlStr cur = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(g->f_cur));
     if (((rt_len(tag) > 0LL) && (!rt_streq(tag, cur)))) {
     OxlStr fv = o_f_codegen_lexv(g, rt_strcat(rt_str_lit("%"), tag), v, 0LL);
-    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2868 = vals->f_v; rt_borrow_read(_ba2868); __rc = o_f_codegen_lconv_v(g, _ba2868, fv, g->f_cret); rt_unborrow(_ba2868); __rc; });
+    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2879 = vals->f_v; rt_borrow_read(_ba2879); __rc = o_f_codegen_lconv_v(g, _ba2879, fv, g->f_cret); rt_unborrow(_ba2879); __rc; });
     OxlStr ev = o_f_codegen_lexv(g, rt_strcat(rt_str_lit("%"), tag), v, 1LL);
     OxlStr ra = o_f_codegen_linsv(g, rt_strcat(rt_str_lit("%"), cur), rt_str_lit("zeroinitializer"), o_f_codegen_lty(g, g->f_cret), cv, 0LL);
     OxlStr rb = o_f_codegen_linsv(g, rt_strcat(rt_str_lit("%"), cur), ra, rt_str_lit("i64"), ev, 1LL);
@@ -51376,9 +51485,9 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_lstore(g, rt_strcat(rt_str_lit("%"), cur), v, o_f_codegen_lfresult_p(g));
     }
     } else     if ((vals != 0)) {
-    ({ struct o_en_parser_Node* _ba2869 = vals->f_v; rt_borrow_read(_ba2869); o_f_codegen_lscan_susp(g, _ba2869); rt_unborrow(_ba2869); });
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2870 = vals->f_v; rt_borrow_read(_ba2870); __rc = o_f_codegen_lx(g, _ba2870); rt_unborrow(_ba2870); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2871 = vals->f_v; rt_borrow_read(_ba2871); __rc = o_f_codegen_lconv_v(g, _ba2871, v, g->f_cret); rt_unborrow(_ba2871); __rc; });
+    ({ struct o_en_parser_Node* _ba2880 = vals->f_v; rt_borrow_read(_ba2880); o_f_codegen_lscan_susp(g, _ba2880); rt_unborrow(_ba2880); });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2881 = vals->f_v; rt_borrow_read(_ba2881); __rc = o_f_codegen_lx(g, _ba2881); rt_unborrow(_ba2881); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2882 = vals->f_v; rt_borrow_read(_ba2882); __rc = o_f_codegen_lconv_v(g, _ba2882, v, g->f_cret); rt_unborrow(_ba2882); __rc; });
     o_f_codegen_lstore(g, o_f_codegen_lty(g, g->f_cret), v, o_f_codegen_lfresult_p(g));
     }
     o_f_codegen_lsusp_ret(g, rt_str_lit("0"));
@@ -51390,21 +51499,21 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     if ((vals == 0)) {
     o_f_codegen_lt(g, rt_str_lit("ret void"));
     } else     if (((g->f_retk == 2LL) && (vals->f_next != 0))) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2872 = vals->f_v; rt_borrow_read(_ba2872); __rc = o_f_codegen_lx(g, _ba2872); rt_unborrow(_ba2872); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2873 = vals->f_v; rt_borrow_read(_ba2873); __rc = o_f_codegen_lconv_v(g, _ba2873, v, g->f_cret); rt_unborrow(_ba2873); __rc; });
-    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2874 = vals->f_next->f_v; rt_borrow_read(_ba2874); __rc = o_f_codegen_lx(g, _ba2874); rt_unborrow(_ba2874); __rc; });
-    e2 = o_f_codegen_lfit(g, e2, ({ int64_t __rc; struct o_en_parser_Node* _ba2875 = vals->f_next->f_v; rt_borrow_read(_ba2875); __rc = o_f_codegen_xty(g, _ba2875); rt_unborrow(_ba2875); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_err }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2883 = vals->f_v; rt_borrow_read(_ba2883); __rc = o_f_codegen_lx(g, _ba2883); rt_unborrow(_ba2883); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2884 = vals->f_v; rt_borrow_read(_ba2884); __rc = o_f_codegen_lconv_v(g, _ba2884, v, g->f_cret); rt_unborrow(_ba2884); __rc; });
+    OxlStr e2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2885 = vals->f_next->f_v; rt_borrow_read(_ba2885); __rc = o_f_codegen_lx(g, _ba2885); rt_unborrow(_ba2885); __rc; });
+    e2 = o_f_codegen_lfit(g, e2, ({ int64_t __rc; struct o_en_parser_Node* _ba2886 = vals->f_next->f_v; rt_borrow_read(_ba2886); __rc = o_f_codegen_xty(g, _ba2886); rt_unborrow(_ba2886); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_err }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
     OxlStr rtag = rt_strcat(rt_str_lit("%o_ret_"), o_f_codegen_cname(g->f_cur));
     OxlStr a = o_f_codegen_linsv(g, rtag, rt_str_lit("zeroinitializer"), o_f_codegen_lty(g, g->f_cret), v, 0LL);
     OxlStr b = o_f_codegen_linsv(g, rtag, a, rt_str_lit("i64"), e2, 1LL);
     o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ret "), rtag), rt_str_lit(" ")), b));
     } else     if ((g->f_retk == 2LL)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2876 = vals->f_v; rt_borrow_read(_ba2876); __rc = o_f_codegen_lx(g, _ba2876); rt_unborrow(_ba2876); __rc; });
-    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2877 = vals->f_v; rt_borrow_read(_ba2877); __rc = o_f_codegen_gpairsig(g, _ba2877); rt_unborrow(_ba2877); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2887 = vals->f_v; rt_borrow_read(_ba2887); __rc = o_f_codegen_lx(g, _ba2887); rt_unborrow(_ba2887); __rc; });
+    OxlStr tag = ({ OxlStr __rc; struct o_en_parser_Node* _ba2888 = vals->f_v; rt_borrow_read(_ba2888); __rc = o_f_codegen_gpairsig(g, _ba2888); rt_unborrow(_ba2888); __rc; });
     OxlStr cur = rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(g->f_cur));
     if (((rt_len(tag) > 0LL) && (!rt_streq(tag, cur)))) {
     OxlStr fv = o_f_codegen_lexv(g, rt_strcat(rt_str_lit("%"), tag), v, 0LL);
-    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2878 = vals->f_v; rt_borrow_read(_ba2878); __rc = o_f_codegen_lconv_v(g, _ba2878, fv, g->f_cret); rt_unborrow(_ba2878); __rc; });
+    OxlStr cv = ({ OxlStr __rc; struct o_en_parser_Node* _ba2889 = vals->f_v; rt_borrow_read(_ba2889); __rc = o_f_codegen_lconv_v(g, _ba2889, fv, g->f_cret); rt_unborrow(_ba2889); __rc; });
     OxlStr ev = o_f_codegen_lexv(g, rt_strcat(rt_str_lit("%"), tag), v, 1LL);
     OxlStr a = o_f_codegen_linsv(g, rt_strcat(rt_str_lit("%"), cur), rt_str_lit("zeroinitializer"), o_f_codegen_lty(g, g->f_cret), cv, 0LL);
     OxlStr b = o_f_codegen_linsv(g, rt_strcat(rt_str_lit("%"), cur), a, rt_str_lit("i64"), ev, 1LL);
@@ -51413,31 +51522,31 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ret %"), cur), rt_str_lit(" ")), v));
     }
     } else {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2879 = vals->f_v; rt_borrow_read(_ba2879); __rc = o_f_codegen_lx(g, _ba2879); rt_unborrow(_ba2879); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2880 = vals->f_v; rt_borrow_read(_ba2880); __rc = o_f_codegen_lconv_v(g, _ba2880, v, g->f_cret); rt_unborrow(_ba2880); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2890 = vals->f_v; rt_borrow_read(_ba2890); __rc = o_f_codegen_lx(g, _ba2890); rt_unborrow(_ba2890); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2891 = vals->f_v; rt_borrow_read(_ba2891); __rc = o_f_codegen_lconv_v(g, _ba2891, v, g->f_cret); rt_unborrow(_ba2891); __rc; });
     o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ret "), o_f_codegen_lty(g, g->f_cret)), rt_str_lit(" ")), v));
     }
 } else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2881 = cond; rt_borrow_read(_ba2881); o_f_codegen_lscan_susp(g, _ba2881); rt_unborrow(_ba2881); });
+    ({ struct o_en_parser_Node* _ba2892 = cond; rt_borrow_read(_ba2892); o_f_codegen_lscan_susp(g, _ba2892); rt_unborrow(_ba2892); });
     }
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2882 = cond; rt_borrow_read(_ba2882); __rc = o_f_codegen_lcond(g, _ba2882); rt_unborrow(_ba2882); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2893 = cond; rt_borrow_read(_ba2893); __rc = o_f_codegen_lcond(g, _ba2893); rt_unborrow(_ba2893); __rc; });
     OxlStr tl = o_f_codegen_llab(g);
     OxlStr el = o_f_codegen_llab(g);
     OxlStr dl = o_f_codegen_llab(g);
     o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("br i1 "), c), rt_str_lit(", label %")), tl), rt_str_lit(", label %")), el));
     o_f_codegen_llb(g, tl);
     o_f_codegen_lenv_push(g);
-    ({ struct o_en_parser_Node* _ba2883 = then; rt_borrow_read(_ba2883); o_f_codegen_lblk(g, _ba2883); rt_unborrow(_ba2883); });
+    ({ struct o_en_parser_Node* _ba2894 = then; rt_borrow_read(_ba2894); o_f_codegen_lblk(g, _ba2894); rt_unborrow(_ba2894); });
     o_f_codegen_lenv_pop(g);
     o_f_codegen_lfin(g, dl);
     o_f_codegen_llb(g, el);
     if ((els != 0)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL)) {
     o_f_codegen_lenv_push(g);
-    ({ struct o_en_parser_Node* _ba2884 = els; rt_borrow_read(_ba2884); o_f_codegen_lblk(g, _ba2884); rt_unborrow(_ba2884); });
+    ({ struct o_en_parser_Node* _ba2895 = els; rt_borrow_read(_ba2895); o_f_codegen_lblk(g, _ba2895); rt_unborrow(_ba2895); });
     o_f_codegen_lenv_pop(g);
     } else {
-    ({ struct o_en_parser_Node* _ba2885 = els; rt_borrow_read(_ba2885); o_f_codegen_ls(g, _ba2885); rt_unborrow(_ba2885); });
+    ({ struct o_en_parser_Node* _ba2896 = els; rt_borrow_read(_ba2896); o_f_codegen_ls(g, _ba2896); rt_unborrow(_ba2896); });
     }
     }
     o_f_codegen_lfin(g, dl);
@@ -51448,14 +51557,14 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_lt(g, rt_strcat(rt_str_lit("br label %"), h));
     o_f_codegen_llb(g, h);
     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2886 = cond; rt_borrow_read(_ba2886); o_f_codegen_lscan_susp(g, _ba2886); rt_unborrow(_ba2886); });
+    ({ struct o_en_parser_Node* _ba2897 = cond; rt_borrow_read(_ba2897); o_f_codegen_lscan_susp(g, _ba2897); rt_unborrow(_ba2897); });
     }
-    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2887 = cond; rt_borrow_read(_ba2887); __rc = o_f_codegen_lcond(g, _ba2887); rt_unborrow(_ba2887); __rc; });
+    OxlStr c = ({ OxlStr __rc; struct o_en_parser_Node* _ba2898 = cond; rt_borrow_read(_ba2898); __rc = o_f_codegen_lcond(g, _ba2898); rt_unborrow(_ba2898); __rc; });
     o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("br i1 "), c), rt_str_lit(", label %")), bd), rt_str_lit(", label %")), en));
     o_f_codegen_llb(g, bd);
     g->f_loops = ({ struct o_s_codegen_GLab _pv = (struct o_s_codegen_GLab){ .f_c = h, .f_b = en, .f_d = (g->f_sopen).len }; rt_slice_push(g->f_loops, sizeof(struct o_s_codegen_GLab), &_pv); });
     o_f_codegen_lenv_push(g);
-    ({ struct o_en_parser_Node* _ba2888 = body; rt_borrow_read(_ba2888); o_f_codegen_lblk(g, _ba2888); rt_unborrow(_ba2888); });
+    ({ struct o_en_parser_Node* _ba2899 = body; rt_borrow_read(_ba2899); o_f_codegen_lblk(g, _ba2899); rt_unborrow(_ba2899); });
     o_f_codegen_lenv_pop(g);
     g->f_loops = ({ RtSlice _ms = g->f_loops; int64_t _ma = 0LL; int64_t _mb = ((int64_t)((uint64_t)((g->f_loops).len) - (uint64_t)(1LL))); if (_ma < 0 || _mb < _ma || _mb > _ms.len) rt_trap(10); (RtSlice){ (struct o_s_codegen_GLab*)_ms.ptr + _ma, _mb - _ma, _ms.cap - _ma, _ms.heap, _ms.base }; });
     o_f_codegen_lfin(g, h);
@@ -51483,7 +51592,7 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_lcallrtv(g, rt_str_lit("rt_scope_enter"), rt_strcat(rt_str_lit("ptr "), a));
     g->f_sopen = ({ int64_t _pv = i; rt_slice_push(g->f_sopen, sizeof(int64_t), &_pv); });
     o_f_codegen_lenv_push(g);
-    ({ struct o_en_parser_Node* _ba2889 = body; rt_borrow_read(_ba2889); o_f_codegen_lblk(g, _ba2889); rt_unborrow(_ba2889); });
+    ({ struct o_en_parser_Node* _ba2900 = body; rt_borrow_read(_ba2900); o_f_codegen_lblk(g, _ba2900); rt_unborrow(_ba2900); });
     o_f_codegen_lenv_pop(g);
     o_f_codegen_gpop_sopen(g);
     o_f_codegen_lfscope_close(g, i);
@@ -51494,38 +51603,38 @@ void o_f_codegen_ls(struct o_s_codegen_G* g, struct o_en_parser_Node* s) {
     o_f_codegen_lcallrtv(g, rt_str_lit("rt_scope_enter"), rt_strcat(rt_str_lit("ptr "), sp));
     g->f_sopen = ({ int64_t _pv = id; rt_slice_push(g->f_sopen, sizeof(int64_t), &_pv); });
     o_f_codegen_lenv_push(g);
-    ({ struct o_en_parser_Node* _ba2890 = body; rt_borrow_read(_ba2890); o_f_codegen_lblk(g, _ba2890); rt_unborrow(_ba2890); });
+    ({ struct o_en_parser_Node* _ba2901 = body; rt_borrow_read(_ba2901); o_f_codegen_lblk(g, _ba2901); rt_unborrow(_ba2901); });
     o_f_codegen_lenv_pop(g);
     o_f_codegen_lpop_sopen(g);
     o_f_codegen_lcallrtv(g, rt_str_lit("rt_scope_leave"), rt_strcat(rt_str_lit("ptr "), sp));
     }
 } else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2891 = e; rt_borrow_read(_ba2891); o_f_codegen_lscan_spawn_args(g, 0, _ba2891); rt_unborrow(_ba2891); });
+    ({ struct o_en_parser_Node* _ba2902 = e; rt_borrow_read(_ba2902); o_f_codegen_lscan_spawn_args(g, 0, _ba2902); rt_unborrow(_ba2902); });
     }
-    ({ struct o_en_parser_Node* _ba2892 = e; rt_borrow_read(_ba2892); o_f_codegen_lspawn(g, 0, _ba2892, 0); rt_unborrow(_ba2892); });
+    ({ struct o_en_parser_Node* _ba2903 = e; rt_borrow_read(_ba2903); o_f_codegen_lspawn(g, 0, _ba2903, 0); rt_unborrow(_ba2903); });
 } else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2893 = e; rt_borrow_read(_ba2893); o_f_codegen_lscan_spawn_args(g, 0, _ba2893); rt_unborrow(_ba2893); });
+    ({ struct o_en_parser_Node* _ba2904 = e; rt_borrow_read(_ba2904); o_f_codegen_lscan_spawn_args(g, 0, _ba2904); rt_unborrow(_ba2904); });
     }
-    ({ struct o_en_parser_Node* _ba2894 = e; rt_borrow_read(_ba2894); o_f_codegen_lspawn(g, 0, _ba2894, 0); rt_unborrow(_ba2894); });
+    ({ struct o_en_parser_Node* _ba2905 = e; rt_borrow_read(_ba2905); o_f_codegen_lspawn(g, 0, _ba2905, 0); rt_unborrow(_ba2905); });
 } else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2895 = sc; rt_borrow_read(_ba2895); struct o_en_parser_Node* _ba2896 = e; rt_borrow_read(_ba2896); o_f_codegen_lscan_spawn_args(g, _ba2895, _ba2896); rt_unborrow(_ba2895); rt_unborrow(_ba2896); });
+    ({ struct o_en_parser_Node* _ba2906 = sc; rt_borrow_read(_ba2906); struct o_en_parser_Node* _ba2907 = e; rt_borrow_read(_ba2907); o_f_codegen_lscan_spawn_args(g, _ba2906, _ba2907); rt_unborrow(_ba2906); rt_unborrow(_ba2907); });
     }
-    ({ struct o_en_parser_Node* _ba2897 = sc; rt_borrow_read(_ba2897); struct o_en_parser_Node* _ba2898 = e; rt_borrow_read(_ba2898); o_f_codegen_lspawn(g, _ba2897, _ba2898, 0); rt_unborrow(_ba2897); rt_unborrow(_ba2898); });
+    ({ struct o_en_parser_Node* _ba2908 = sc; rt_borrow_read(_ba2908); struct o_en_parser_Node* _ba2909 = e; rt_borrow_read(_ba2909); o_f_codegen_lspawn(g, _ba2908, _ba2909, 0); rt_unborrow(_ba2908); rt_unborrow(_ba2909); });
 } else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_en_parser_Node* _ba2899 = e; rt_borrow_read(_ba2899); o_f_codegen_lscan_spawn_args(g, 0, _ba2899); rt_unborrow(_ba2899); });
+    ({ struct o_en_parser_Node* _ba2910 = e; rt_borrow_read(_ba2910); o_f_codegen_lscan_spawn_args(g, 0, _ba2910); rt_unborrow(_ba2910); });
     }
-    ({ struct o_en_parser_Node* _ba2900 = e; rt_borrow_read(_ba2900); o_f_codegen_lspawn(g, 0, _ba2900, 1); rt_unborrow(_ba2900); });
+    ({ struct o_en_parser_Node* _ba2911 = e; rt_borrow_read(_ba2911); o_f_codegen_lspawn(g, 0, _ba2911, 1); rt_unborrow(_ba2911); });
 } else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     if ((g->f_inframe == 1LL)) {
-    ({ struct o_s_parser_NList* _ba2901 = arms; rt_borrow_read(_ba2901); o_f_codegen_lfselect(g, _ba2901); rt_unborrow(_ba2901); });
+    ({ struct o_s_parser_NList* _ba2912 = arms; rt_borrow_read(_ba2912); o_f_codegen_lfselect(g, _ba2912); rt_unborrow(_ba2912); });
     } else {
     o_f_codegen_ltrapu(g);
     }
 } else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     o_f_codegen_lenv_push(g);
-    ({ struct o_en_parser_Node* _ba2902 = body; rt_borrow_read(_ba2902); o_f_codegen_lblk(g, _ba2902); rt_unborrow(_ba2902); });
+    ({ struct o_en_parser_Node* _ba2913 = body; rt_borrow_read(_ba2913); o_f_codegen_lblk(g, _ba2913); rt_unborrow(_ba2913); });
     o_f_codegen_lenv_pop(g);
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2903 = l->f_v; rt_borrow_read(_ba2903); o_f_codegen_ls(g, _ba2903); rt_unborrow(_ba2903); });
+    ({ struct o_en_parser_Node* _ba2914 = l->f_v; rt_borrow_read(_ba2914); o_f_codegen_ls(g, _ba2914); rt_unborrow(_ba2914); });
     l = l->f_next;
     }
 } else { } });
@@ -51540,7 +51649,7 @@ void o_f_codegen_lblk(struct o_s_codegen_G* g, struct o_en_parser_Node* body) {
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    ({ struct o_en_parser_Node* _ba2904 = l->f_v; rt_borrow_read(_ba2904); o_f_codegen_ls(g, _ba2904); rt_unborrow(_ba2904); });
+    ({ struct o_en_parser_Node* _ba2915 = l->f_v; rt_borrow_read(_ba2915); o_f_codegen_ls(g, _ba2915); rt_unborrow(_ba2915); });
     l = l->f_next;
     }
 } else { } });
@@ -51570,10 +51679,10 @@ void o_f_codegen_ldefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     ai = ((int64_t)((uint64_t)(ai) + (uint64_t)(1LL)));
     al = al->f_next;
     } else {
-    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2905 = al->f_v; rt_borrow_read(_ba2905); __rc = o_f_codegen_xty(g, _ba2905); rt_unborrow(_ba2905); __rc; });
+    int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba2916 = al->f_v; rt_borrow_read(_ba2916); __rc = o_f_codegen_xty(g, _ba2916); rt_unborrow(_ba2916); __rc; });
     OxlStr an = rt_strcat(rt_strcat(rt_strcat(rt_str_lit("_da"), rt_itoa(di)), rt_str_lit("_")), rt_itoa(ai));
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2906 = al->f_v; rt_borrow_read(_ba2906); __rc = o_f_codegen_lx(g, _ba2906); rt_unborrow(_ba2906); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2907 = al->f_v; rt_borrow_read(_ba2907); __rc = o_f_codegen_lconv_v(g, _ba2907, v, t); rt_unborrow(_ba2907); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2917 = al->f_v; rt_borrow_read(_ba2917); __rc = o_f_codegen_lx(g, _ba2917); rt_unborrow(_ba2917); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2918 = al->f_v; rt_borrow_read(_ba2918); __rc = o_f_codegen_lconv_v(g, _ba2918, v, t); rt_unborrow(_ba2918); __rc; });
     OxlStr sp = o_f_codegen_lbind(g, an, t);
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), v, sp);
     nargs = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_parser_ncons }; ((struct o_s_parser_NList* (*)(void*, struct o_en_parser_Node*, struct o_s_parser_NList*))_fv.fp)(_fv.env, ({ struct o_en_parser_Node *_nb = rt_alloc_own(sizeof(struct o_en_parser_Node)); *_nb = ((struct o_en_parser_Node){ .tag = 3, .u.v3 = (struct o_s_parser_Node_Name){ .f_n = an, .f_lo = 0LL, .f_hi = 0LL } }); _nb; }), nargs); });
@@ -51590,7 +51699,7 @@ void o_f_codegen_ldefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     struct o_s_codegen_GS* sc = ({ struct o_s_codegen_GS *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GS)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GS)); _nb; });
     sc->f_l = 0;
     sc->f_binds = 0;
-    ({ struct o_s_codegen_GS* _ba2908 = sc; rt_borrow_mut(_ba2908); struct o_en_parser_Node* _ba2909 = rewritten; rt_borrow_read(_ba2909); o_f_codegen_gscan_e(g, _ba2908, _ba2909); rt_unborrow(_ba2908); rt_unborrow(_ba2909); });
+    ({ struct o_s_codegen_GS* _ba2919 = sc; rt_borrow_mut(_ba2919); struct o_en_parser_Node* _ba2920 = rewritten; rt_borrow_read(_ba2920); o_f_codegen_gscan_e(g, _ba2919, _ba2920); rt_unborrow(_ba2919); rt_unborrow(_ba2920); });
     struct o_s_codegen_GBnd* caps = 0;
     struct o_s_check_SList* u = sc->f_l;
     while ((u != 0)) {
@@ -51663,7 +51772,7 @@ void o_f_codegen_ldefer(struct o_s_codegen_G* g, struct o_en_parser_Node* call) 
     i2 = ((int64_t)((uint64_t)(i2) + (uint64_t)(1LL)));
     cp2 = cp2->f_next;
     }
-    OxlStr v2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2910 = rewritten; rt_borrow_read(_ba2910); __rc = o_f_codegen_lx(g, _ba2910); rt_unborrow(_ba2910); __rc; });
+    OxlStr v2 = ({ OxlStr __rc; struct o_en_parser_Node* _ba2921 = rewritten; rt_borrow_read(_ba2921); __rc = o_f_codegen_lx(g, _ba2921); rt_unborrow(_ba2921); __rc; });
     o_f_codegen_lenv_pop(g);
     o_f_codegen_lt(g, rt_str_lit("ret void"));
     (*({ RtSlice _ms = g->f_w; int64_t _mi = aidx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })) = o_f_codegen_lall_drain(g);
@@ -51714,9 +51823,9 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     rt_defer_drain_to(_dmark);
     return;
     }
-    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_s_parser_NList* _ba2911 = carg; rt_borrow_read(_ba2911); __rc = o_f_codegen_gcall_plan(g, cf, _ba2911); rt_unborrow(_ba2911); __rc; });
+    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_s_parser_NList* _ba2922 = carg; rt_borrow_read(_ba2922); __rc = o_f_codegen_gcall_plan(g, cf, _ba2922); rt_unborrow(_ba2922); __rc; });
     if (((cp->f_k == 1LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, cp->f_q); }))) {
-    ({ struct o_s_parser_NList* _ba2912 = carg; rt_borrow_read(_ba2912); o_f_codegen_lspawn_susp(g, sc, cf, _ba2912, blocking); rt_unborrow(_ba2912); });
+    ({ struct o_s_parser_NList* _ba2923 = carg; rt_borrow_read(_ba2923); o_f_codegen_lspawn_susp(g, sc, cf, _ba2923, blocking); rt_unborrow(_ba2923); });
     rt_defer_drain_to(_dmark);
     return;
     }
@@ -51764,8 +51873,8 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     } else {
     struct o_s_check_FnSig sig = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; }));
     if ((sig.f_typarams != 0)) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_s_parser_NList* _ba2913 = carg; rt_borrow_read(_ba2913); __rc = o_f_codegen_gcall_bindf(g, fi, cf, _ba2913, cp->f_dotted); rt_unborrow(_ba2913); __rc; });
-    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba2914 = sig.f_typarams; rt_borrow_read(_ba2914); struct o_s_collections_Map* _ba2915 = bind; rt_borrow_read(_ba2915); __rc = o_f_codegen_ginst_name(g, base, _ba2914, _ba2915); rt_unborrow(_ba2914); rt_unborrow(_ba2915); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_s_parser_NList* _ba2924 = carg; rt_borrow_read(_ba2924); __rc = o_f_codegen_gcall_bindf(g, fi, cf, _ba2924, cp->f_dotted); rt_unborrow(_ba2924); __rc; });
+    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba2925 = sig.f_typarams; rt_borrow_read(_ba2925); struct o_s_collections_Map* _ba2926 = bind; rt_borrow_read(_ba2926); __rc = o_f_codegen_ginst_name(g, base, _ba2925, _ba2926); rt_unborrow(_ba2925); rt_unborrow(_ba2926); __rc; });
     }
     if (((cp->f_k == 1LL) && (cp->f_dotted == 1LL))) {
     ({ struct o_en_parser_Node* _ms = cf; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     rnode = obj;
@@ -51791,7 +51900,7 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     struct o_s_check_IList* il = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = ft; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_args;
     struct o_s_parser_NList* al = carg;
     while ((al != 0)) {
-    int64_t pt = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2916 = al->f_v; rt_borrow_read(_ba2916); __rc = o_f_codegen_xty(g, _ba2916); rt_unborrow(_ba2916); __rc; }));
+    int64_t pt = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2927 = al->f_v; rt_borrow_read(_ba2927); __rc = o_f_codegen_xty(g, _ba2927); rt_unborrow(_ba2927); __rc; }));
     if ((il != 0)) {
     pt = il->f_v;
     il = il->f_next;
@@ -51816,7 +51925,7 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     }
     struct o_s_parser_NList* al = carg;
     while ((al != 0)) {
-    int64_t pt = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2917 = al->f_v; rt_borrow_read(_ba2917); __rc = o_f_codegen_xty(g, _ba2917); rt_unborrow(_ba2917); __rc; }));
+    int64_t pt = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2928 = al->f_v; rt_borrow_read(_ba2928); __rc = o_f_codegen_xty(g, _ba2928); rt_unborrow(_ba2928); __rc; }));
     if ((il != 0)) {
     pt = il->f_v;
     if ((bind != 0)) {
@@ -51920,7 +52029,7 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     if ((rt_len(sretty) > 0LL)) {
     gp0 = 1LL;
     }
-    plan = ({ RtSlice __rc; struct o_s_check_IList* _ba2918 = sig.f_params; rt_borrow_read(_ba2918); struct o_s_collections_Map* _ba2919 = bind; rt_borrow_read(_ba2919); __rc = o_f_codegen_lextern_plan(g, _ba2918, _ba2919, gp0); rt_unborrow(_ba2918); rt_unborrow(_ba2919); __rc; });
+    plan = ({ RtSlice __rc; struct o_s_check_IList* _ba2929 = sig.f_params; rt_borrow_read(_ba2929); struct o_s_collections_Map* _ba2930 = bind; rt_borrow_read(_ba2930); __rc = o_f_codegen_lextern_plan(g, _ba2929, _ba2930, gp0); rt_unborrow(_ba2929); rt_unborrow(_ba2930); __rc; });
     }
     OxlStr targs = rt_str_lit("");
     k = i;
@@ -51991,9 +52100,9 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     struct o_s_check_IList* il = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = ft; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_args;
     struct o_s_parser_NList* al = carg;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2920 = al->f_v; rt_borrow_read(_ba2920); __rc = o_f_codegen_lx(g, _ba2920); rt_unborrow(_ba2920); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2931 = al->f_v; rt_borrow_read(_ba2931); __rc = o_f_codegen_lx(g, _ba2931); rt_unborrow(_ba2931); __rc; });
     if ((il != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2921 = al->f_v; rt_borrow_read(_ba2921); __rc = o_f_codegen_lconv_v(g, _ba2921, v, il->f_v); rt_unborrow(_ba2921); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2932 = al->f_v; rt_borrow_read(_ba2932); __rc = o_f_codegen_lconv_v(g, _ba2932, v, il->f_v); rt_unborrow(_ba2932); __rc; });
     il = il->f_next;
     }
     o_f_codegen_lstore(g, o_f_codegen_lty(g, (*({ RtSlice _ms = slots; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))), v, o_f_codegen_lgepf(g, rt_strcat(rt_str_lit("%o_spenv_"), sid), ep, i));
@@ -52001,7 +52110,7 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     al = al->f_next;
     }
     } else {
-    struct o_s_codegen_GAv* fills = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2922 = carg; rt_borrow_read(_ba2922); struct o_s_collections_Map* _ba2923 = bind; rt_borrow_read(_ba2923); __rc = o_f_codegen_lav_decl(g, _ba2922, fi, _ba2923, rnode, 0LL); rt_unborrow(_ba2922); rt_unborrow(_ba2923); __rc; });
+    struct o_s_codegen_GAv* fills = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba2933 = carg; rt_borrow_read(_ba2933); struct o_s_collections_Map* _ba2934 = bind; rt_borrow_read(_ba2934); __rc = o_f_codegen_lav_decl(g, _ba2933, fi, _ba2934, rnode, 0LL); rt_unborrow(_ba2933); rt_unborrow(_ba2934); __rc; });
     struct o_s_codegen_GAv* av = fills;
     while ((av != 0)) {
     o_f_codegen_lstore(g, o_f_codegen_lty(g, (*({ RtSlice _ms = slots; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }))), av->f_v, o_f_codegen_lgepf(g, rt_strcat(rt_str_lit("%o_spenv_"), sid), ep, i));
@@ -52009,7 +52118,7 @@ void o_f_codegen_lspawn(struct o_s_codegen_G* g, struct o_en_parser_Node* sc, st
     av = av->f_next;
     }
     if ((bind != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2924 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2924); __rc = o_f_codegen_ginst_queue(g, base, _ba2924, bind); rt_unborrow(_ba2924); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2935 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba2935); __rc = o_f_codegen_ginst_queue(g, base, _ba2935, bind); rt_unborrow(_ba2935); __rc; });
     }
     }
     if (blocking) {
@@ -52059,9 +52168,9 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     struct o_s_check_IList* il = (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = ft; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_args;
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2925 = al->f_v; rt_borrow_read(_ba2925); __rc = o_f_codegen_lx(g, _ba2925); rt_unborrow(_ba2925); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2936 = al->f_v; rt_borrow_read(_ba2936); __rc = o_f_codegen_lx(g, _ba2936); rt_unborrow(_ba2936); __rc; });
     if ((il != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2926 = al->f_v; rt_borrow_read(_ba2926); __rc = o_f_codegen_lconv_v(g, _ba2926, v, il->f_v); rt_unborrow(_ba2926); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2937 = al->f_v; rt_borrow_read(_ba2937); __rc = o_f_codegen_lconv_v(g, _ba2937, v, il->f_v); rt_unborrow(_ba2937); __rc; });
     argl = rt_strcat(rt_strcat(rt_strcat(rt_strcat(argl, rt_str_lit(", ")), o_f_codegen_lty(g, il->f_v)), rt_str_lit(" ")), v);
     il = il->f_next;
     } else {
@@ -52095,9 +52204,9 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_resolve_named }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr))_fv.fp)(_fv.env, g->f_ck, name); });
     struct o_s_codegen_GEV ev = o_f_codegen_gev(g, qn);
     if (ev.f_ok) {
-    struct o_ret_collections_map_get _r2927 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2928 = g->f_ck->f_structs; rt_borrow_read(_ba2928); __rc = o_f_collections_map_get(_ba2928, qn); rt_unborrow(_ba2928); __rc; });
-    int64_t si = _r2927.val;
-    int64_t serr = _r2927.err;
+    struct o_ret_collections_map_get _r2938 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2939 = g->f_ck->f_structs; rt_borrow_read(_ba2939); __rc = o_f_collections_map_get(_ba2939, qn); rt_unborrow(_ba2939); __rc; });
+    int64_t si = _r2938.val;
+    int64_t serr = _r2938.err;
     OxlStr enty = rt_strcat(rt_str_lit("%o_en_"), o_f_codegen_cname(ev.f_en));
     OxlStr vty = rt_strcat(rt_str_lit("%o_s_"), o_f_codegen_cname(qn));
     OxlStr tmp = o_f_codegen_lalloc(g, enty);
@@ -52110,8 +52219,8 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     struct o_s_parser_NList* al = args;
     while (((al != 0) && (fl != 0))) {
     OxlStr fp2 = o_f_codegen_lgepf(g, vty, pp, i);
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2929 = al->f_v; rt_borrow_read(_ba2929); __rc = o_f_codegen_lx(g, _ba2929); rt_unborrow(_ba2929); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2930 = al->f_v; rt_borrow_read(_ba2930); __rc = o_f_codegen_lconv_v(g, _ba2930, v, fl->f_v->f_t); rt_unborrow(_ba2930); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2940 = al->f_v; rt_borrow_read(_ba2940); __rc = o_f_codegen_lx(g, _ba2940); rt_unborrow(_ba2940); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2941 = al->f_v; rt_borrow_read(_ba2941); __rc = o_f_codegen_lconv_v(g, _ba2941, v, fl->f_v->f_t); rt_unborrow(_ba2941); __rc; });
     o_f_codegen_lstore(g, o_f_codegen_lty(g, fl->f_v->f_t), v, fp2);
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     al = al->f_next;
@@ -52123,7 +52232,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     if (((args == 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, f); }) == 9LL))) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { OxlStr name = (*_ms).u.v10.f_name; struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     if ((rt_streq(name, rt_str_lit("kind")))) {
-    int64_t ot = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2931 = obj; rt_borrow_read(_ba2931); __rc = o_f_codegen_xty(g, _ba2931); rt_unborrow(_ba2931); __rc; }));
+    int64_t ot = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2942 = obj; rt_borrow_read(_ba2942); __rc = o_f_codegen_xty(g, _ba2942); rt_unborrow(_ba2942); __rc; }));
     int64_t et = ot;
     int deref = 0;
     if ((((o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) || (o_f_codegen_tyk(g, ot) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
@@ -52134,9 +52243,9 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     OxlStr enty = o_f_codegen_lty(g, et);
     OxlStr mp = rt_str_lit("");
     if (deref) {
-    mp = ({ OxlStr __rc; struct o_en_parser_Node* _ba2932 = obj; rt_borrow_read(_ba2932); __rc = o_f_codegen_lx(g, _ba2932); rt_unborrow(_ba2932); __rc; });
+    mp = ({ OxlStr __rc; struct o_en_parser_Node* _ba2943 = obj; rt_borrow_read(_ba2943); __rc = o_f_codegen_lx(g, _ba2943); rt_unborrow(_ba2943); __rc; });
     } else {
-    mp = ({ OxlStr __rc; struct o_en_parser_Node* _ba2933 = obj; rt_borrow_read(_ba2933); __rc = o_f_codegen_laddr(g, _ba2933); rt_unborrow(_ba2933); __rc; });
+    mp = ({ OxlStr __rc; struct o_en_parser_Node* _ba2944 = obj; rt_borrow_read(_ba2944); __rc = o_f_codegen_laddr(g, _ba2944); rt_unborrow(_ba2944); __rc; });
     }
     OxlStr tp = o_f_codegen_lgepf(g, enty, mp, 0LL);
     OxlStr tv = o_f_codegen_lload(g, rt_str_lit("i32"), tp);
@@ -52154,7 +52263,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
-    int64_t t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2934 = args->f_v; rt_borrow_read(_ba2934); __rc = o_f_codegen_xty(g, _ba2934); rt_unborrow(_ba2934); __rc; }));
+    int64_t t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2945 = args->f_v; rt_borrow_read(_ba2945); __rc = o_f_codegen_xty(g, _ba2945); rt_unborrow(_ba2945); __rc; }));
     OxlStr sfx = rt_str_lit("i64");
     OxlStr a = argvs->f_v;
     OxlStr at = o_f_codegen_lty(g, t);
@@ -52186,12 +52295,12 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((args != 0)) {
-    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2935 = args->f_v; rt_borrow_read(_ba2935); __rc = o_f_codegen_xty(g, _ba2935); rt_unborrow(_ba2935); __rc; }));
+    t = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2946 = args->f_v; rt_borrow_read(_ba2946); __rc = o_f_codegen_xty(g, _ba2946); rt_unborrow(_ba2946); __rc; }));
     }
     if ((o_f_codegen_tyk(g, t) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     o_f_codegen_lcallrtv(g, rt_str_lit("rt_close"), rt_strcat(rt_str_lit("ptr "), a0));
     } else {
-    OxlStr av = o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2936 = args->f_v; rt_borrow_read(_ba2936); __rc = o_f_codegen_xty(g, _ba2936); rt_unborrow(_ba2936); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
+    OxlStr av = o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2947 = args->f_v; rt_borrow_read(_ba2947); __rc = o_f_codegen_xty(g, _ba2947); rt_unborrow(_ba2947); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
     OxlStr t2 = o_f_codegen_lreg(g);
     o_f_codegen_lw(g, rt_strcat(rt_strcat(rt_strcat(t2, rt_str_lit(" = trunc i64 ")), av), rt_str_lit(" to i32")));
     o_f_codegen_lcallrtv(g, rt_str_lit("close"), rt_strcat(rt_str_lit("i32 "), t2));
@@ -52219,7 +52328,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return np;
     }
-    int64_t st2 = ({ int64_t __rc; struct o_en_parser_Node* _ba2937 = args->f_v; rt_borrow_read(_ba2937); __rc = o_f_codegen_xty(g, _ba2937); rt_unborrow(_ba2937); __rc; });
+    int64_t st2 = ({ int64_t __rc; struct o_en_parser_Node* _ba2948 = args->f_v; rt_borrow_read(_ba2948); __rc = o_f_codegen_xty(g, _ba2948); rt_unborrow(_ba2948); __rc; });
     if ((o_f_codegen_tyk(g, st2) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     int64_t el = o_f_codegen_tyi(g, st2);
     rt_defer_drain_to(_dmark);
@@ -52240,17 +52349,17 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, args->f_v); }) == 3LL)) {
-    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2938 = args->f_v; rt_borrow_read(_ba2938); __rc = o_f_codegen_gty(g, _ba2938); rt_unborrow(_ba2938); __rc; });
+    et = ({ int64_t __rc; struct o_en_parser_Node* _ba2949 = args->f_v; rt_borrow_read(_ba2949); __rc = o_f_codegen_gty(g, _ba2949); rt_unborrow(_ba2949); __rc; });
     }
     OxlStr n = rt_str_lit("0");
     if ((args->f_next != 0)) {
-    n = o_f_codegen_lfit(g, ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2939 = argvs; rt_borrow_read(_ba2939); __rc = o_f_codegen_gav_at(_ba2939, 1LL); rt_unborrow(_ba2939); __rc; }), ({ int64_t __rc; struct o_en_parser_Node* _ba2940 = args->f_next->f_v; rt_borrow_read(_ba2940); __rc = o_f_codegen_xty(g, _ba2940); rt_unborrow(_ba2940); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
+    n = o_f_codegen_lfit(g, ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2950 = argvs; rt_borrow_read(_ba2950); __rc = o_f_codegen_gav_at(_ba2950, 1LL); rt_unborrow(_ba2950); __rc; }), ({ int64_t __rc; struct o_en_parser_Node* _ba2951 = args->f_next->f_v; rt_borrow_read(_ba2951); __rc = o_f_codegen_xty(g, _ba2951); rt_unborrow(_ba2951); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
     }
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lcallrt_sret(g, rt_str_lit("%RtSlice"), rt_str_lit("rt_mkslice"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("i64 "), n), rt_str_lit(", i64 ")), o_f_codegen_lsizeof(g, et)));
     }
     if (((rt_streq(qn, rt_str_lit("push"))) && (args != 0))) {
-    int64_t st = ({ int64_t __rc; struct o_en_parser_Node* _ba2941 = args->f_v; rt_borrow_read(_ba2941); __rc = o_f_codegen_xty(g, _ba2941); rt_unborrow(_ba2941); __rc; });
+    int64_t st = ({ int64_t __rc; struct o_en_parser_Node* _ba2952 = args->f_v; rt_borrow_read(_ba2952); __rc = o_f_codegen_xty(g, _ba2952); rt_unborrow(_ba2952); __rc; });
     int64_t el = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     int owned = 0;
     if ((o_f_codegen_tyk(g, st) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
@@ -52267,19 +52376,19 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if (owned) {
     sv = o_f_codegen_lload(g, rt_str_lit("%RtSlice"), sv);
     }
-    OxlStr v = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2942 = argvs; rt_borrow_read(_ba2942); __rc = o_f_codegen_gav_at(_ba2942, 1LL); rt_unborrow(_ba2942); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2943 = args->f_next->f_v; rt_borrow_read(_ba2943); __rc = o_f_codegen_lconv_v(g, _ba2943, v, el); rt_unborrow(_ba2943); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2953 = argvs; rt_borrow_read(_ba2953); __rc = o_f_codegen_gav_at(_ba2953, 1LL); rt_unborrow(_ba2953); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2954 = args->f_next->f_v; rt_borrow_read(_ba2954); __rc = o_f_codegen_lconv_v(g, _ba2954, v, el); rt_unborrow(_ba2954); __rc; });
     OxlStr ep = o_f_codegen_lalloc(g, o_f_codegen_lty(g, el));
     o_f_codegen_lstore(g, o_f_codegen_lty(g, el), v, ep);
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lcallrt_sret(g, rt_str_lit("%RtSlice"), rt_str_lit("rt_slice_push"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(o_f_codegen_lbyval_slice(g, sv), rt_str_lit(", i64 ")), o_f_codegen_lsizeof(g, el)), rt_str_lit(", ptr ")), ep));
     }
     if (((rt_streq(qn, rt_str_lit("len"))) && (args != 0))) {
-    int64_t st = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2944 = args->f_v; rt_borrow_read(_ba2944); __rc = o_f_codegen_xty(g, _ba2944); rt_unborrow(_ba2944); __rc; }));
+    int64_t st = o_f_codegen_gdt(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2955 = args->f_v; rt_borrow_read(_ba2955); __rc = o_f_codegen_xty(g, _ba2955); rt_unborrow(_ba2955); __rc; }));
     OxlStr a0 = argvs->f_v;
     if ((o_f_codegen_tyk(g, st) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     OxlStr sv = a0;
-    if ((o_f_codegen_tyk(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2945 = args->f_v; rt_borrow_read(_ba2945); __rc = o_f_codegen_xty(g, _ba2945); rt_unborrow(_ba2945); __rc; })) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
+    if ((o_f_codegen_tyk(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2956 = args->f_v; rt_borrow_read(_ba2956); __rc = o_f_codegen_xty(g, _ba2956); rt_unborrow(_ba2956); __rc; })) != ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_slice }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     sv = o_f_codegen_lload(g, rt_str_lit("%RtSlice"), a0);
     }
     rt_defer_drain_to(_dmark);
@@ -52288,14 +52397,14 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_len"), rt_strcat(rt_str_lit("%OxlStr "), a0));
     }
-    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2946 = argvs; rt_borrow_read(_ba2946); __rc = o_f_codegen_lbuiltin(g, qn, args, _ba2946); rt_unborrow(_ba2946); __rc; });
+    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba2957 = argvs; rt_borrow_read(_ba2957); __rc = o_f_codegen_lbuiltin(g, qn, args, _ba2957); rt_unborrow(_ba2957); __rc; });
     if ((rt_len(b) > 0LL)) {
     rt_defer_drain_to(_dmark);
     return b;
     }
     struct o_s_codegen_GCP* cp = o_f_codegen_gcall_plan(g, f, args);
     if ((cp->f_k == 2LL)) {
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2947 = obj; rt_borrow_read(_ba2947); __rc = o_f_codegen_lx(g, _ba2947); rt_unborrow(_ba2947); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     OxlStr ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba2958 = obj; rt_borrow_read(_ba2958); __rc = o_f_codegen_lx(g, _ba2958); rt_unborrow(_ba2958); __rc; });
     OxlStr dv = o_f_codegen_lexv(g, rt_str_lit("%RtIface"), ov, 0LL);
     OxlStr vp = o_f_codegen_lexv(g, rt_str_lit("%RtIface"), ov, 1LL);
     OxlStr sp = o_f_codegen_lgepi(g, rt_str_lit("ptr"), vp, rt_itoa(cp->f_midx));
@@ -52307,8 +52416,8 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     while ((al != 0)) {
     OxlStr v = av->f_v;
     if ((il != 0)) {
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2948 = al->f_v; rt_borrow_read(_ba2948); __rc = o_f_codegen_lconv_v(g, _ba2948, v, il->f_v); rt_unborrow(_ba2948); __rc; });
-    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2949 = al->f_v; rt_borrow_read(_ba2949); __rc = o_f_codegen_xty(g, _ba2949); rt_unborrow(_ba2949); __rc; }));
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2959 = al->f_v; rt_borrow_read(_ba2959); __rc = o_f_codegen_lconv_v(g, _ba2959, v, il->f_v); rt_unborrow(_ba2959); __rc; });
+    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2960 = al->f_v; rt_borrow_read(_ba2960); __rc = o_f_codegen_xty(g, _ba2960); rt_unborrow(_ba2960); __rc; }));
     if (((o_f_codegen_tyk(g, il->f_v) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_cstr }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) && (o_f_codegen_tyk(g, raw) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_str }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     v = o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_cstr"), rt_strcat(rt_str_lit("%OxlStr "), v));
     }
@@ -52361,7 +52470,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     callee = rt_strcat(rt_str_lit("@o_f_"), o_f_codegen_cname(eq));
     if ((sig.f_typarams != 0)) {
     bind = o_f_codegen_gcall_bindf(g, fi, f, args, cp->f_dotted);
-    mangled = ({ OxlStr __rc; struct o_s_check_TPList* _ba2950 = sig.f_typarams; rt_borrow_read(_ba2950); struct o_s_collections_Map* _ba2951 = bind; rt_borrow_read(_ba2951); __rc = o_f_codegen_ginst_name(g, eq, _ba2950, _ba2951); rt_unborrow(_ba2950); rt_unborrow(_ba2951); __rc; });
+    mangled = ({ OxlStr __rc; struct o_s_check_TPList* _ba2961 = sig.f_typarams; rt_borrow_read(_ba2961); struct o_s_collections_Map* _ba2962 = bind; rt_borrow_read(_ba2962); __rc = o_f_codegen_ginst_name(g, eq, _ba2961, _ba2962); rt_unborrow(_ba2961); rt_unborrow(_ba2962); __rc; });
     callee = rt_strcat(rt_str_lit("@o_f_"), o_f_codegen_cname(mangled));
     }
     }
@@ -52375,8 +52484,8 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     }
     pt = o_f_codegen_gsub(g, pt);
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
-    c->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2952 = obj; rt_borrow_read(_ba2952); __rc = o_f_codegen_ladapt_e(g, _ba2952, pt); rt_unborrow(_ba2952); __rc; });
-    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2953 = obj; rt_borrow_read(_ba2953); __rc = o_f_codegen_xty(g, _ba2953); rt_unborrow(_ba2953); __rc; }));
+    c->f_v = ({ OxlStr __rc; struct o_en_parser_Node* _ba2963 = obj; rt_borrow_read(_ba2963); __rc = o_f_codegen_ladapt_e(g, _ba2963, pt); rt_unborrow(_ba2963); __rc; });
+    int64_t raw = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2964 = obj; rt_borrow_read(_ba2964); __rc = o_f_codegen_xty(g, _ba2964); rt_unborrow(_ba2964); __rc; }));
     if ((o_f_codegen_tyk(g, raw) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_own }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     int64_t pk = o_f_codegen_tyk(g, pt);
     if (((pk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_mut }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })) || (pk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_ref }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
@@ -52397,7 +52506,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     OxlStr v = av->f_v;
     struct o_s_codegen_GAv* c = ({ struct o_s_codegen_GAv *_nb = rt_alloc_own(sizeof(struct o_s_codegen_GAv)); __builtin_memset(_nb, 0, sizeof(struct o_s_codegen_GAv)); _nb; });
     if ((il != 0)) {
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2954 = al->f_v; rt_borrow_read(_ba2954); struct o_s_collections_Map* _ba2955 = bind; rt_borrow_read(_ba2955); __rc = o_f_codegen_larg_c(g, _ba2954, v, il->f_v, _ba2955, 1LL); rt_unborrow(_ba2954); rt_unborrow(_ba2955); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba2965 = al->f_v; rt_borrow_read(_ba2965); struct o_s_collections_Map* _ba2966 = bind; rt_borrow_read(_ba2966); __rc = o_f_codegen_larg_c(g, _ba2965, v, il->f_v, _ba2966, 1LL); rt_unborrow(_ba2965); rt_unborrow(_ba2966); __rc; });
     c->f_v = o.f_v;
     c->f_pre = o.f_pre;
     c->f_post = o.f_post;
@@ -52426,7 +52535,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if (((sig.f_retk == 1LL) && (rt_len(o_f_codegen_lsret_ty(g, rt1)) > 0LL))) {
     gp0 = 1LL;
     }
-    plan = ({ RtSlice __rc; struct o_s_check_IList* _ba2956 = sig.f_params; rt_borrow_read(_ba2956); struct o_s_collections_Map* _ba2957 = bind; rt_borrow_read(_ba2957); __rc = o_f_codegen_lextern_plan(g, _ba2956, _ba2957, gp0); rt_unborrow(_ba2956); rt_unborrow(_ba2957); __rc; });
+    plan = ({ RtSlice __rc; struct o_s_check_IList* _ba2967 = sig.f_params; rt_borrow_read(_ba2967); struct o_s_collections_Map* _ba2968 = bind; rt_borrow_read(_ba2968); __rc = o_f_codegen_lextern_plan(g, _ba2967, _ba2968, gp0); rt_unborrow(_ba2967); rt_unborrow(_ba2968); __rc; });
     }
     struct o_s_check_IList* tys = sig.f_params;
     OxlStr a = rt_str_lit("");
@@ -52459,12 +52568,12 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     pnum = ((int64_t)((uint64_t)(pnum) + (uint64_t)(1LL)));
     }
     if ((sig.f_typarams != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba2958 = sig.f_typarams; rt_borrow_read(_ba2958); __rc = o_f_codegen_ginst_queue(g, eq, _ba2958, bind); rt_unborrow(_ba2958); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba2969 = sig.f_typarams; rt_borrow_read(_ba2969); __rc = o_f_codegen_ginst_queue(g, eq, _ba2969, bind); rt_unborrow(_ba2969); __rc; });
     }
-    ({ struct o_s_codegen_GAv* _ba2959 = coerced; rt_borrow_read(_ba2959); o_f_codegen_lav_marks(g, _ba2959, 0LL); rt_unborrow(_ba2959); });
+    ({ struct o_s_codegen_GAv* _ba2970 = coerced; rt_borrow_read(_ba2970); o_f_codegen_lav_marks(g, _ba2970, 0LL); rt_unborrow(_ba2970); });
     if ((sig.f_retk == 0LL)) {
     o_f_codegen_lw(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("call void "), callee), rt_str_lit("(")), a), rt_str_lit(")")));
-    ({ struct o_s_codegen_GAv* _ba2960 = coerced; rt_borrow_read(_ba2960); o_f_codegen_lav_marks(g, _ba2960, 1LL); rt_unborrow(_ba2960); });
+    ({ struct o_s_codegen_GAv* _ba2971 = coerced; rt_borrow_read(_ba2971); o_f_codegen_lav_marks(g, _ba2971, 1LL); rt_unborrow(_ba2971); });
     rt_defer_drain_to(_dmark);
     return rt_str_lit("");
     }
@@ -52493,7 +52602,7 @@ OxlStr o_f_codegen_lcall(struct o_s_codegen_G* g, struct o_en_parser_Node* f, st
     if ((sreted == 0LL)) {
     v = o_f_codegen_lcallr(g, rty, callee, a);
     }
-    ({ struct o_s_codegen_GAv* _ba2961 = coerced; rt_borrow_read(_ba2961); o_f_codegen_lav_marks(g, _ba2961, 1LL); rt_unborrow(_ba2961); });
+    ({ struct o_s_codegen_GAv* _ba2972 = coerced; rt_borrow_read(_ba2972); o_f_codegen_lav_marks(g, _ba2972, 1LL); rt_unborrow(_ba2972); });
     rt_defer_drain_to(_dmark);
     return v;
     rt_defer_drain_to(_dmark);
@@ -52549,7 +52658,7 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     return o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_mkchan_scoped"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), sc), rt_str_lit(", i64 ")), cap), rt_str_lit(", ptr ")), drop));
     }
     if ((rt_streq(name, rt_str_lit("send")))) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2962 = args->f_v; rt_borrow_read(_ba2962); __rc = o_f_codegen_xty(g, _ba2962); rt_unborrow(_ba2962); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2973 = args->f_v; rt_borrow_read(_ba2973); __rc = o_f_codegen_xty(g, _ba2973); rt_unborrow(_ba2973); __rc; });
     int64_t pt = (-1LL);
     if ((o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     pt = o_f_codegen_tyi(g, ct);
@@ -52560,7 +52669,7 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     return rt_str_lit("0");
     }
     if ((rt_streq(name, rt_str_lit("try_send")))) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2963 = args->f_v; rt_borrow_read(_ba2963); __rc = o_f_codegen_xty(g, _ba2963); rt_unborrow(_ba2963); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2974 = args->f_v; rt_borrow_read(_ba2974); __rc = o_f_codegen_xty(g, _ba2974); rt_unborrow(_ba2974); __rc; });
     int64_t pt = (-1LL);
     if ((o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
     pt = o_f_codegen_tyi(g, ct);
@@ -52593,7 +52702,7 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     if ((rt_streq(name, rt_str_lit("recv")))) {
     OxlStr v = o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_recv"), rt_strcat(rt_str_lit("ptr "), a0));
     if ((args != 0)) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2964 = args->f_v; rt_borrow_read(_ba2964); __rc = o_f_codegen_xty(g, _ba2964); rt_unborrow(_ba2964); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba2975 = args->f_v; rt_borrow_read(_ba2975); __rc = o_f_codegen_xty(g, _ba2975); rt_unborrow(_ba2975); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lunword(g, v, o_f_codegen_tyi(g, ct));
@@ -52603,23 +52712,23 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     return v;
     }
     if ((rt_streq(name, rt_str_lit("sleep")))) {
-    o_f_codegen_lcallrtv(g, rt_str_lit("rt_sleep"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2965 = args->f_v; rt_borrow_read(_ba2965); __rc = o_f_codegen_xty(g, _ba2965); rt_unborrow(_ba2965); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    o_f_codegen_lcallrtv(g, rt_str_lit("rt_sleep"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2976 = args->f_v; rt_borrow_read(_ba2976); __rc = o_f_codegen_xty(g, _ba2976); rt_unborrow(_ba2976); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
     if ((rt_streq(name, rt_str_lit("msleep")))) {
-    o_f_codegen_lcallrtv(g, rt_str_lit("rt_msleep"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2966 = args->f_v; rt_borrow_read(_ba2966); __rc = o_f_codegen_xty(g, _ba2966); rt_unborrow(_ba2966); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    o_f_codegen_lcallrtv(g, rt_str_lit("rt_msleep"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2977 = args->f_v; rt_borrow_read(_ba2977); __rc = o_f_codegen_xty(g, _ba2977); rt_unborrow(_ba2977); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
     if ((rt_streq(name, rt_str_lit("usleep")))) {
-    o_f_codegen_lcallrtv(g, rt_str_lit("rt_usleep"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2967 = args->f_v; rt_borrow_read(_ba2967); __rc = o_f_codegen_xty(g, _ba2967); rt_unborrow(_ba2967); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    o_f_codegen_lcallrtv(g, rt_str_lit("rt_usleep"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2978 = args->f_v; rt_borrow_read(_ba2978); __rc = o_f_codegen_xty(g, _ba2978); rt_unborrow(_ba2978); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
     if ((rt_streq(name, rt_str_lit("itoa")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_itoa"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2968 = args->f_v; rt_borrow_read(_ba2968); __rc = o_f_codegen_xty(g, _ba2968); rt_unborrow(_ba2968); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_itoa"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2979 = args->f_v; rt_borrow_read(_ba2979); __rc = o_f_codegen_xty(g, _ba2979); rt_unborrow(_ba2979); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("argc")))) {
     rt_defer_drain_to(_dmark);
@@ -52627,7 +52736,7 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((rt_streq(name, rt_str_lit("argv")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_argv"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2969 = args->f_v; rt_borrow_read(_ba2969); __rc = o_f_codegen_xty(g, _ba2969); rt_unborrow(_ba2969); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_argv"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2980 = args->f_v; rt_borrow_read(_ba2980); __rc = o_f_codegen_xty(g, _ba2980); rt_unborrow(_ba2980); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("len")))) {
     rt_defer_drain_to(_dmark);
@@ -52635,11 +52744,11 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((rt_streq(name, rt_str_lit("byteat")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_byteat"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%OxlStr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2970 = args->f_next->f_v; rt_borrow_read(_ba2970); __rc = o_f_codegen_xty(g, _ba2970); rt_unborrow(_ba2970); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_byteat"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%OxlStr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2981 = args->f_next->f_v; rt_borrow_read(_ba2981); __rc = o_f_codegen_xty(g, _ba2981); rt_unborrow(_ba2981); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("substr")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_substr"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%OxlStr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2971 = args->f_next->f_v; rt_borrow_read(_ba2971); __rc = o_f_codegen_xty(g, _ba2971); rt_unborrow(_ba2971); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a2, ({ int64_t __rc; struct o_en_parser_Node* _ba2972 = args->f_next->f_next->f_v; rt_borrow_read(_ba2972); __rc = o_f_codegen_xty(g, _ba2972); rt_unborrow(_ba2972); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_substr"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%OxlStr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2982 = args->f_next->f_v; rt_borrow_read(_ba2982); __rc = o_f_codegen_xty(g, _ba2982); rt_unborrow(_ba2982); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a2, ({ int64_t __rc; struct o_en_parser_Node* _ba2983 = args->f_next->f_next->f_v; rt_borrow_read(_ba2983); __rc = o_f_codegen_xty(g, _ba2983); rt_unborrow(_ba2983); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("find")))) {
     rt_defer_drain_to(_dmark);
@@ -52647,10 +52756,10 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((rt_streq(name, rt_str_lit("bufstr")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_bufstr"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2973 = args->f_next->f_v; rt_borrow_read(_ba2973); __rc = o_f_codegen_xty(g, _ba2973); rt_unborrow(_ba2973); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_bufstr"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2984 = args->f_next->f_v; rt_borrow_read(_ba2984); __rc = o_f_codegen_xty(g, _ba2984); rt_unborrow(_ba2984); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((((rt_streq(name, rt_str_lit("poke8"))) || (rt_streq(name, rt_str_lit("poke16")))) || (rt_streq(name, rt_str_lit("poke32"))))) {
-    o_f_codegen_lcallrtv(g, rt_strcat(rt_str_lit("rt_"), name), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2974 = args->f_next->f_v; rt_borrow_read(_ba2974); __rc = o_f_codegen_xty(g, _ba2974); rt_unborrow(_ba2974); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a2, ({ int64_t __rc; struct o_en_parser_Node* _ba2975 = args->f_next->f_next->f_v; rt_borrow_read(_ba2975); __rc = o_f_codegen_xty(g, _ba2975); rt_unborrow(_ba2975); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    o_f_codegen_lcallrtv(g, rt_strcat(rt_str_lit("rt_"), name), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2985 = args->f_next->f_v; rt_borrow_read(_ba2985); __rc = o_f_codegen_xty(g, _ba2985); rt_unborrow(_ba2985); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a2, ({ int64_t __rc; struct o_en_parser_Node* _ba2986 = args->f_next->f_next->f_v; rt_borrow_read(_ba2986); __rc = o_f_codegen_xty(g, _ba2986); rt_unborrow(_ba2986); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
@@ -52672,19 +52781,19 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((rt_streq(name, rt_str_lit("ftoa")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_ftoa"), rt_strcat(rt_str_lit("double "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2976 = args->f_v; rt_borrow_read(_ba2976); __rc = o_f_codegen_xty(g, _ba2976); rt_unborrow(_ba2976); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_tk }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_float }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_ftoa"), rt_strcat(rt_str_lit("double "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2987 = args->f_v; rt_borrow_read(_ba2987); __rc = o_f_codegen_xty(g, _ba2987); rt_unborrow(_ba2987); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_tk }; ((int64_t (*)(void*, struct o_s_check_Ck*, int64_t))_fv.fp)(_fv.env, g->f_ck, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_float }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })); }))));
     }
     if ((rt_streq(name, rt_str_lit("ftoa_p")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_ftoa_p"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("double "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2977 = args->f_next->f_v; rt_borrow_read(_ba2977); __rc = o_f_codegen_xty(g, _ba2977); rt_unborrow(_ba2977); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("%OxlStr"), rt_str_lit("rt_ftoa_p"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("double "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2988 = args->f_next->f_v; rt_borrow_read(_ba2988); __rc = o_f_codegen_xty(g, _ba2988); rt_unborrow(_ba2988); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("mkbuf")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_mkbuf"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2978 = args->f_v; rt_borrow_read(_ba2978); __rc = o_f_codegen_xty(g, _ba2978); rt_unborrow(_ba2978); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_mkbuf"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2989 = args->f_v; rt_borrow_read(_ba2989); __rc = o_f_codegen_xty(g, _ba2989); rt_unborrow(_ba2989); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if (((rt_streq(name, rt_str_lit("htons"))) || (rt_streq(name, rt_str_lit("htonl"))))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_strcat(rt_str_lit("rt_"), name), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2979 = args->f_v; rt_borrow_read(_ba2979); __rc = o_f_codegen_xty(g, _ba2979); rt_unborrow(_ba2979); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_strcat(rt_str_lit("rt_"), name), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2990 = args->f_v; rt_borrow_read(_ba2990); __rc = o_f_codegen_xty(g, _ba2990); rt_unborrow(_ba2990); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("cstr")))) {
     rt_defer_drain_to(_dmark);
@@ -52709,11 +52818,11 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((((rt_streq(name, rt_str_lit("set_rcvtimo"))) || (rt_streq(name, rt_str_lit("set_rcvtimo_ms")))) || (rt_streq(name, rt_str_lit("set_sndtimo"))))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_strcat(rt_str_lit("rt_"), name), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2980 = args->f_v; rt_borrow_read(_ba2980); __rc = o_f_codegen_xty(g, _ba2980); rt_unborrow(_ba2980); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2981 = args->f_next->f_v; rt_borrow_read(_ba2981); __rc = o_f_codegen_xty(g, _ba2981); rt_unborrow(_ba2981); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_strcat(rt_str_lit("rt_"), name), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2991 = args->f_v; rt_borrow_read(_ba2991); __rc = o_f_codegen_xty(g, _ba2991); rt_unborrow(_ba2991); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2992 = args->f_next->f_v; rt_borrow_read(_ba2992); __rc = o_f_codegen_xty(g, _ba2992); rt_unborrow(_ba2992); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("set_reuseaddr")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_set_reuseaddr"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2982 = args->f_v; rt_borrow_read(_ba2982); __rc = o_f_codegen_xty(g, _ba2982); rt_unborrow(_ba2982); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_set_reuseaddr"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2993 = args->f_v; rt_borrow_read(_ba2993); __rc = o_f_codegen_xty(g, _ba2993); rt_unborrow(_ba2993); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("readfile")))) {
     rt_defer_drain_to(_dmark);
@@ -52724,30 +52833,30 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_writefile"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%OxlStr "), a0), rt_str_lit(", %OxlStr ")), a1));
     }
     if ((rt_streq(name, rt_str_lit("exit")))) {
-    o_f_codegen_lcallrtv(g, rt_str_lit("rt_exit"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2983 = args->f_v; rt_borrow_read(_ba2983); __rc = o_f_codegen_xty(g, _ba2983); rt_unborrow(_ba2983); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    o_f_codegen_lcallrtv(g, rt_str_lit("rt_exit"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2994 = args->f_v; rt_borrow_read(_ba2994); __rc = o_f_codegen_xty(g, _ba2994); rt_unborrow(_ba2994); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
     if ((rt_streq(name, rt_str_lit("mkshared")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_mkshared"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2984 = args->f_v; rt_borrow_read(_ba2984); __rc = o_f_codegen_xty(g, _ba2984); rt_unborrow(_ba2984); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_mkshared"), rt_strcat(rt_str_lit("i64 "), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2995 = args->f_v; rt_borrow_read(_ba2995); __rc = o_f_codegen_xty(g, _ba2995); rt_unborrow(_ba2995); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("sget")))) {
     rt_defer_drain_to(_dmark);
     return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_sget"), rt_strcat(rt_str_lit("ptr "), a0));
     }
     if ((rt_streq(name, rt_str_lit("sset")))) {
-    o_f_codegen_lcallrtv(g, rt_str_lit("rt_sset"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2985 = args->f_next->f_v; rt_borrow_read(_ba2985); __rc = o_f_codegen_xty(g, _ba2985); rt_unborrow(_ba2985); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    o_f_codegen_lcallrtv(g, rt_str_lit("rt_sset"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2996 = args->f_next->f_v; rt_borrow_read(_ba2996); __rc = o_f_codegen_xty(g, _ba2996); rt_unborrow(_ba2996); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     rt_defer_drain_to(_dmark);
     return rt_str_lit("0");
     }
     if ((rt_streq(name, rt_str_lit("scas")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_scas"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2986 = args->f_next->f_v; rt_borrow_read(_ba2986); __rc = o_f_codegen_xty(g, _ba2986); rt_unborrow(_ba2986); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a2, ({ int64_t __rc; struct o_en_parser_Node* _ba2987 = args->f_next->f_next->f_v; rt_borrow_read(_ba2987); __rc = o_f_codegen_xty(g, _ba2987); rt_unborrow(_ba2987); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_scas"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2997 = args->f_next->f_v; rt_borrow_read(_ba2997); __rc = o_f_codegen_xty(g, _ba2997); rt_unborrow(_ba2997); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a2, ({ int64_t __rc; struct o_en_parser_Node* _ba2998 = args->f_next->f_next->f_v; rt_borrow_read(_ba2998); __rc = o_f_codegen_xty(g, _ba2998); rt_unborrow(_ba2998); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("sadd")))) {
     rt_defer_drain_to(_dmark);
-    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_sadd"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2988 = args->f_next->f_v; rt_borrow_read(_ba2988); __rc = o_f_codegen_xty(g, _ba2988); rt_unborrow(_ba2988); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
+    return o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_sadd"), rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), a0), rt_str_lit(", i64 ")), o_f_codegen_lfit(g, a1, ({ int64_t __rc; struct o_en_parser_Node* _ba2999 = args->f_next->f_v; rt_borrow_read(_ba2999); __rc = o_f_codegen_xty(g, _ba2999); rt_unborrow(_ba2999); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))));
     }
     if ((rt_streq(name, rt_str_lit("now")))) {
     rt_defer_drain_to(_dmark);
@@ -52765,7 +52874,7 @@ OxlStr o_f_codegen_lbuiltin(struct o_s_codegen_G* g, OxlStr name, struct o_s_par
     }
     if ((rt_streq(name, rt_str_lit("itof")))) {
     OxlStr r = o_f_codegen_lreg(g);
-    o_f_codegen_lw(g, rt_strcat(rt_strcat(rt_strcat(r, rt_str_lit(" = sitofp i64 ")), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba2989 = args->f_v; rt_borrow_read(_ba2989); __rc = o_f_codegen_xty(g, _ba2989); rt_unborrow(_ba2989); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(" to double")));
+    o_f_codegen_lw(g, rt_strcat(rt_strcat(rt_strcat(r, rt_str_lit(" = sitofp i64 ")), o_f_codegen_lfit(g, a0, ({ int64_t __rc; struct o_en_parser_Node* _ba3000 = args->f_v; rt_borrow_read(_ba3000); __rc = o_f_codegen_xty(g, _ba3000); rt_unborrow(_ba3000); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }))), rt_str_lit(" to double")));
     rt_defer_drain_to(_dmark);
     return r;
     }
@@ -52833,9 +52942,9 @@ OxlStr o_f_codegen_ldrop_sym(struct o_s_codegen_G* g, int64_t payload) {
     g->f_drop_word = 1LL;
     }
     if ((tk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_struct }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    struct o_ret_collections_map_get _r2990 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2991 = g->f_ck->f_structs; rt_borrow_read(_ba2991); __rc = o_f_collections_map_get(_ba2991, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2991); __rc; });
-    int64_t si = _r2990.val;
-    int64_t err = _r2990.err;
+    struct o_ret_collections_map_get _r3001 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3002 = g->f_ck->f_structs; rt_borrow_read(_ba3002); __rc = o_f_collections_map_get(_ba3002, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba3002); __rc; });
+    int64_t si = _r3001.val;
+    int64_t err = _r3001.err;
     if ((err == 0)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     while ((fl != 0)) {
@@ -52850,9 +52959,9 @@ OxlStr o_f_codegen_ldrop_sym(struct o_s_codegen_G* g, int64_t payload) {
     }
     }
     if ((tk == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_enum }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    struct o_ret_collections_map_get _r2992 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2993 = g->f_ck->f_enums; rt_borrow_read(_ba2993); __rc = o_f_collections_map_get(_ba2993, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba2993); __rc; });
-    int64_t ei = _r2992.val;
-    int64_t err2 = _r2992.err;
+    struct o_ret_collections_map_get _r3003 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3004 = g->f_ck->f_enums; rt_borrow_read(_ba3004); __rc = o_f_collections_map_get(_ba3004, (*({ RtSlice _ms = g->f_ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_name); rt_unborrow(_ba3004); __rc; });
+    int64_t ei = _r3003.val;
+    int64_t err2 = _r3003.err;
     if ((err2 == 0)) {
     struct o_s_check_VList* vl = (*({ RtSlice _ms = g->f_ck->f_enumsv; int64_t _mi = ei; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_EEnt*)_ms.ptr + _mi; })).f_vars;
     while ((vl != 0)) {
@@ -52910,9 +53019,9 @@ void o_f_codegen_lemit_drops(struct o_s_codegen_G* g) {
     }
     OxlStr body = rt_strcat(rt_strcat(rt_str_lit("define void @o_drop_"), cn), rt_str_lit("(i64 %v) {\n  %p = inttoptr i64 %v to ptr\n  %nul = icmp eq ptr %p, null\n  br i1 %nul, label %done, label %go\ngo:\n"));
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, n); })) {
-    struct o_ret_collections_map_get _r2994 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2995 = g->f_ck->f_structs; rt_borrow_read(_ba2995); __rc = o_f_collections_map_get(_ba2995, n); rt_unborrow(_ba2995); __rc; });
-    int64_t si = _r2994.val;
-    int64_t err = _r2994.err;
+    struct o_ret_collections_map_get _r3005 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3006 = g->f_ck->f_structs; rt_borrow_read(_ba3006); __rc = o_f_collections_map_get(_ba3006, n); rt_unborrow(_ba3006); __rc; });
+    int64_t si = _r3005.val;
+    int64_t err = _r3005.err;
     if ((err == 0)) {
     struct o_s_check_FList* fl = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     int64_t fi = 0LL;
@@ -52936,9 +53045,9 @@ void o_f_codegen_lemit_drops(struct o_s_codegen_G* g) {
     }
     }
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_enums, n); })) {
-    struct o_ret_collections_map_get _r2996 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba2997 = g->f_ck->f_enums; rt_borrow_read(_ba2997); __rc = o_f_collections_map_get(_ba2997, n); rt_unborrow(_ba2997); __rc; });
-    int64_t ei = _r2996.val;
-    int64_t err2 = _r2996.err;
+    struct o_ret_collections_map_get _r3007 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3008 = g->f_ck->f_enums; rt_borrow_read(_ba3008); __rc = o_f_collections_map_get(_ba3008, n); rt_unborrow(_ba3008); __rc; });
+    int64_t ei = _r3007.val;
+    int64_t err2 = _r3007.err;
     if ((err2 == 0)) {
     body = rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(body, rt_str_lit("  %tp = getelementptr ")), tyn), rt_str_lit(", ptr %p, i32 0, i32 0\n  %tg = load i32, ptr %tp\n  %pp = getelementptr ")), tyn), rt_str_lit(", ptr %p, i32 0, i32 2\n"));
     int64_t vi = 0LL;
@@ -52989,7 +53098,7 @@ void o_f_codegen_lemit_struct_ty(struct o_s_codegen_G* g, int64_t i) {
     ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 7) { struct o_en_parser_Node* ty = (*_ms).u.v7.f_ty; OxlStr name = (*_ms).u.v7.f_name;     if ((rt_len(members) > 0LL)) {
     members = rt_strcat(members, rt_str_lit(", "));
     }
-    members = rt_strcat(members, o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba2998 = ty; rt_borrow_read(_ba2998); __rc = o_f_codegen_gty(g, _ba2998); rt_unborrow(_ba2998); __rc; })));
+    members = rt_strcat(members, o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3009 = ty; rt_borrow_read(_ba3009); __rc = o_f_codegen_gty(g, _ba3009); rt_unborrow(_ba3009); __rc; })));
 } else { } });
     fl = fl->f_next;
     }
@@ -53010,9 +53119,9 @@ void o_f_codegen_lemit_enum_ty(struct o_s_codegen_G* g, int64_t i) {
     while ((vl != 0)) {
     ({ struct o_en_parser_Node* _ms = vl->f_v; if ((*_ms).tag == 37) { OxlStr name = (*_ms).u.v37.f_name;     OxlStr sn = rt_strcat(rt_strcat(qn, rt_str_lit(".")), name);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_structs, sn); })) {
-    struct o_ret_collections_map_get _r2999 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3000 = g->f_ck->f_structs; rt_borrow_read(_ba3000); __rc = o_f_collections_map_get(_ba3000, sn); rt_unborrow(_ba3000); __rc; });
-    int64_t si = _r2999.val;
-    int64_t err = _r2999.err;
+    struct o_ret_collections_map_get _r3010 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3011 = g->f_ck->f_structs; rt_borrow_read(_ba3011); __rc = o_f_collections_map_get(_ba3011, sn); rt_unborrow(_ba3011); __rc; });
+    int64_t si = _r3010.val;
+    int64_t err = _r3010.err;
     if ((err == 0)) {
     struct o_s_check_FList* fields = (*({ RtSlice _ms = g->f_ck->f_structsv; int64_t _mi = si; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_SEnt*)_ms.ptr + _mi; })).f_fields;
     if ((fields != 0)) {
@@ -53026,7 +53135,7 @@ void o_f_codegen_lemit_enum_ty(struct o_s_codegen_G* g, int64_t i) {
     fl = fl->f_next;
     }
     o_f_codegen_lunit(g, 0LL, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%o_s_"), o_f_codegen_cname(sn)), rt_str_lit(" = type { ")), members), rt_str_lit(" }\n")), rt_strcat(rt_str_lit("o_s_"), o_f_codegen_cname(sn)));
-    int64_t vs = ({ int64_t __rc; struct o_s_check_FList* _ba3001 = fields; rt_borrow_read(_ba3001); __rc = o_f_codegen_lsize_fields(g, _ba3001); rt_unborrow(_ba3001); __rc; });
+    int64_t vs = ({ int64_t __rc; struct o_s_check_FList* _ba3012 = fields; rt_borrow_read(_ba3012); __rc = o_f_codegen_lsize_fields(g, _ba3012); rt_unborrow(_ba3012); __rc; });
     if ((vs > psz)) {
     psz = vs;
     }
@@ -53069,13 +53178,13 @@ void o_f_codegen_lemit_ret_ty(struct o_s_codegen_G* g, int64_t i) {
     rt_defer_drain_to(_dmark);
     return;
     }
-    if ((({ int64_t __rc; struct o_en_parser_Node* _ba3002 = ret; rt_borrow_read(_ba3002); __rc = o_f_codegen_gretdk(g, _ba3002); rt_unborrow(_ba3002); __rc; }) != 2LL)) {
+    if ((({ int64_t __rc; struct o_en_parser_Node* _ba3013 = ret; rt_borrow_read(_ba3013); __rc = o_f_codegen_gretdk(g, _ba3013); rt_unborrow(_ba3013); __rc; }) != 2LL)) {
     rt_defer_drain_to(_dmark);
     return;
     }
     o_f_codegen_gset_ctx(g, i);
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); });
-    OxlStr rtt = o_f_codegen_lty(g, o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3003 = ret; rt_borrow_read(_ba3003); __rc = o_f_codegen_gret1(g, _ba3003); rt_unborrow(_ba3003); __rc; })));
+    OxlStr rtt = o_f_codegen_lty(g, o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3014 = ret; rt_borrow_read(_ba3014); __rc = o_f_codegen_gret1(g, _ba3014); rt_unborrow(_ba3014); __rc; })));
     o_f_codegen_lunit(g, 0LL, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("%o_ret_"), o_f_codegen_cname(qn)), rt_str_lit(" = type { ")), rtt), rt_str_lit(", i64 }\n")), rt_strcat(rt_str_lit("o_ret_"), o_f_codegen_cname(qn)));
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -53089,10 +53198,10 @@ void o_f_codegen_lemit_extern(struct o_s_codegen_G* g, int64_t i) {
     }
     o_f_codegen_gset_ctx(g, i);
     OxlStr rty = rt_str_lit("void");
-    int64_t rk = ({ int64_t __rc; struct o_en_parser_Node* _ba3004 = ret; rt_borrow_read(_ba3004); __rc = o_f_codegen_gretdk(g, _ba3004); rt_unborrow(_ba3004); __rc; });
+    int64_t rk = ({ int64_t __rc; struct o_en_parser_Node* _ba3015 = ret; rt_borrow_read(_ba3015); __rc = o_f_codegen_gretdk(g, _ba3015); rt_unborrow(_ba3015); __rc; });
     OxlStr srt = rt_str_lit("");
     if ((rk == 1LL)) {
-    int64_t rt1 = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3005 = ret; rt_borrow_read(_ba3005); __rc = o_f_codegen_gret1(g, _ba3005); rt_unborrow(_ba3005); __rc; }));
+    int64_t rt1 = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3016 = ret; rt_borrow_read(_ba3016); __rc = o_f_codegen_gret1(g, _ba3016); rt_unborrow(_ba3016); __rc; }));
     srt = o_f_codegen_lsret_ty(g, rt1);
     rty = o_f_codegen_lty(g, rt1);
     }
@@ -53106,9 +53215,9 @@ void o_f_codegen_lemit_extern(struct o_s_codegen_G* g, int64_t i) {
     struct o_s_check_IList* eparams = 0;
     OxlStr qnx = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, name); });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, qnx); })) {
-    struct o_ret_collections_map_get _r3006 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3007 = g->f_ck->f_fns; rt_borrow_read(_ba3007); __rc = o_f_collections_map_get(_ba3007, qnx); rt_unborrow(_ba3007); __rc; });
-    int64_t efx = _r3006.val;
-    int64_t efe = _r3006.err;
+    struct o_ret_collections_map_get _r3017 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3018 = g->f_ck->f_fns; rt_borrow_read(_ba3018); __rc = o_f_collections_map_get(_ba3018, qnx); rt_unborrow(_ba3018); __rc; });
+    int64_t efx = _r3017.val;
+    int64_t efe = _r3017.err;
     if ((efe == 0)) {
     eparams = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = efx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_params;
     }
@@ -53121,7 +53230,7 @@ void o_f_codegen_lemit_extern(struct o_s_codegen_G* g, int64_t i) {
     ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty;     if ((rt_len(ps) > 0LL)) {
     ps = rt_strcat(ps, rt_str_lit(", "));
     }
-    int64_t pt = ({ int64_t __rc; struct o_en_parser_Node* _ba3008 = ty; rt_borrow_read(_ba3008); __rc = o_f_codegen_gty(g, _ba3008); rt_unborrow(_ba3008); __rc; });
+    int64_t pt = ({ int64_t __rc; struct o_en_parser_Node* _ba3019 = ty; rt_borrow_read(_ba3019); __rc = o_f_codegen_gty(g, _ba3019); rt_unborrow(_ba3019); __rc; });
     if (((pnum < (plan).len) && ((*({ RtSlice _ms = plan; int64_t _mi = pnum; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; })) == 1LL))) {
     ps = rt_strcat(ps, rt_str_lit("ptr"));
     } else {
@@ -53149,10 +53258,10 @@ void o_f_codegen_lemit_global(struct o_s_codegen_G* g, int64_t i) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     o_f_codegen_gset_ctx(g, i);
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3009 = ty; rt_borrow_read(_ba3009); __rc = o_f_codegen_gty(g, _ba3009); rt_unborrow(_ba3009); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3020 = ty; rt_borrow_read(_ba3020); __rc = o_f_codegen_gty(g, _ba3020); rt_unborrow(_ba3020); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3010 = init; rt_borrow_read(_ba3010); __rc = o_f_codegen_xty(g, _ba3010); rt_unborrow(_ba3010); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3021 = init; rt_borrow_read(_ba3021); __rc = o_f_codegen_xty(g, _ba3021); rt_unborrow(_ba3021); __rc; });
     }
     OxlStr gty_s = o_f_codegen_lty(g, t);
     o_f_codegen_lunit(g, 2LL, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("@o_g_"), o_f_codegen_cname(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_cur_mod, name); }))), rt_str_lit(" = global ")), gty_s), rt_str_lit(" zeroinitializer\n")), rt_strcat(rt_str_lit("o_g_"), o_f_codegen_cname(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_cur_mod, name); }))));
@@ -53165,13 +53274,13 @@ void o_f_codegen_lemit_ginit(struct o_s_codegen_G* g, int64_t i) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init; struct o_en_parser_Node* ty = (*_ms).u.v13.f_ty; OxlStr name = (*_ms).u.v13.f_name;     o_f_codegen_gset_ctx(g, i);
     int64_t t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_unk }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
     if ((ty != 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3011 = ty; rt_borrow_read(_ba3011); __rc = o_f_codegen_gty(g, _ba3011); rt_unborrow(_ba3011); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3022 = ty; rt_borrow_read(_ba3022); __rc = o_f_codegen_gty(g, _ba3022); rt_unborrow(_ba3022); __rc; });
     }
     if ((ty == 0)) {
-    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3012 = init; rt_borrow_read(_ba3012); __rc = o_f_codegen_xty(g, _ba3012); rt_unborrow(_ba3012); __rc; });
+    t = ({ int64_t __rc; struct o_en_parser_Node* _ba3023 = init; rt_borrow_read(_ba3023); __rc = o_f_codegen_xty(g, _ba3023); rt_unborrow(_ba3023); __rc; });
     }
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba3013 = init; rt_borrow_read(_ba3013); __rc = o_f_codegen_lx(g, _ba3013); rt_unborrow(_ba3013); __rc; });
-    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba3014 = init; rt_borrow_read(_ba3014); __rc = o_f_codegen_lconv_v(g, _ba3014, v, t); rt_unborrow(_ba3014); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba3024 = init; rt_borrow_read(_ba3024); __rc = o_f_codegen_lx(g, _ba3024); rt_unborrow(_ba3024); __rc; });
+    v = ({ OxlStr __rc; struct o_en_parser_Node* _ba3025 = init; rt_borrow_read(_ba3025); __rc = o_f_codegen_lconv_v(g, _ba3025, v, t); rt_unborrow(_ba3025); __rc; });
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), v, rt_strcat(rt_str_lit("@o_g_"), o_f_codegen_cname(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, name); }))));
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -53181,7 +53290,7 @@ OxlStr o_f_codegen_lparams(struct o_s_codegen_G* g, struct o_en_parser_Node* rec
     RtDefer *_dmark = rt_defer_mark();
     OxlStr rp = rt_str_lit("");
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     rp = rt_strcat(rt_strcat(o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3015 = ty; rt_borrow_read(_ba3015); __rc = o_f_codegen_gty(g, _ba3015); rt_unborrow(_ba3015); __rc; })), rt_str_lit(" %p_")), o_f_codegen_vname(name));
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     rp = rt_strcat(rt_strcat(o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3026 = ty; rt_borrow_read(_ba3026); __rc = o_f_codegen_gty(g, _ba3026); rt_unborrow(_ba3026); __rc; })), rt_str_lit(" %p_")), o_f_codegen_vname(name));
 } else { } });
     }
     struct o_s_parser_NList* pl = params;
@@ -53189,7 +53298,7 @@ OxlStr o_f_codegen_lparams(struct o_s_codegen_G* g, struct o_en_parser_Node* rec
     ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     if ((rt_len(rp) > 0LL)) {
     rp = rt_strcat(rp, rt_str_lit(", "));
     }
-    rp = rt_strcat(rt_strcat(rt_strcat(rp, o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3016 = ty; rt_borrow_read(_ba3016); __rc = o_f_codegen_gty(g, _ba3016); rt_unborrow(_ba3016); __rc; }))), rt_str_lit(" %p_")), o_f_codegen_vname(name));
+    rp = rt_strcat(rt_strcat(rt_strcat(rp, o_f_codegen_lty(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3027 = ty; rt_borrow_read(_ba3027); __rc = o_f_codegen_gty(g, _ba3027); rt_unborrow(_ba3027); __rc; }))), rt_str_lit(" %p_")), o_f_codegen_vname(name));
 } else { } });
     pl = pl->f_next;
     }
@@ -53217,11 +53326,11 @@ OxlStr o_f_codegen_lret_ty(struct o_s_codegen_G* g, struct o_en_parser_Node* ret
 void o_f_codegen_lemit_named_fn(struct o_s_codegen_G* g, int64_t i, OxlStr qn, OxlStr base) {
     RtDefer *_dmark = rt_defer_mark();
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* body = (*_ms).u.v28.f_body; struct o_en_parser_Node* ret = (*_ms).u.v28.f_ret; struct o_s_parser_NList* params = (*_ms).u.v28.f_params; struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv;     g->f_cur = qn;
-    g->f_retk = ({ int64_t __rc; struct o_en_parser_Node* _ba3017 = ret; rt_borrow_read(_ba3017); __rc = o_f_codegen_gretdk(g, _ba3017); rt_unborrow(_ba3017); __rc; });
-    g->f_cret = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3018 = ret; rt_borrow_read(_ba3018); __rc = o_f_codegen_gret1(g, _ba3018); rt_unborrow(_ba3018); __rc; }));
+    g->f_retk = ({ int64_t __rc; struct o_en_parser_Node* _ba3028 = ret; rt_borrow_read(_ba3028); __rc = o_f_codegen_gretdk(g, _ba3028); rt_unborrow(_ba3028); __rc; });
+    g->f_cret = o_f_codegen_gsub(g, ({ int64_t __rc; struct o_en_parser_Node* _ba3029 = ret; rt_borrow_read(_ba3029); __rc = o_f_codegen_gret1(g, _ba3029); rt_unborrow(_ba3029); __rc; }));
     g->f_defers = 0;
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, base); })) {
-    ({ struct o_en_parser_Node* _ba3019 = recv; rt_borrow_read(_ba3019); struct o_s_parser_NList* _ba3020 = params; rt_borrow_read(_ba3020); struct o_en_parser_Node* _ba3021 = ret; rt_borrow_read(_ba3021); struct o_en_parser_Node* _ba3022 = body; rt_borrow_read(_ba3022); o_f_codegen_lframe(g, qn, _ba3019, _ba3020, _ba3021, _ba3022); rt_unborrow(_ba3019); rt_unborrow(_ba3020); rt_unborrow(_ba3021); rt_unborrow(_ba3022); });
+    ({ struct o_en_parser_Node* _ba3030 = recv; rt_borrow_read(_ba3030); struct o_s_parser_NList* _ba3031 = params; rt_borrow_read(_ba3031); struct o_en_parser_Node* _ba3032 = ret; rt_borrow_read(_ba3032); struct o_en_parser_Node* _ba3033 = body; rt_borrow_read(_ba3033); o_f_codegen_lframe(g, qn, _ba3030, _ba3031, _ba3032, _ba3033); rt_unborrow(_ba3030); rt_unborrow(_ba3031); rt_unborrow(_ba3032); rt_unborrow(_ba3033); });
     if ((rt_streq(qn, rt_str_lit("main")))) {
     g->f_maink = 1LL;
     }
@@ -53237,32 +53346,32 @@ void o_f_codegen_lemit_named_fn(struct o_s_codegen_G* g, int64_t i, OxlStr qn, O
     g->f_loops = rt_mkslice(0LL, sizeof(struct o_s_codegen_GLab));
     g->f_sopen = rt_mkslice(0LL, sizeof(int64_t));
     o_f_codegen_wpush(g);
-    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("define "), ({ OxlStr __rc; struct o_en_parser_Node* _ba3023 = ret; rt_borrow_read(_ba3023); __rc = o_f_codegen_lret_ty(g, _ba3023, qn); rt_unborrow(_ba3023); __rc; })), rt_str_lit(" @o_f_")), o_f_codegen_cname(qn)), rt_str_lit("(")), ({ OxlStr __rc; struct o_en_parser_Node* _ba3024 = recv; rt_borrow_read(_ba3024); struct o_s_parser_NList* _ba3025 = params; rt_borrow_read(_ba3025); __rc = o_f_codegen_lparams(g, _ba3024, _ba3025); rt_unborrow(_ba3024); rt_unborrow(_ba3025); __rc; })), rt_str_lit(") {")));
+    o_f_codegen_wln(g, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("define "), ({ OxlStr __rc; struct o_en_parser_Node* _ba3034 = ret; rt_borrow_read(_ba3034); __rc = o_f_codegen_lret_ty(g, _ba3034, qn); rt_unborrow(_ba3034); __rc; })), rt_str_lit(" @o_f_")), o_f_codegen_cname(qn)), rt_str_lit("(")), ({ OxlStr __rc; struct o_en_parser_Node* _ba3035 = recv; rt_borrow_read(_ba3035); struct o_s_parser_NList* _ba3036 = params; rt_borrow_read(_ba3036); __rc = o_f_codegen_lparams(g, _ba3035, _ba3036); rt_unborrow(_ba3035); rt_unborrow(_ba3036); __rc; })), rt_str_lit(") {")));
     int64_t aidx = (g->f_w).len;
     o_f_codegen_wl(g, rt_str_lit("@@ALLOC@@\n"));
     g->f_ldmark = o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("rt_defer_mark"), rt_str_lit(""));
     o_f_codegen_lenv_push(g);
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba3026 = ty; rt_borrow_read(_ba3026); __rc = o_f_codegen_gty(g, _ba3026); rt_unborrow(_ba3026); __rc; });
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba3037 = ty; rt_borrow_read(_ba3037); __rc = o_f_codegen_gty(g, _ba3037); rt_unborrow(_ba3037); __rc; });
     OxlStr sp = o_f_codegen_lbind(g, name, t);
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), rt_strcat(rt_str_lit("%p_"), o_f_codegen_vname(name)), sp);
 } else { } });
     }
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba3027 = ty; rt_borrow_read(_ba3027); __rc = o_f_codegen_gty(g, _ba3027); rt_unborrow(_ba3027); __rc; });
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba3038 = ty; rt_borrow_read(_ba3038); __rc = o_f_codegen_gty(g, _ba3038); rt_unborrow(_ba3038); __rc; });
     OxlStr sp = o_f_codegen_lbind(g, name, t);
     o_f_codegen_lstore(g, o_f_codegen_lty(g, t), rt_strcat(rt_str_lit("%p_"), o_f_codegen_vname(name)), sp);
 } else { } });
     pl = pl->f_next;
     }
-    ({ struct o_en_parser_Node* _ba3028 = body; rt_borrow_read(_ba3028); o_f_codegen_lblk(g, _ba3028); rt_unborrow(_ba3028); });
+    ({ struct o_en_parser_Node* _ba3039 = body; rt_borrow_read(_ba3039); o_f_codegen_lblk(g, _ba3039); rt_unborrow(_ba3039); });
     o_f_codegen_ldefers(g);
     o_f_codegen_lenv_pop(g);
     if ((g->f_retk == 0LL)) {
     o_f_codegen_lt(g, rt_str_lit("ret void"));
     } else {
-    o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_str_lit("ret "), ({ OxlStr __rc; struct o_en_parser_Node* _ba3029 = ret; rt_borrow_read(_ba3029); __rc = o_f_codegen_lret_ty(g, _ba3029, qn); rt_unborrow(_ba3029); __rc; })), rt_str_lit(" zeroinitializer")));
+    o_f_codegen_lt(g, rt_strcat(rt_strcat(rt_str_lit("ret "), ({ OxlStr __rc; struct o_en_parser_Node* _ba3040 = ret; rt_borrow_read(_ba3040); __rc = o_f_codegen_lret_ty(g, _ba3040, qn); rt_unborrow(_ba3040); __rc; })), rt_str_lit(" zeroinitializer")));
     }
     (*({ RtSlice _ms = g->f_w; int64_t _mi = aidx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })) = o_f_codegen_lall_drain(g);
     o_f_codegen_wln(g, rt_str_lit("}\n"));
@@ -53302,9 +53411,9 @@ void o_f_codegen_lfunc_inst(struct o_s_codegen_G* g, OxlStr iq, OxlStr im, struc
     o_f_codegen_gset_ctx(g, fi);
     int64_t si = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, iq); })) {
-    struct o_ret_collections_map_get _r3030 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3031 = g->f_ck->f_fns; rt_borrow_read(_ba3031); __rc = o_f_collections_map_get(_ba3031, iq); rt_unborrow(_ba3031); __rc; });
-    int64_t si2 = _r3030.val;
-    int64_t se = _r3030.err;
+    struct o_ret_collections_map_get _r3041 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3042 = g->f_ck->f_fns; rt_borrow_read(_ba3042); __rc = o_f_collections_map_get(_ba3042, iq); rt_unborrow(_ba3042); __rc; });
+    int64_t si2 = _r3041.val;
+    int64_t se = _r3041.err;
     if ((se == 0)) {
     si = si2;
     }
@@ -53323,9 +53432,9 @@ void o_f_codegen_lfunc_inst(struct o_s_codegen_G* g, OxlStr iq, OxlStr im, struc
 
 void o_f_codegen_lemit_fnv_one(struct o_s_codegen_G* g, OxlStr n) {
     RtDefer *_dmark = rt_defer_mark();
-    struct o_ret_collections_map_get _r3032 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3033 = g->f_ck->f_fns; rt_borrow_read(_ba3033); __rc = o_f_collections_map_get(_ba3033, n); rt_unborrow(_ba3033); __rc; });
-    int64_t fi = _r3032.val;
-    int64_t err = _r3032.err;
+    struct o_ret_collections_map_get _r3043 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3044 = g->f_ck->f_fns; rt_borrow_read(_ba3044); __rc = o_f_collections_map_get(_ba3044, n); rt_unborrow(_ba3044); __rc; });
+    int64_t fi = _r3043.val;
+    int64_t err = _r3043.err;
     if ((err != 0)) {
     rt_defer_drain_to(_dmark);
     return;
@@ -53345,7 +53454,7 @@ void o_f_codegen_lemit_fnv_one(struct o_s_codegen_G* g, OxlStr n) {
     if (((sig.f_retk == 1LL) && (rt_len(o_f_codegen_lsret_ty(g, o_f_codegen_gsub(g, sig.f_ret1))) > 0LL))) {
     wgp0 = 1LL;
     }
-    wplan = ({ RtSlice __rc; struct o_s_check_IList* _ba3034 = sig.f_params; rt_borrow_read(_ba3034); __rc = o_f_codegen_lextern_plan(g, _ba3034, 0, wgp0); rt_unborrow(_ba3034); __rc; });
+    wplan = ({ RtSlice __rc; struct o_s_check_IList* _ba3045 = sig.f_params; rt_borrow_read(_ba3045); __rc = o_f_codegen_lextern_plan(g, _ba3045, 0, wgp0); rt_unborrow(_ba3045); __rc; });
     }
     struct o_s_check_IList* il = sig.f_params;
     int64_t i = 0LL;
@@ -53496,9 +53605,9 @@ void o_f_codegen_lemvtab_one(struct o_s_codegen_G* g, struct o_s_codegen_GVU* vu
     OxlStr ftag = fname;
     int64_t mfi = o_f_codegen_gfn(g, fname);
     if (((mfi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba3035 = m; rt_borrow_read(_ba3035); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba3035); rt_unborrow(_ba3035); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba3046 = m; rt_borrow_read(_ba3046); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba3046); rt_unborrow(_ba3046); __rc; });
     if ((bind != 0)) {
-    ftag = ({ OxlStr __rc; struct o_s_check_TPList* _ba3036 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3036); struct o_s_collections_Map* _ba3037 = bind; rt_borrow_read(_ba3037); __rc = o_f_codegen_ginst_name(g, fname, _ba3036, _ba3037); rt_unborrow(_ba3036); rt_unborrow(_ba3037); __rc; });
+    ftag = ({ OxlStr __rc; struct o_s_check_TPList* _ba3047 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3047); struct o_s_collections_Map* _ba3048 = bind; rt_borrow_read(_ba3048); __rc = o_f_codegen_ginst_name(g, fname, _ba3047, _ba3048); rt_unborrow(_ba3047); rt_unborrow(_ba3048); __rc; });
     }
     }
     OxlStr rcvexpr = rt_str_lit("%_d");
@@ -53538,7 +53647,7 @@ void o_f_codegen_lemvtab_one(struct o_s_codegen_G* g, struct o_s_codegen_GVU* vu
     mk = rt_strcat(rt_strcat(rt_strcat(mk, rt_str_lit("  %f1 = getelementptr ")), frty), rt_str_lit(", ptr %c, i32 0, i32 1\n  store i32 0, ptr %f1\n"));
     mk = rt_strcat(rt_strcat(rt_strcat(mk, rt_str_lit("  %f2 = getelementptr ")), frty), rt_str_lit(", ptr %c, i32 0, i32 2\n  store ptr null, ptr %f2\n"));
     mk = rt_strcat(mk, recvload);
-    mk = rt_strcat(mk, ({ OxlStr __rc; struct o_s_collections_Map* _ba3038 = bind; rt_borrow_read(_ba3038); __rc = o_f_codegen_lvsm_fills(g, fname, rt_str_lit("%c"), frty, rcvexpr, resoff, _ba3038); rt_unborrow(_ba3038); __rc; }));
+    mk = rt_strcat(mk, ({ OxlStr __rc; struct o_s_collections_Map* _ba3049 = bind; rt_borrow_read(_ba3049); __rc = o_f_codegen_lvsm_fills(g, fname, rt_str_lit("%c"), frty, rcvexpr, resoff, _ba3049); rt_unborrow(_ba3049); __rc; }));
     mk = rt_strcat(mk, rt_str_lit("  ret ptr %c\n}\n"));
     o_f_codegen_lunit(g, 5LL, mk, rt_strcat(rt_str_lit("o_vsm_"), dtag));
     o_f_codegen_lunit(g, 5LL, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("@o_vsd_"), dtag), rt_str_lit(" = global { ptr, ptr, i64 } { ptr @o_poll_")), fcn), rt_str_lit(", ptr @o_vsm_")), dtag), rt_str_lit(", i64 ")), roff), rt_str_lit(" }\n")), rt_strcat(rt_str_lit("o_vsd_"), dtag));
@@ -53651,9 +53760,9 @@ void o_f_codegen_lemvtab_one(struct o_s_codegen_G* g, struct o_s_codegen_GVU* vu
     if ((mfi >= 0LL)) {
     mret = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_retk;
     if (((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0)) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba3039 = m; rt_borrow_read(_ba3039); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba3039); rt_unborrow(_ba3039); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_s_check_IMethod* _ba3050 = m; rt_borrow_read(_ba3050); __rc = o_f_codegen_gvtab_bind(g, mfi, _ba3050); rt_unborrow(_ba3050); __rc; });
     if ((bind != 0)) {
-    callee = rt_strcat(rt_str_lit("@o_f_"), o_f_codegen_cname(({ OxlStr __rc; struct o_s_check_TPList* _ba3040 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3040); struct o_s_collections_Map* _ba3041 = bind; rt_borrow_read(_ba3041); __rc = o_f_codegen_ginst_name(g, fname, _ba3040, _ba3041); rt_unborrow(_ba3040); rt_unborrow(_ba3041); __rc; })));
+    callee = rt_strcat(rt_str_lit("@o_f_"), o_f_codegen_cname(({ OxlStr __rc; struct o_s_check_TPList* _ba3051 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = mfi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3051); struct o_s_collections_Map* _ba3052 = bind; rt_borrow_read(_ba3052); __rc = o_f_codegen_ginst_name(g, fname, _ba3051, _ba3052); rt_unborrow(_ba3051); rt_unborrow(_ba3052); __rc; })));
     }
     }
     }
@@ -53702,9 +53811,9 @@ void o_f_codegen_linst_head(struct o_s_codegen_G* g, OxlStr q, OxlStr m, struct 
     RtDefer *_dmark = rt_defer_mark();
     int64_t fi = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, q); })) {
-    struct o_ret_collections_map_get _r3042 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3043 = g->f_ck->f_fns; rt_borrow_read(_ba3043); __rc = o_f_collections_map_get(_ba3043, q); rt_unborrow(_ba3043); __rc; });
-    int64_t fi2 = _r3042.val;
-    int64_t fe = _r3042.err;
+    struct o_ret_collections_map_get _r3053 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3054 = g->f_ck->f_fns; rt_borrow_read(_ba3054); __rc = o_f_collections_map_get(_ba3054, q); rt_unborrow(_ba3054); __rc; });
+    int64_t fi2 = _r3053.val;
+    int64_t fe = _r3053.err;
     if ((fe == 0)) {
     fi = fi2;
     }
@@ -53920,7 +54029,7 @@ struct o_s_codegen_GAv* o_f_codegen_lav_decl(struct o_s_codegen_G* g, struct o_s
     }
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba3044 = al->f_v; rt_borrow_read(_ba3044); __rc = o_f_codegen_lx(g, _ba3044); rt_unborrow(_ba3044); __rc; });
+    OxlStr v = ({ OxlStr __rc; struct o_en_parser_Node* _ba3055 = al->f_v; rt_borrow_read(_ba3055); __rc = o_f_codegen_lx(g, _ba3055); rt_unborrow(_ba3055); __rc; });
     OxlStr apre = rt_str_lit("");
     OxlStr apost = rt_str_lit("");
     if ((il != 0)) {
@@ -53928,7 +54037,7 @@ struct o_s_codegen_GAv* o_f_codegen_lav_decl(struct o_s_codegen_G* g, struct o_s
     if ((susp == 1LL)) {
     jh = 2LL;
     }
-    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba3045 = al->f_v; rt_borrow_read(_ba3045); __rc = o_f_codegen_larg_c(g, _ba3045, v, il->f_v, bind, jh); rt_unborrow(_ba3045); __rc; });
+    struct o_s_codegen_GArgOut o = ({ struct o_s_codegen_GArgOut __rc; struct o_en_parser_Node* _ba3056 = al->f_v; rt_borrow_read(_ba3056); __rc = o_f_codegen_larg_c(g, _ba3056, v, il->f_v, bind, jh); rt_unborrow(_ba3056); __rc; });
     v = o.f_v;
     apre = o.f_pre;
     apost = o.f_post;
@@ -53983,7 +54092,7 @@ int64_t o_f_codegen_lscope_count_body(struct o_s_codegen_G* g, struct o_en_parse
     }
     ({ struct o_en_parser_Node* _ms = body; if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3046 = l->f_v; rt_borrow_read(_ba3046); __rc = o_f_codegen_lscope_count_stmt(g, _ba3046); rt_unborrow(_ba3046); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3057 = l->f_v; rt_borrow_read(_ba3057); __rc = o_f_codegen_lscope_count_stmt(g, _ba3057); rt_unborrow(_ba3057); __rc; }))));
     l = l->f_next;
     }
 } else { } });
@@ -53999,43 +54108,43 @@ int64_t o_f_codegen_lscope_count_stmt(struct o_s_codegen_G* g, struct o_en_parse
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
-    ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 17) { struct o_en_parser_Node* body = (*_ms).u.v17.f_body;     n = ((int64_t)((uint64_t)(1LL) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3047 = body; rt_borrow_read(_ba3047); __rc = o_f_codegen_lscope_count_body(g, _ba3047); rt_unborrow(_ba3047); __rc; }))));
-} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3048 = then; rt_borrow_read(_ba3048); __rc = o_f_codegen_lscope_count_body(g, _ba3048); rt_unborrow(_ba3048); __rc; });
+    ({ struct o_en_parser_Node* _ms = s; if ((*_ms).tag == 17) { struct o_en_parser_Node* body = (*_ms).u.v17.f_body;     n = ((int64_t)((uint64_t)(1LL) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3058 = body; rt_borrow_read(_ba3058); __rc = o_f_codegen_lscope_count_body(g, _ba3058); rt_unborrow(_ba3058); __rc; }))));
+} else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3059 = then; rt_borrow_read(_ba3059); __rc = o_f_codegen_lscope_count_body(g, _ba3059); rt_unborrow(_ba3059); __rc; });
     if ((els != 0)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, els); }) == 23LL)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3049 = els; rt_borrow_read(_ba3049); __rc = o_f_codegen_lscope_count_body(g, _ba3049); rt_unborrow(_ba3049); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3060 = els; rt_borrow_read(_ba3060); __rc = o_f_codegen_lscope_count_body(g, _ba3060); rt_unborrow(_ba3060); __rc; }))));
     } else {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3050 = els; rt_borrow_read(_ba3050); __rc = o_f_codegen_lscope_count_stmt(g, _ba3050); rt_unborrow(_ba3050); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3061 = els; rt_borrow_read(_ba3061); __rc = o_f_codegen_lscope_count_stmt(g, _ba3061); rt_unborrow(_ba3061); __rc; }))));
     }
     }
-} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3051 = body; rt_borrow_read(_ba3051); __rc = o_f_codegen_lscope_count_body(g, _ba3051); rt_unborrow(_ba3051); __rc; });
-} else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3052 = body; rt_borrow_read(_ba3052); __rc = o_f_codegen_lscope_count_body(g, _ba3052); rt_unborrow(_ba3052); __rc; });
+} else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3062 = body; rt_borrow_read(_ba3062); __rc = o_f_codegen_lscope_count_body(g, _ba3062); rt_unborrow(_ba3062); __rc; });
+} else if ((*_ms).tag == 52) { struct o_en_parser_Node* body = (*_ms).u.v52.f_body;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3063 = body; rt_borrow_read(_ba3063); __rc = o_f_codegen_lscope_count_body(g, _ba3063); rt_unborrow(_ba3063); __rc; });
 } else if ((*_ms).tag == 27) { struct o_s_parser_NList* items = (*_ms).u.v27.f_items;     struct o_s_parser_NList* l = items;
     while ((l != 0)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3053 = l->f_v; rt_borrow_read(_ba3053); __rc = o_f_codegen_lscope_count_stmt(g, _ba3053); rt_unborrow(_ba3053); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3064 = l->f_v; rt_borrow_read(_ba3064); __rc = o_f_codegen_lscope_count_stmt(g, _ba3064); rt_unborrow(_ba3064); __rc; }))));
     l = l->f_next;
     }
 } else if ((*_ms).tag == 46) { struct o_s_parser_NList* arms = (*_ms).u.v46.f_arms;     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body;     n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3054 = body; rt_borrow_read(_ba3054); __rc = o_f_codegen_lscope_count_body(g, _ba3054); rt_unborrow(_ba3054); __rc; }))));
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body;     n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3065 = body; rt_borrow_read(_ba3065); __rc = o_f_codegen_lscope_count_body(g, _ba3065); rt_unborrow(_ba3065); __rc; }))));
 } else { } });
     a = a->f_next;
     }
-} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3055 = e; rt_borrow_read(_ba3055); __rc = o_f_codegen_lscope_count_expr(g, _ba3055); rt_unborrow(_ba3055); __rc; });
-} else if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3056 = init; rt_borrow_read(_ba3056); __rc = o_f_codegen_lscope_count_expr(g, _ba3056); rt_unborrow(_ba3056); __rc; });
-} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3057 = init; rt_borrow_read(_ba3057); __rc = o_f_codegen_lscope_count_expr(g, _ba3057); rt_unborrow(_ba3057); __rc; });
-} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3058 = target; rt_borrow_read(_ba3058); __rc = o_f_codegen_lscope_count_expr(g, _ba3058); rt_unborrow(_ba3058); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3059 = val; rt_borrow_read(_ba3059); __rc = o_f_codegen_lscope_count_expr(g, _ba3059); rt_unborrow(_ba3059); __rc; }))));
+} else if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3066 = e; rt_borrow_read(_ba3066); __rc = o_f_codegen_lscope_count_expr(g, _ba3066); rt_unborrow(_ba3066); __rc; });
+} else if ((*_ms).tag == 13) { struct o_en_parser_Node* init = (*_ms).u.v13.f_init;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3067 = init; rt_borrow_read(_ba3067); __rc = o_f_codegen_lscope_count_expr(g, _ba3067); rt_unborrow(_ba3067); __rc; });
+} else if ((*_ms).tag == 23) { struct o_en_parser_Node* init = (*_ms).u.v23.f_init;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3068 = init; rt_borrow_read(_ba3068); __rc = o_f_codegen_lscope_count_expr(g, _ba3068); rt_unborrow(_ba3068); __rc; });
+} else if ((*_ms).tag == 45) { struct o_en_parser_Node* val = (*_ms).u.v45.f_val; struct o_en_parser_Node* target = (*_ms).u.v45.f_target;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3069 = target; rt_borrow_read(_ba3069); __rc = o_f_codegen_lscope_count_expr(g, _ba3069); rt_unborrow(_ba3069); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3070 = val; rt_borrow_read(_ba3070); __rc = o_f_codegen_lscope_count_expr(g, _ba3070); rt_unborrow(_ba3070); __rc; }))));
 } else if ((*_ms).tag == 14) { struct o_s_parser_NList* vals = (*_ms).u.v14.f_vals;     struct o_s_parser_NList* vl = vals;
     while ((vl != 0)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3060 = vl->f_v; rt_borrow_read(_ba3060); __rc = o_f_codegen_lscope_count_expr(g, _ba3060); rt_unborrow(_ba3060); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3071 = vl->f_v; rt_borrow_read(_ba3071); __rc = o_f_codegen_lscope_count_expr(g, _ba3071); rt_unborrow(_ba3071); __rc; }))));
     vl = vl->f_next;
     }
-} else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3061 = call; rt_borrow_read(_ba3061); __rc = o_f_codegen_lscope_count_expr(g, _ba3061); rt_unborrow(_ba3061); __rc; });
-} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3062 = e; rt_borrow_read(_ba3062); __rc = o_f_codegen_lscope_count_expr(g, _ba3062); rt_unborrow(_ba3062); __rc; });
-} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3063 = e; rt_borrow_read(_ba3063); __rc = o_f_codegen_lscope_count_expr(g, _ba3063); rt_unborrow(_ba3063); __rc; });
-} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3064 = e; rt_borrow_read(_ba3064); __rc = o_f_codegen_lscope_count_expr(g, _ba3064); rt_unborrow(_ba3064); __rc; });
-} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3065 = sc; rt_borrow_read(_ba3065); __rc = o_f_codegen_lscope_count_expr(g, _ba3065); rt_unborrow(_ba3065); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3066 = e; rt_borrow_read(_ba3066); __rc = o_f_codegen_lscope_count_expr(g, _ba3066); rt_unborrow(_ba3066); __rc; }))));
-} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3067 = call; rt_borrow_read(_ba3067); __rc = o_f_codegen_lscope_count_expr(g, _ba3067); rt_unborrow(_ba3067); __rc; });
+} else if ((*_ms).tag == 51) { struct o_en_parser_Node* call = (*_ms).u.v51.f_call;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3072 = call; rt_borrow_read(_ba3072); __rc = o_f_codegen_lscope_count_expr(g, _ba3072); rt_unborrow(_ba3072); __rc; });
+} else if ((*_ms).tag == 18) { struct o_en_parser_Node* e = (*_ms).u.v18.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3073 = e; rt_borrow_read(_ba3073); __rc = o_f_codegen_lscope_count_expr(g, _ba3073); rt_unborrow(_ba3073); __rc; });
+} else if ((*_ms).tag == 19) { struct o_en_parser_Node* e = (*_ms).u.v19.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3074 = e; rt_borrow_read(_ba3074); __rc = o_f_codegen_lscope_count_expr(g, _ba3074); rt_unborrow(_ba3074); __rc; });
+} else if ((*_ms).tag == 20) { struct o_en_parser_Node* e = (*_ms).u.v20.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3075 = e; rt_borrow_read(_ba3075); __rc = o_f_codegen_lscope_count_expr(g, _ba3075); rt_unborrow(_ba3075); __rc; });
+} else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3076 = sc; rt_borrow_read(_ba3076); __rc = o_f_codegen_lscope_count_expr(g, _ba3076); rt_unborrow(_ba3076); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3077 = e; rt_borrow_read(_ba3077); __rc = o_f_codegen_lscope_count_expr(g, _ba3077); rt_unborrow(_ba3077); __rc; }))));
+} else if ((*_ms).tag == 22) { struct o_en_parser_Node* call = (*_ms).u.v22.f_call;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3078 = call; rt_borrow_read(_ba3078); __rc = o_f_codegen_lscope_count_expr(g, _ba3078); rt_unborrow(_ba3078); __rc; });
 } else { } });
     rt_defer_drain_to(_dmark);
     return n;
@@ -54049,40 +54158,40 @@ int64_t o_f_codegen_lscope_count_expr(struct o_s_codegen_G* g, struct o_en_parse
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3068 = f; rt_borrow_read(_ba3068); __rc = o_f_codegen_lscope_count_expr(g, _ba3068); rt_unborrow(_ba3068); __rc; });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3079 = f; rt_borrow_read(_ba3079); __rc = o_f_codegen_lscope_count_expr(g, _ba3079); rt_unborrow(_ba3079); __rc; });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3069 = al->f_v; rt_borrow_read(_ba3069); __rc = o_f_codegen_lscope_count_expr(g, _ba3069); rt_unborrow(_ba3069); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3080 = al->f_v; rt_borrow_read(_ba3080); __rc = o_f_codegen_lscope_count_expr(g, _ba3080); rt_unborrow(_ba3080); __rc; }))));
     al = al->f_next;
     }
-} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3070 = l; rt_borrow_read(_ba3070); __rc = o_f_codegen_lscope_count_expr(g, _ba3070); rt_unborrow(_ba3070); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3071 = r; rt_borrow_read(_ba3071); __rc = o_f_codegen_lscope_count_expr(g, _ba3071); rt_unborrow(_ba3071); __rc; }))));
-} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3072 = e; rt_borrow_read(_ba3072); __rc = o_f_codegen_lscope_count_expr(g, _ba3072); rt_unborrow(_ba3072); __rc; });
-} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3073 = obj; rt_borrow_read(_ba3073); __rc = o_f_codegen_lscope_count_expr(g, _ba3073); rt_unborrow(_ba3073); __rc; });
-} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3074 = e; rt_borrow_read(_ba3074); __rc = o_f_codegen_lscope_count_expr(g, _ba3074); rt_unborrow(_ba3074); __rc; });
+} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3081 = l; rt_borrow_read(_ba3081); __rc = o_f_codegen_lscope_count_expr(g, _ba3081); rt_unborrow(_ba3081); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3082 = r; rt_borrow_read(_ba3082); __rc = o_f_codegen_lscope_count_expr(g, _ba3082); rt_unborrow(_ba3082); __rc; }))));
+} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3083 = e; rt_borrow_read(_ba3083); __rc = o_f_codegen_lscope_count_expr(g, _ba3083); rt_unborrow(_ba3083); __rc; });
+} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3084 = obj; rt_borrow_read(_ba3084); __rc = o_f_codegen_lscope_count_expr(g, _ba3084); rt_unborrow(_ba3084); __rc; });
+} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3085 = e; rt_borrow_read(_ba3085); __rc = o_f_codegen_lscope_count_expr(g, _ba3085); rt_unborrow(_ba3085); __rc; });
 } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields;     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3075 = val; rt_borrow_read(_ba3075); __rc = o_f_codegen_lscope_count_expr(g, _ba3075); rt_unborrow(_ba3075); __rc; }))));
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3086 = val; rt_borrow_read(_ba3086); __rc = o_f_codegen_lscope_count_expr(g, _ba3086); rt_unborrow(_ba3086); __rc; }))));
 } else { } });
     fl = fl->f_next;
     }
-} else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3076 = e; rt_borrow_read(_ba3076); __rc = o_f_codegen_lscope_count_expr(g, _ba3076); rt_unborrow(_ba3076); __rc; });
+} else if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3087 = e; rt_borrow_read(_ba3087); __rc = o_f_codegen_lscope_count_expr(g, _ba3087); rt_unborrow(_ba3087); __rc; });
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body;     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3077 = body; rt_borrow_read(_ba3077); __rc = o_f_codegen_lscope_count_body(g, _ba3077); rt_unborrow(_ba3077); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3088 = body; rt_borrow_read(_ba3088); __rc = o_f_codegen_lscope_count_body(g, _ba3088); rt_unborrow(_ba3088); __rc; }))));
     } else {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3078 = body; rt_borrow_read(_ba3078); __rc = o_f_codegen_lscope_count_expr(g, _ba3078); rt_unborrow(_ba3078); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3089 = body; rt_borrow_read(_ba3089); __rc = o_f_codegen_lscope_count_expr(g, _ba3089); rt_unborrow(_ba3089); __rc; }))));
     }
 } else { } });
     a = a->f_next;
     }
-} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3079 = obj; rt_borrow_read(_ba3079); __rc = o_f_codegen_lscope_count_expr(g, _ba3079); rt_unborrow(_ba3079); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3080 = idx; rt_borrow_read(_ba3080); __rc = o_f_codegen_lscope_count_expr(g, _ba3080); rt_unborrow(_ba3080); __rc; }))));
-} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3081 = obj; rt_borrow_read(_ba3081); __rc = o_f_codegen_lscope_count_expr(g, _ba3081); rt_unborrow(_ba3081); __rc; });
+} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     n = ((int64_t)((uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3090 = obj; rt_borrow_read(_ba3090); __rc = o_f_codegen_lscope_count_expr(g, _ba3090); rt_unborrow(_ba3090); __rc; })) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3091 = idx; rt_borrow_read(_ba3091); __rc = o_f_codegen_lscope_count_expr(g, _ba3091); rt_unborrow(_ba3091); __rc; }))));
+} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     n = ({ int64_t __rc; struct o_en_parser_Node* _ba3092 = obj; rt_borrow_read(_ba3092); __rc = o_f_codegen_lscope_count_expr(g, _ba3092); rt_unborrow(_ba3092); __rc; });
     if ((lo != 0)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3082 = lo; rt_borrow_read(_ba3082); __rc = o_f_codegen_lscope_count_expr(g, _ba3082); rt_unborrow(_ba3082); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3093 = lo; rt_borrow_read(_ba3093); __rc = o_f_codegen_lscope_count_expr(g, _ba3093); rt_unborrow(_ba3093); __rc; }))));
     }
     if ((hi != 0)) {
-    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3083 = hi; rt_borrow_read(_ba3083); __rc = o_f_codegen_lscope_count_expr(g, _ba3083); rt_unborrow(_ba3083); __rc; }))));
+    n = ((int64_t)((uint64_t)(n) + (uint64_t)(({ int64_t __rc; struct o_en_parser_Node* _ba3094 = hi; rt_borrow_read(_ba3094); __rc = o_f_codegen_lscope_count_expr(g, _ba3094); rt_unborrow(_ba3094); __rc; }))));
     }
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -54098,7 +54207,7 @@ int64_t o_f_codegen_lcount_scopes(struct o_s_codegen_G* g, OxlStr qn) {
     return 0LL;
     }
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* body = (*_ms).u.v28.f_body;     rt_defer_drain_to(_dmark);
-    return ({ int64_t __rc; struct o_en_parser_Node* _ba3084 = body; rt_borrow_read(_ba3084); __rc = o_f_codegen_lscope_count_body(g, _ba3084); rt_unborrow(_ba3084); __rc; });
+    return ({ int64_t __rc; struct o_en_parser_Node* _ba3095 = body; rt_borrow_read(_ba3095); __rc = o_f_codegen_lscope_count_body(g, _ba3095); rt_unborrow(_ba3095); __rc; });
 } else { } });
     rt_defer_drain_to(_dmark);
     return 0LL;
@@ -54214,25 +54323,25 @@ void o_f_codegen_lfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     OxlStr bname = rt_str_lit("");
     struct o_s_collections_Map* bind = 0;
     int64_t fi = (-1LL);
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba3085 = f; rt_borrow_read(_ba3085); struct o_s_parser_NList* _ba3086 = args; rt_borrow_read(_ba3086); __rc = o_f_codegen_gcall_plan(g, _ba3085, _ba3086); rt_unborrow(_ba3085); rt_unborrow(_ba3086); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba3096 = f; rt_borrow_read(_ba3096); struct o_s_parser_NList* _ba3097 = args; rt_borrow_read(_ba3097); __rc = o_f_codegen_gcall_plan(g, _ba3096, _ba3097); rt_unborrow(_ba3096); rt_unborrow(_ba3097); __rc; });
     bname = cp->f_q;
     struct o_en_parser_Node* rnode = 0;
     if ((cp->f_k == 1LL)) {
     fi = o_f_codegen_gfn(g, cp->f_q);
     }
     if (((fi >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
-    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba3087 = f; rt_borrow_read(_ba3087); struct o_s_parser_NList* _ba3088 = args; rt_borrow_read(_ba3088); __rc = o_f_codegen_gcall_bindf(g, fi, _ba3087, _ba3088, cp->f_dotted); rt_unborrow(_ba3087); rt_unborrow(_ba3088); __rc; });
+    bind = ({ struct o_s_collections_Map* __rc; struct o_en_parser_Node* _ba3098 = f; rt_borrow_read(_ba3098); struct o_s_parser_NList* _ba3099 = args; rt_borrow_read(_ba3099); __rc = o_f_codegen_gcall_bindf(g, fi, _ba3098, _ba3099, cp->f_dotted); rt_unborrow(_ba3098); rt_unborrow(_ba3099); __rc; });
     }
     if ((cp->f_dotted == 1LL)) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     rnode = obj;
 } else { } });
     }
-    argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba3089 = args; rt_borrow_read(_ba3089); struct o_s_collections_Map* _ba3090 = bind; rt_borrow_read(_ba3090); __rc = o_f_codegen_lav_decl(g, _ba3089, fi, _ba3090, rnode, 1LL); rt_unborrow(_ba3089); rt_unborrow(_ba3090); __rc; });
+    argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba3100 = args; rt_borrow_read(_ba3100); struct o_s_collections_Map* _ba3101 = bind; rt_borrow_read(_ba3101); __rc = o_f_codegen_lav_decl(g, _ba3100, fi, _ba3101, rnode, 1LL); rt_unborrow(_ba3100); rt_unborrow(_ba3101); __rc; });
 } else { } });
     if ((rt_len(bname) == 0LL)) {
     bname = name;
     }
-    ({ struct o_s_codegen_GAv* _ba3091 = argvs; rt_borrow_read(_ba3091); o_f_codegen_lfmarks(g, _ba3091, 0LL); rt_unborrow(_ba3091); });
+    ({ struct o_s_codegen_GAv* _ba3102 = argvs; rt_borrow_read(_ba3102); o_f_codegen_lfmarks(g, _ba3102, 0LL); rt_unborrow(_ba3102); });
     int64_t nsc = o_f_codegen_lcount_scopes(g, bname);
     OxlStr nbytes = o_f_codegen_lframe_bytes(g, frty, nsc);
     OxlStr c = o_f_codegen_lcallrt(g, rt_str_lit("ptr"), rt_str_lit("malloc"), rt_strcat(rt_str_lit("i64 "), nbytes));
@@ -54249,7 +54358,7 @@ void o_f_codegen_lfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     resoff = 1LL;
     }
     }
-    ({ struct o_s_codegen_GAv* _ba3092 = argvs; rt_borrow_read(_ba3092); struct o_s_check_IList* _ba3093 = il; rt_borrow_read(_ba3093); struct o_s_collections_Map* _ba3094 = bind; rt_borrow_read(_ba3094); o_f_codegen_lspawn_args(g, c, frty, _ba3092, _ba3093, _ba3094, resoff); rt_unborrow(_ba3092); rt_unborrow(_ba3093); rt_unborrow(_ba3094); });
+    ({ struct o_s_codegen_GAv* _ba3103 = argvs; rt_borrow_read(_ba3103); struct o_s_check_IList* _ba3104 = il; rt_borrow_read(_ba3104); struct o_s_collections_Map* _ba3105 = bind; rt_borrow_read(_ba3105); o_f_codegen_lspawn_args(g, c, frty, _ba3103, _ba3104, _ba3105, resoff); rt_unborrow(_ba3103); rt_unborrow(_ba3104); rt_unborrow(_ba3105); });
     int64_t k = g->f_staten;
     g->f_staten = ((int64_t)((uint64_t)(g->f_staten) + (uint64_t)(1LL)));
     g->f_states = ({ int64_t _pv = k; rt_slice_push(g->f_states, sizeof(int64_t), &_pv); });
@@ -54267,9 +54376,9 @@ void o_f_codegen_lfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
     o_f_codegen_llb(g, pnd);
     o_f_codegen_lsusp_ret(g, pr);
     o_f_codegen_llb(g, rdy);
-    ({ struct o_s_codegen_GAv* _ba3095 = argvs; rt_borrow_read(_ba3095); o_f_codegen_lfmarks(g, _ba3095, 1LL); rt_unborrow(_ba3095); });
+    ({ struct o_s_codegen_GAv* _ba3106 = argvs; rt_borrow_read(_ba3106); o_f_codegen_lfmarks(g, _ba3106, 1LL); rt_unborrow(_ba3106); });
     if ((dk == 1LL)) {
-    int64_t rt1 = ({ int64_t __rc; struct o_s_collections_Map* _ba3096 = bind; rt_borrow_read(_ba3096); __rc = o_f_codegen_lfcret1(g, fi, _ba3096); rt_unborrow(_ba3096); __rc; });
+    int64_t rt1 = ({ int64_t __rc; struct o_s_collections_Map* _ba3107 = bind; rt_borrow_read(_ba3107); __rc = o_f_codegen_lfcret1(g, fi, _ba3107); rt_unborrow(_ba3107); __rc; });
     OxlStr rp = o_f_codegen_lgepf(g, frty, chv, 4LL);
     OxlStr rv = o_f_codegen_lload(g, o_f_codegen_lty(g, rt1), rp);
     OxlStr cv = o_f_codegen_lconv_v(g, call, rv, dt);
@@ -54296,19 +54405,19 @@ void o_f_codegen_lfsusp_call(struct o_s_codegen_G* g, struct o_en_parser_Node* c
 
 void o_f_codegen_lfsusp_vcall(struct o_s_codegen_G* g, struct o_en_parser_Node* call, int64_t dk, int64_t da, int64_t db, int64_t dt) {
     RtDefer *_dmark = rt_defer_mark();
-    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba3097 = f; rt_borrow_read(_ba3097); struct o_s_parser_NList* _ba3098 = args; rt_borrow_read(_ba3098); __rc = o_f_codegen_gcall_plan(g, _ba3097, _ba3098); rt_unborrow(_ba3097); rt_unborrow(_ba3098); __rc; });
+    ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba3108 = f; rt_borrow_read(_ba3108); struct o_s_parser_NList* _ba3109 = args; rt_borrow_read(_ba3109); __rc = o_f_codegen_gcall_plan(g, _ba3108, _ba3109); rt_unborrow(_ba3108); rt_unborrow(_ba3109); __rc; });
     if ((cp->f_k != 2LL)) {
     rt_defer_drain_to(_dmark);
     return;
     }
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba3099 = args; rt_borrow_read(_ba3099); struct o_s_check_IList* _ba3100 = cp->f_ps; rt_borrow_read(_ba3100); __rc = o_f_codegen_lav_ps(g, _ba3099, _ba3100); rt_unborrow(_ba3099); rt_unborrow(_ba3100); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_parser_NList* _ba3110 = args; rt_borrow_read(_ba3110); struct o_s_check_IList* _ba3111 = cp->f_ps; rt_borrow_read(_ba3111); __rc = o_f_codegen_lav_ps(g, _ba3110, _ba3111); rt_unborrow(_ba3110); rt_unborrow(_ba3111); __rc; });
     int64_t vsd = o_f_codegen_lfpush(g, rt_str_lit("ptr"));
     int64_t k = g->f_staten;
     g->f_staten = ((int64_t)((uint64_t)(g->f_staten) + (uint64_t)(1LL)));
     g->f_states = ({ int64_t _pv = k; rt_slice_push(g->f_states, sizeof(int64_t), &_pv); });
-    ({ struct o_s_codegen_GAv* _ba3101 = argvs; rt_borrow_read(_ba3101); o_f_codegen_lfmarks(g, _ba3101, 0LL); rt_unborrow(_ba3101); });
+    ({ struct o_s_codegen_GAv* _ba3112 = argvs; rt_borrow_read(_ba3112); o_f_codegen_lfmarks(g, _ba3112, 0LL); rt_unborrow(_ba3112); });
     OxlStr ov = rt_str_lit("");
-    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba3102 = obj; rt_borrow_read(_ba3102); __rc = o_f_codegen_lx(g, _ba3102); rt_unborrow(_ba3102); __rc; });
+    ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ov = ({ OxlStr __rc; struct o_en_parser_Node* _ba3113 = obj; rt_borrow_read(_ba3113); __rc = o_f_codegen_lx(g, _ba3113); rt_unborrow(_ba3113); __rc; });
 } else { } });
     OxlStr dv = o_f_codegen_lexv(g, rt_str_lit("%RtIface"), ov, 0LL);
     OxlStr vp = o_f_codegen_lexv(g, rt_str_lit("%RtIface"), ov, 1LL);
@@ -54350,7 +54459,7 @@ void o_f_codegen_lfsusp_vcall(struct o_s_codegen_G* g, struct o_en_parser_Node* 
     o_f_codegen_llb(g, pnd);
     o_f_codegen_lsusp_ret(g, pr);
     o_f_codegen_llb(g, rdy);
-    ({ struct o_s_codegen_GAv* _ba3103 = argvs; rt_borrow_read(_ba3103); o_f_codegen_lfmarks(g, _ba3103, 1LL); rt_unborrow(_ba3103); });
+    ({ struct o_s_codegen_GAv* _ba3114 = argvs; rt_borrow_read(_ba3114); o_f_codegen_lfmarks(g, _ba3114, 1LL); rt_unborrow(_ba3114); });
     OxlStr rop = o_f_codegen_lgepf(g, rt_str_lit("{ptr, ptr, i64}"), desc2, 2LL);
     OxlStr roff = o_f_codegen_lload(g, rt_str_lit("i64"), rop);
     OxlStr rp = o_f_codegen_lreg(g);
@@ -54383,7 +54492,7 @@ void o_f_codegen_lfsusp_vcall(struct o_s_codegen_G* g, struct o_en_parser_Node* 
 void o_f_codegen_lfsusp_leaf(struct o_s_codegen_G* g, OxlStr name, struct o_s_parser_NList* args, int64_t dk, int64_t da, int64_t db, int64_t dt) {
     RtDefer *_dmark = rt_defer_mark();
     struct o_s_codegen_GAv* argvs = o_f_codegen_lav(g, args);
-    OxlStr a0 = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba3104 = argvs; rt_borrow_read(_ba3104); __rc = o_f_codegen_gav_at(_ba3104, 0LL); rt_unborrow(_ba3104); __rc; });
+    OxlStr a0 = ({ OxlStr __rc; struct o_s_codegen_GAv* _ba3115 = argvs; rt_borrow_read(_ba3115); __rc = o_f_codegen_gav_at(_ba3115, 0LL); rt_unborrow(_ba3115); __rc; });
     int64_t k = g->f_staten;
     g->f_staten = ((int64_t)((uint64_t)(g->f_staten) + (uint64_t)(1LL)));
     g->f_states = ({ int64_t _pv = k; rt_slice_push(g->f_states, sizeof(int64_t), &_pv); });
@@ -54403,16 +54512,16 @@ void o_f_codegen_lfsusp_leaf(struct o_s_codegen_G* g, OxlStr name, struct o_s_pa
     if ((rt_streq(name, rt_str_lit("send")))) {
     int64_t pt = (-1LL);
     if ((args != 0)) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba3105 = args->f_v; rt_borrow_read(_ba3105); __rc = o_f_codegen_xty(g, _ba3105); rt_unborrow(_ba3105); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba3116 = args->f_v; rt_borrow_read(_ba3116); __rc = o_f_codegen_xty(g, _ba3116); rt_unborrow(_ba3116); __rc; });
     if (((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     pt = o_f_codegen_tyi(g, ct);
     }
     }
-    OxlStr w = o_f_codegen_loperand(g, ({ OxlStr __rc; struct o_s_codegen_GAv* _ba3106 = argvs; rt_borrow_read(_ba3106); __rc = o_f_codegen_gav_at(_ba3106, 1LL); rt_unborrow(_ba3106); __rc; }));
+    OxlStr w = o_f_codegen_loperand(g, ({ OxlStr __rc; struct o_s_codegen_GAv* _ba3117 = argvs; rt_borrow_read(_ba3117); __rc = o_f_codegen_gav_at(_ba3117, 1LL); rt_unborrow(_ba3117); __rc; }));
     if ((pt >= 0LL)) {
     w = o_f_codegen_lword(g, w, pt);
     } else     if (((args != 0) && (args->f_next != 0))) {
-    w = o_f_codegen_lfit(g, w, ({ int64_t __rc; struct o_en_parser_Node* _ba3107 = args->f_next->f_v; rt_borrow_read(_ba3107); __rc = o_f_codegen_xty(g, _ba3107); rt_unborrow(_ba3107); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
+    w = o_f_codegen_lfit(g, w, ({ int64_t __rc; struct o_en_parser_Node* _ba3118 = args->f_next->f_v; rt_borrow_read(_ba3118); __rc = o_f_codegen_xty(g, _ba3118); rt_unborrow(_ba3118); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
     }
     p = o_f_codegen_lcallrt(g, rt_str_lit("i32"), rt_str_lit("rt_send_poll"), rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("ptr "), o_f_codegen_loperand(g, a0)), rt_str_lit(", i64 ")), w), rt_str_lit(", ptr %task")));
     }
@@ -54447,7 +54556,7 @@ void o_f_codegen_lfsusp_leaf(struct o_s_codegen_G* g, OxlStr name, struct o_s_pa
     OxlStr res = o_f_codegen_lcallrt(g, rt_str_lit("i64"), rt_str_lit("rt_task_data"), rt_str_lit("ptr %task"));
     int64_t rt = (-1LL);
     if ((args != 0)) {
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba3108 = args->f_v; rt_borrow_read(_ba3108); __rc = o_f_codegen_xty(g, _ba3108); rt_unborrow(_ba3108); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba3119 = args->f_v; rt_borrow_read(_ba3119); __rc = o_f_codegen_xty(g, _ba3119); rt_unborrow(_ba3119); __rc; });
     if (((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); })))) {
     rt = o_f_codegen_tyi(g, ct);
     }
@@ -54475,23 +54584,23 @@ void o_f_codegen_lfsusp_go(struct o_s_codegen_G* g, struct o_en_parser_Node* cal
     ({ struct o_en_parser_Node* _ms = call; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3109 = al->f_v; rt_borrow_read(_ba3109); o_f_codegen_lscan_susp(g, _ba3109); rt_unborrow(_ba3109); });
+    ({ struct o_en_parser_Node* _ba3120 = al->f_v; rt_borrow_read(_ba3120); o_f_codegen_lscan_susp(g, _ba3120); rt_unborrow(_ba3120); });
     al = al->f_next;
     }
-    ({ struct o_s_parser_NList* _ba3110 = args; rt_borrow_read(_ba3110); o_f_codegen_lfsusp_leaf(g, sn, _ba3110, dk, da, db, dt); rt_unborrow(_ba3110); });
+    ({ struct o_s_parser_NList* _ba3121 = args; rt_borrow_read(_ba3121); o_f_codegen_lfsusp_leaf(g, sn, _ba3121, dk, da, db, dt); rt_unborrow(_ba3121); });
     } else {
     if ((rt_streq(sn, rt_str_lit("!vtab")))) {
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3111 = al->f_v; rt_borrow_read(_ba3111); o_f_codegen_lscan_susp(g, _ba3111); rt_unborrow(_ba3111); });
+    ({ struct o_en_parser_Node* _ba3122 = al->f_v; rt_borrow_read(_ba3122); o_f_codegen_lscan_susp(g, _ba3122); rt_unborrow(_ba3122); });
     al = al->f_next;
     }
-    ({ struct o_en_parser_Node* _ba3112 = f; rt_borrow_read(_ba3112); o_f_codegen_lscan_susp(g, _ba3112); rt_unborrow(_ba3112); });
+    ({ struct o_en_parser_Node* _ba3123 = f; rt_borrow_read(_ba3123); o_f_codegen_lscan_susp(g, _ba3123); rt_unborrow(_ba3123); });
     } else {
-    ({ struct o_en_parser_Node* _ba3113 = f; rt_borrow_read(_ba3113); o_f_codegen_lscan_susp(g, _ba3113); rt_unborrow(_ba3113); });
+    ({ struct o_en_parser_Node* _ba3124 = f; rt_borrow_read(_ba3124); o_f_codegen_lscan_susp(g, _ba3124); rt_unborrow(_ba3124); });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3114 = al->f_v; rt_borrow_read(_ba3114); o_f_codegen_lscan_susp(g, _ba3114); rt_unborrow(_ba3114); });
+    ({ struct o_en_parser_Node* _ba3125 = al->f_v; rt_borrow_read(_ba3125); o_f_codegen_lscan_susp(g, _ba3125); rt_unborrow(_ba3125); });
     al = al->f_next;
     }
     }
@@ -54506,7 +54615,7 @@ int64_t o_f_codegen_lxsusp_park(struct o_s_codegen_G* g, struct o_en_parser_Node
     int64_t rt = o_f_codegen_xty(g, e);
     int64_t h = o_f_codegen_lfpush(g, o_f_codegen_lfty(g, rt));
     ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args;     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
-    ({ struct o_s_parser_NList* _ba3115 = args; rt_borrow_read(_ba3115); o_f_codegen_lfsusp_leaf(g, sn, _ba3115, 1LL, h, (-1LL), rt); rt_unborrow(_ba3115); });
+    ({ struct o_s_parser_NList* _ba3126 = args; rt_borrow_read(_ba3126); o_f_codegen_lfsusp_leaf(g, sn, _ba3126, 1LL, h, (-1LL), rt); rt_unborrow(_ba3126); });
     } else {
     o_f_codegen_lfsusp_call(g, e, sn, 1LL, h, (-1LL), rt);
     }
@@ -54541,9 +54650,9 @@ OxlStr o_f_codegen_lxsusp_pop(struct o_s_codegen_G* g, struct o_en_parser_Node* 
     OxlStr k = o_f_codegen_lsusp_key(g, e);
     if ((rt_len(k) > 0LL)) {
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_lhm, k); })) {
-    struct o_ret_collections_map_get _r3116 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3117 = g->f_lhm; rt_borrow_read(_ba3117); __rc = o_f_collections_map_get(_ba3117, k); rt_unborrow(_ba3117); __rc; });
-    int64_t v = _r3116.val;
-    int64_t err = _r3116.err;
+    struct o_ret_collections_map_get _r3127 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3128 = g->f_lhm; rt_borrow_read(_ba3128); __rc = o_f_collections_map_get(_ba3128, k); rt_unborrow(_ba3128); __rc; });
+    int64_t v = _r3127.val;
+    int64_t err = _r3127.err;
     if ((err == 0)) {
     idx = v;
     }
@@ -54572,21 +54681,21 @@ void o_f_codegen_lscan_susp(struct o_s_codegen_G* g, struct o_en_parser_Node* e)
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_is_susp_builtin }; ((int (*)(void*, OxlStr))_fv.fp)(_fv.env, sn); })) {
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3118 = al->f_v; rt_borrow_read(_ba3118); o_f_codegen_lscan_susp(g, _ba3118); rt_unborrow(_ba3118); });
+    ({ struct o_en_parser_Node* _ba3129 = al->f_v; rt_borrow_read(_ba3129); o_f_codegen_lscan_susp(g, _ba3129); rt_unborrow(_ba3129); });
     al = al->f_next;
     }
     } else     if ((rt_streq(sn, rt_str_lit("!vtab")))) {
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3119 = al->f_v; rt_borrow_read(_ba3119); o_f_codegen_lscan_susp(g, _ba3119); rt_unborrow(_ba3119); });
+    ({ struct o_en_parser_Node* _ba3130 = al->f_v; rt_borrow_read(_ba3130); o_f_codegen_lscan_susp(g, _ba3130); rt_unborrow(_ba3130); });
     al = al->f_next;
     }
-    ({ struct o_en_parser_Node* _ba3120 = f; rt_borrow_read(_ba3120); o_f_codegen_lscan_susp(g, _ba3120); rt_unborrow(_ba3120); });
+    ({ struct o_en_parser_Node* _ba3131 = f; rt_borrow_read(_ba3131); o_f_codegen_lscan_susp(g, _ba3131); rt_unborrow(_ba3131); });
     } else {
-    ({ struct o_en_parser_Node* _ba3121 = f; rt_borrow_read(_ba3121); o_f_codegen_lscan_susp(g, _ba3121); rt_unborrow(_ba3121); });
+    ({ struct o_en_parser_Node* _ba3132 = f; rt_borrow_read(_ba3132); o_f_codegen_lscan_susp(g, _ba3132); rt_unborrow(_ba3132); });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3122 = al->f_v; rt_borrow_read(_ba3122); o_f_codegen_lscan_susp(g, _ba3122); rt_unborrow(_ba3122); });
+    ({ struct o_en_parser_Node* _ba3133 = al->f_v; rt_borrow_read(_ba3133); o_f_codegen_lscan_susp(g, _ba3133); rt_unborrow(_ba3133); });
     al = al->f_next;
     }
     }
@@ -54594,36 +54703,36 @@ void o_f_codegen_lscan_susp(struct o_s_codegen_G* g, struct o_en_parser_Node* e)
     rt_defer_drain_to(_dmark);
     return;
     }
-    ({ struct o_en_parser_Node* _ba3123 = f; rt_borrow_read(_ba3123); o_f_codegen_lscan_susp(g, _ba3123); rt_unborrow(_ba3123); });
+    ({ struct o_en_parser_Node* _ba3134 = f; rt_borrow_read(_ba3134); o_f_codegen_lscan_susp(g, _ba3134); rt_unborrow(_ba3134); });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3124 = al->f_v; rt_borrow_read(_ba3124); o_f_codegen_lscan_susp(g, _ba3124); rt_unborrow(_ba3124); });
+    ({ struct o_en_parser_Node* _ba3135 = al->f_v; rt_borrow_read(_ba3135); o_f_codegen_lscan_susp(g, _ba3135); rt_unborrow(_ba3135); });
     al = al->f_next;
     }
-} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     ({ struct o_en_parser_Node* _ba3125 = l; rt_borrow_read(_ba3125); o_f_codegen_lscan_susp(g, _ba3125); rt_unborrow(_ba3125); });
-    if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba3126 = r; rt_borrow_read(_ba3126); __rc = o_f_codegen_gexpr_has_susp(g, _ba3126); rt_unborrow(_ba3126); __rc; }))) {
+} else if ((*_ms).tag == 12) { struct o_en_parser_Node* r = (*_ms).u.v12.f_r; struct o_en_parser_Node* l = (*_ms).u.v12.f_l; OxlStr op = (*_ms).u.v12.f_op;     ({ struct o_en_parser_Node* _ba3136 = l; rt_borrow_read(_ba3136); o_f_codegen_lscan_susp(g, _ba3136); rt_unborrow(_ba3136); });
+    if ((((rt_streq(op, rt_str_lit("&&"))) || (rt_streq(op, rt_str_lit("||")))) && ({ int __rc; struct o_en_parser_Node* _ba3137 = r; rt_borrow_read(_ba3137); __rc = o_f_codegen_gexpr_has_susp(g, _ba3137); rt_unborrow(_ba3137); __rc; }))) {
     rt_defer_drain_to(_dmark);
     return;
     }
-    ({ struct o_en_parser_Node* _ba3127 = r; rt_borrow_read(_ba3127); o_f_codegen_lscan_susp(g, _ba3127); rt_unborrow(_ba3127); });
-} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     ({ struct o_en_parser_Node* _ba3128 = e; rt_borrow_read(_ba3128); o_f_codegen_lscan_susp(g, _ba3128); rt_unborrow(_ba3128); });
-} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ({ struct o_en_parser_Node* _ba3129 = obj; rt_borrow_read(_ba3129); o_f_codegen_lscan_susp(g, _ba3129); rt_unborrow(_ba3129); });
-} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     ({ struct o_en_parser_Node* _ba3130 = e; rt_borrow_read(_ba3130); o_f_codegen_lscan_susp(g, _ba3130); rt_unborrow(_ba3130); });
+    ({ struct o_en_parser_Node* _ba3138 = r; rt_borrow_read(_ba3138); o_f_codegen_lscan_susp(g, _ba3138); rt_unborrow(_ba3138); });
+} else if ((*_ms).tag == 11) { struct o_en_parser_Node* e = (*_ms).u.v11.f_e;     ({ struct o_en_parser_Node* _ba3139 = e; rt_borrow_read(_ba3139); o_f_codegen_lscan_susp(g, _ba3139); rt_unborrow(_ba3139); });
+} else if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     ({ struct o_en_parser_Node* _ba3140 = obj; rt_borrow_read(_ba3140); o_f_codegen_lscan_susp(g, _ba3140); rt_unborrow(_ba3140); });
+} else if ((*_ms).tag == 38) { struct o_en_parser_Node* e = (*_ms).u.v38.f_e;     ({ struct o_en_parser_Node* _ba3141 = e; rt_borrow_read(_ba3141); o_f_codegen_lscan_susp(g, _ba3141); rt_unborrow(_ba3141); });
 } else if ((*_ms).tag == 8) { struct o_s_parser_NList* fields = (*_ms).u.v8.f_fields;     struct o_s_parser_NList* fl = fields;
     while ((fl != 0)) {
-    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     ({ struct o_en_parser_Node* _ba3131 = val; rt_borrow_read(_ba3131); o_f_codegen_lscan_susp(g, _ba3131); rt_unborrow(_ba3131); });
+    ({ struct o_en_parser_Node* _ms = fl->f_v; if ((*_ms).tag == 5) { struct o_en_parser_Node* val = (*_ms).u.v5.f_val;     ({ struct o_en_parser_Node* _ba3142 = val; rt_borrow_read(_ba3142); o_f_codegen_lscan_susp(g, _ba3142); rt_unborrow(_ba3142); });
 } else { } });
     fl = fl->f_next;
     }
-} else if ((*_ms).tag == 39) { struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba3132 = e; rt_borrow_read(_ba3132); o_f_codegen_lscan_susp(g, _ba3132); rt_unborrow(_ba3132); });
-} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     ({ struct o_en_parser_Node* _ba3133 = obj; rt_borrow_read(_ba3133); o_f_codegen_lscan_susp(g, _ba3133); rt_unborrow(_ba3133); });
-    ({ struct o_en_parser_Node* _ba3134 = idx; rt_borrow_read(_ba3134); o_f_codegen_lscan_susp(g, _ba3134); rt_unborrow(_ba3134); });
-} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     ({ struct o_en_parser_Node* _ba3135 = obj; rt_borrow_read(_ba3135); o_f_codegen_lscan_susp(g, _ba3135); rt_unborrow(_ba3135); });
+} else if ((*_ms).tag == 39) { struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba3143 = e; rt_borrow_read(_ba3143); o_f_codegen_lscan_susp(g, _ba3143); rt_unborrow(_ba3143); });
+} else if ((*_ms).tag == 49) { struct o_en_parser_Node* idx = (*_ms).u.v49.f_idx; struct o_en_parser_Node* obj = (*_ms).u.v49.f_obj;     ({ struct o_en_parser_Node* _ba3144 = obj; rt_borrow_read(_ba3144); o_f_codegen_lscan_susp(g, _ba3144); rt_unborrow(_ba3144); });
+    ({ struct o_en_parser_Node* _ba3145 = idx; rt_borrow_read(_ba3145); o_f_codegen_lscan_susp(g, _ba3145); rt_unborrow(_ba3145); });
+} else if ((*_ms).tag == 50) { struct o_en_parser_Node* hi = (*_ms).u.v50.f_hi; struct o_en_parser_Node* lo = (*_ms).u.v50.f_lo; struct o_en_parser_Node* obj = (*_ms).u.v50.f_obj;     ({ struct o_en_parser_Node* _ba3146 = obj; rt_borrow_read(_ba3146); o_f_codegen_lscan_susp(g, _ba3146); rt_unborrow(_ba3146); });
     if ((lo != 0)) {
-    ({ struct o_en_parser_Node* _ba3136 = lo; rt_borrow_read(_ba3136); o_f_codegen_lscan_susp(g, _ba3136); rt_unborrow(_ba3136); });
+    ({ struct o_en_parser_Node* _ba3147 = lo; rt_borrow_read(_ba3147); o_f_codegen_lscan_susp(g, _ba3147); rt_unborrow(_ba3147); });
     }
     if ((hi != 0)) {
-    ({ struct o_en_parser_Node* _ba3137 = hi; rt_borrow_read(_ba3137); o_f_codegen_lscan_susp(g, _ba3137); rt_unborrow(_ba3137); });
+    ({ struct o_en_parser_Node* _ba3148 = hi; rt_borrow_read(_ba3148); o_f_codegen_lscan_susp(g, _ba3148); rt_unborrow(_ba3148); });
     }
 } else { } });
     rt_defer_drain_to(_dmark);
@@ -54635,15 +54744,15 @@ void o_f_codegen_lscan_spawn_args(struct o_s_codegen_G* g, struct o_en_parser_No
     ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 24) { struct o_en_parser_Node* e = (*_ms).u.v24.f_e;     ce = e;
 } else { } });
     ({ struct o_en_parser_Node* _ms = ce; if ((*_ms).tag == 9) { struct o_s_parser_NList* args = (*_ms).u.v9.f_args; struct o_en_parser_Node* f = (*_ms).u.v9.f_f;     int susp = 0;
-    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba3138 = f; rt_borrow_read(_ba3138); struct o_s_parser_NList* _ba3139 = args; rt_borrow_read(_ba3139); __rc = o_f_codegen_gcall_plan(g, _ba3138, _ba3139); rt_unborrow(_ba3138); rt_unborrow(_ba3139); __rc; });
+    struct o_s_codegen_GCP* cp = ({ struct o_s_codegen_GCP* __rc; struct o_en_parser_Node* _ba3149 = f; rt_borrow_read(_ba3149); struct o_s_parser_NList* _ba3150 = args; rt_borrow_read(_ba3150); __rc = o_f_codegen_gcall_plan(g, _ba3149, _ba3150); rt_unborrow(_ba3149); rt_unborrow(_ba3150); __rc; });
     if (((cp->f_k == 1LL) && ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, cp->f_q); }))) {
     susp = 1;
     }
     if (susp) {
-    ({ struct o_en_parser_Node* _ba3140 = f; rt_borrow_read(_ba3140); o_f_codegen_lscan_susp(g, _ba3140); rt_unborrow(_ba3140); });
+    ({ struct o_en_parser_Node* _ba3151 = f; rt_borrow_read(_ba3151); o_f_codegen_lscan_susp(g, _ba3151); rt_unborrow(_ba3151); });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3141 = al->f_v; rt_borrow_read(_ba3141); o_f_codegen_lscan_susp(g, _ba3141); rt_unborrow(_ba3141); });
+    ({ struct o_en_parser_Node* _ba3152 = al->f_v; rt_borrow_read(_ba3152); o_f_codegen_lscan_susp(g, _ba3152); rt_unborrow(_ba3152); });
     al = al->f_next;
     }
     if ((sc != 0)) {
@@ -54653,10 +54762,10 @@ void o_f_codegen_lscan_spawn_args(struct o_s_codegen_G* g, struct o_en_parser_No
     if ((sc != 0)) {
     o_f_codegen_lscan_susp(g, sc);
     }
-    ({ struct o_en_parser_Node* _ba3142 = f; rt_borrow_read(_ba3142); o_f_codegen_lscan_susp(g, _ba3142); rt_unborrow(_ba3142); });
+    ({ struct o_en_parser_Node* _ba3153 = f; rt_borrow_read(_ba3153); o_f_codegen_lscan_susp(g, _ba3153); rt_unborrow(_ba3153); });
     struct o_s_parser_NList* al = args;
     while ((al != 0)) {
-    ({ struct o_en_parser_Node* _ba3143 = al->f_v; rt_borrow_read(_ba3143); o_f_codegen_lscan_susp(g, _ba3143); rt_unborrow(_ba3143); });
+    ({ struct o_en_parser_Node* _ba3154 = al->f_v; rt_borrow_read(_ba3154); o_f_codegen_lscan_susp(g, _ba3154); rt_unborrow(_ba3154); });
     al = al->f_next;
     }
     }
@@ -54708,7 +54817,7 @@ void o_f_codegen_lfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     OxlStr done = o_f_codegen_llab(g);
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
-    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_LArm la = ({ struct o_s_codegen_LArm __rc; struct o_en_parser_Node* _ba3144 = pat; rt_borrow_read(_ba3144); __rc = o_f_codegen_larm(g, _ba3144, mb, sv, st); rt_unborrow(_ba3144); __rc; });
+    ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     struct o_s_codegen_LArm la = ({ struct o_s_codegen_LArm __rc; struct o_en_parser_Node* _ba3155 = pat; rt_borrow_read(_ba3155); __rc = o_f_codegen_larm(g, _ba3155, mb, sv, st); rt_unborrow(_ba3155); __rc; });
     OxlStr abl = o_f_codegen_llab(g);
     OxlStr nbl = o_f_codegen_llab(g);
     if ((la.f_has == 1LL)) {
@@ -54741,9 +54850,9 @@ void o_f_codegen_lfmatch(struct o_s_codegen_G* g, struct o_en_parser_Node* scrut
     pb = pb->f_next;
     }
     if (((body != 0) && (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, body); }) == 23LL))) {
-    ({ struct o_en_parser_Node* _ba3145 = body; rt_borrow_read(_ba3145); o_f_codegen_lblk(g, _ba3145); rt_unborrow(_ba3145); });
+    ({ struct o_en_parser_Node* _ba3156 = body; rt_borrow_read(_ba3156); o_f_codegen_lblk(g, _ba3156); rt_unborrow(_ba3156); });
     } else     if ((body != 0)) {
-    ({ struct o_en_parser_Node* _ba3146 = body; rt_borrow_read(_ba3146); o_f_codegen_lfstmt_expr(g, _ba3146); rt_unborrow(_ba3146); });
+    ({ struct o_en_parser_Node* _ba3157 = body; rt_borrow_read(_ba3157); o_f_codegen_lfstmt_expr(g, _ba3157); rt_unborrow(_ba3157); });
     }
     o_f_codegen_lenv_pop(g);
     o_f_codegen_lfin(g, done);
@@ -54764,7 +54873,7 @@ void o_f_codegen_lfstmt_expr(struct o_s_codegen_G* g, struct o_en_parser_Node* e
     return;
     }
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, e); }) == 32LL)) {
-    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba3147 = e; rt_borrow_read(_ba3147); struct o_s_parser_NList* _ba3148 = arms; rt_borrow_read(_ba3148); o_f_codegen_lfmatch(g, _ba3147, _ba3148); rt_unborrow(_ba3147); rt_unborrow(_ba3148); });
+    ({ struct o_en_parser_Node* _ms = e; if ((*_ms).tag == 39) { struct o_s_parser_NList* arms = (*_ms).u.v39.f_arms; struct o_en_parser_Node* e = (*_ms).u.v39.f_e;     ({ struct o_en_parser_Node* _ba3158 = e; rt_borrow_read(_ba3158); struct o_s_parser_NList* _ba3159 = arms; rt_borrow_read(_ba3159); o_f_codegen_lfmatch(g, _ba3158, _ba3159); rt_unborrow(_ba3158); rt_unborrow(_ba3159); });
     rt_defer_drain_to(_dmark);
     return;
 } else { } });
@@ -54783,14 +54892,14 @@ void o_f_codegen_lfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     struct o_s_parser_NList* a = arms;
     while ((a != 0)) {
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* ms = (*_ms).u.v47.f_ms; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     if ((rt_streq(kind, rt_str_lit("recv")))) {
-    ({ struct o_en_parser_Node* _ba3149 = ch; rt_borrow_read(_ba3149); o_f_codegen_lscan_susp(g, _ba3149); rt_unborrow(_ba3149); });
-    cvs = ({ OxlStr _pv = ({ OxlStr __rc; struct o_en_parser_Node* _ba3150 = ch; rt_borrow_read(_ba3150); __rc = o_f_codegen_lx(g, _ba3150); rt_unborrow(_ba3150); __rc; }); rt_slice_push(cvs, sizeof(OxlStr), &_pv); });
+    ({ struct o_en_parser_Node* _ba3160 = ch; rt_borrow_read(_ba3160); o_f_codegen_lscan_susp(g, _ba3160); rt_unborrow(_ba3160); });
+    cvs = ({ OxlStr _pv = ({ OxlStr __rc; struct o_en_parser_Node* _ba3161 = ch; rt_borrow_read(_ba3161); __rc = o_f_codegen_lx(g, _ba3161); rt_unborrow(_ba3161); __rc; }); rt_slice_push(cvs, sizeof(OxlStr), &_pv); });
     ncv = ((int64_t)((uint64_t)(ncv) + (uint64_t)(1LL)));
     }
     if ((rt_streq(kind, rt_str_lit("timeout")))) {
-    ({ struct o_en_parser_Node* _ba3151 = ms; rt_borrow_read(_ba3151); o_f_codegen_lscan_susp(g, _ba3151); rt_unborrow(_ba3151); });
-    tmo = ({ OxlStr __rc; struct o_en_parser_Node* _ba3152 = ms; rt_borrow_read(_ba3152); __rc = o_f_codegen_lx(g, _ba3152); rt_unborrow(_ba3152); __rc; });
-    tmo = o_f_codegen_lfit(g, tmo, ({ int64_t __rc; struct o_en_parser_Node* _ba3153 = ms; rt_borrow_read(_ba3153); __rc = o_f_codegen_xty(g, _ba3153); rt_unborrow(_ba3153); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
+    ({ struct o_en_parser_Node* _ba3162 = ms; rt_borrow_read(_ba3162); o_f_codegen_lscan_susp(g, _ba3162); rt_unborrow(_ba3162); });
+    tmo = ({ OxlStr __rc; struct o_en_parser_Node* _ba3163 = ms; rt_borrow_read(_ba3163); __rc = o_f_codegen_lx(g, _ba3163); rt_unborrow(_ba3163); __rc; });
+    tmo = o_f_codegen_lfit(g, tmo, ({ int64_t __rc; struct o_en_parser_Node* _ba3164 = ms; rt_borrow_read(_ba3164); __rc = o_f_codegen_xty(g, _ba3164); rt_unborrow(_ba3164); __rc; }), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); }));
     }
     if ((rt_streq(kind, rt_str_lit("else")))) {
     has_else = 1;
@@ -54871,7 +54980,7 @@ void o_f_codegen_lfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     o_f_codegen_lenv_push(g);
     if (((rt_streq(kind, rt_str_lit("recv"))) && (rt_len(bind) > 0LL))) {
     int64_t bt = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_t_int }; ((int64_t (*)(void*, struct o_s_check_Ck*))_fv.fp)(_fv.env, g->f_ck); });
-    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba3154 = ch; rt_borrow_read(_ba3154); __rc = o_f_codegen_xty(g, _ba3154); rt_unborrow(_ba3154); __rc; });
+    int64_t ct = ({ int64_t __rc; struct o_en_parser_Node* _ba3165 = ch; rt_borrow_read(_ba3165); __rc = o_f_codegen_xty(g, _ba3165); rt_unborrow(_ba3165); __rc; });
     if ((((ct >= 0LL) && (o_f_codegen_tyk(g, ct) == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_k_chan }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) && (o_f_codegen_tyi(g, ct) >= 0LL))) {
     bt = o_f_codegen_tyi(g, ct);
     }
@@ -54880,7 +54989,7 @@ void o_f_codegen_lfselect(struct o_s_codegen_G* g, struct o_s_parser_NList* arms
     OxlStr bv = o_f_codegen_lunword(g, td, bt);
     o_f_codegen_lstore(g, o_f_codegen_lfty(g, bt), bv, o_f_codegen_lfgep(g, fd));
     }
-    ({ struct o_en_parser_Node* _ba3155 = body; rt_borrow_read(_ba3155); o_f_codegen_lblk(g, _ba3155); rt_unborrow(_ba3155); });
+    ({ struct o_en_parser_Node* _ba3166 = body; rt_borrow_read(_ba3166); o_f_codegen_lblk(g, _ba3166); rt_unborrow(_ba3166); });
     o_f_codegen_lenv_pop(g);
     o_f_codegen_lfin(g, lend);
 } else { } });
@@ -54954,12 +55063,12 @@ void o_f_codegen_lframe(struct o_s_codegen_G* g, OxlStr qn, struct o_en_parser_N
     o_f_codegen_lfpush(g, resty);
     }
     if ((recv != 0)) {
-    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     o_f_codegen_lfbind(g, name, ({ int64_t __rc; struct o_en_parser_Node* _ba3156 = ty; rt_borrow_read(_ba3156); __rc = o_f_codegen_gty(g, _ba3156); rt_unborrow(_ba3156); __rc; }));
+    ({ struct o_en_parser_Node* _ms = recv; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     o_f_codegen_lfbind(g, name, ({ int64_t __rc; struct o_en_parser_Node* _ba3167 = ty; rt_borrow_read(_ba3167); __rc = o_f_codegen_gty(g, _ba3167); rt_unborrow(_ba3167); __rc; }));
 } else { } });
     }
     struct o_s_parser_NList* pl = params;
     while ((pl != 0)) {
-    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     o_f_codegen_lfbind(g, name, ({ int64_t __rc; struct o_en_parser_Node* _ba3157 = ty; rt_borrow_read(_ba3157); __rc = o_f_codegen_gty(g, _ba3157); rt_unborrow(_ba3157); __rc; }));
+    ({ struct o_en_parser_Node* _ms = pl->f_v; if ((*_ms).tag == 6) { struct o_en_parser_Node* ty = (*_ms).u.v6.f_ty; OxlStr name = (*_ms).u.v6.f_name;     o_f_codegen_lfbind(g, name, ({ int64_t __rc; struct o_en_parser_Node* _ba3168 = ty; rt_borrow_read(_ba3168); __rc = o_f_codegen_gty(g, _ba3168); rt_unborrow(_ba3168); __rc; }));
 } else { } });
     pl = pl->f_next;
     }
@@ -55025,14 +55134,14 @@ void o_f_codegen_lspawn_susp(struct o_s_codegen_G* g, struct o_en_parser_Node* s
     OxlStr ename = base;
     if (((fi2 >= 0LL) && ((*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams != 0))) {
     bind = o_f_codegen_gcall_bindf(g, fi2, f, args, cp->f_dotted);
-    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba3158 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3158); struct o_s_collections_Map* _ba3159 = bind; rt_borrow_read(_ba3159); __rc = o_f_codegen_ginst_name(g, base, _ba3158, _ba3159); rt_unborrow(_ba3158); rt_unborrow(_ba3159); __rc; });
+    ename = ({ OxlStr __rc; struct o_s_check_TPList* _ba3169 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3169); struct o_s_collections_Map* _ba3170 = bind; rt_borrow_read(_ba3170); __rc = o_f_codegen_ginst_name(g, base, _ba3169, _ba3170); rt_unborrow(_ba3169); rt_unborrow(_ba3170); __rc; });
     }
     struct o_en_parser_Node* rnode = 0;
     if (((cp->f_k == 1LL) && (cp->f_dotted == 1LL))) {
     ({ struct o_en_parser_Node* _ms = f; if ((*_ms).tag == 10) { struct o_en_parser_Node* obj = (*_ms).u.v10.f_obj;     rnode = obj;
 } else { } });
     }
-    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_collections_Map* _ba3160 = bind; rt_borrow_read(_ba3160); __rc = o_f_codegen_lav_decl(g, args, fi2, _ba3160, rnode, 0LL); rt_unborrow(_ba3160); __rc; });
+    struct o_s_codegen_GAv* argvs = ({ struct o_s_codegen_GAv* __rc; struct o_s_collections_Map* _ba3171 = bind; rt_borrow_read(_ba3171); __rc = o_f_codegen_lav_decl(g, args, fi2, _ba3171, rnode, 0LL); rt_unborrow(_ba3171); __rc; });
     OxlStr cn = o_f_codegen_cname(ename);
     OxlStr frty = rt_strcat(rt_str_lit("%o_frm_"), cn);
     int64_t nsc = o_f_codegen_lcount_scopes(g, base);
@@ -55052,9 +55161,9 @@ void o_f_codegen_lspawn_susp(struct o_s_codegen_G* g, struct o_en_parser_Node* s
     resoff = 1LL;
     }
     }
-    ({ struct o_s_codegen_GAv* _ba3161 = argvs; rt_borrow_read(_ba3161); struct o_s_check_IList* _ba3162 = il; rt_borrow_read(_ba3162); struct o_s_collections_Map* _ba3163 = bind; rt_borrow_read(_ba3163); o_f_codegen_lspawn_args(g, t, frty, _ba3161, _ba3162, _ba3163, resoff); rt_unborrow(_ba3161); rt_unborrow(_ba3162); rt_unborrow(_ba3163); });
+    ({ struct o_s_codegen_GAv* _ba3172 = argvs; rt_borrow_read(_ba3172); struct o_s_check_IList* _ba3173 = il; rt_borrow_read(_ba3173); struct o_s_collections_Map* _ba3174 = bind; rt_borrow_read(_ba3174); o_f_codegen_lspawn_args(g, t, frty, _ba3172, _ba3173, _ba3174, resoff); rt_unborrow(_ba3172); rt_unborrow(_ba3173); rt_unborrow(_ba3174); });
     if ((bind != 0)) {
-    ({ OxlStr __rc; struct o_s_check_TPList* _ba3164 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3164); __rc = o_f_codegen_ginst_queue(g, base, _ba3164, bind); rt_unborrow(_ba3164); __rc; });
+    ({ OxlStr __rc; struct o_s_check_TPList* _ba3175 = (*({ RtSlice _ms = g->f_ck->f_fnsv; int64_t _mi = fi2; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_FnSig*)_ms.ptr + _mi; })).f_typarams; rt_borrow_read(_ba3175); __rc = o_f_codegen_ginst_queue(g, base, _ba3175, bind); rt_unborrow(_ba3175); __rc; });
     }
     if (blocking) {
     o_f_codegen_lcallrtv(g, rt_str_lit("rt_spawnb_task"), rt_strcat(rt_str_lit("ptr "), t));
@@ -55089,9 +55198,9 @@ OxlStr o_f_codegen_lvsm_fills(struct o_s_codegen_G* g, OxlStr fname, OxlStr dst,
     }
     int64_t si = (-1LL);
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_fns, fname); })) {
-    struct o_ret_collections_map_get _r3165 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3166 = g->f_ck->f_fns; rt_borrow_read(_ba3166); __rc = o_f_collections_map_get(_ba3166, fname); rt_unborrow(_ba3166); __rc; });
-    int64_t si2 = _r3165.val;
-    int64_t se = _r3165.err;
+    struct o_ret_collections_map_get _r3176 = ({ struct o_ret_collections_map_get __rc; struct o_s_collections_Map* _ba3177 = g->f_ck->f_fns; rt_borrow_read(_ba3177); __rc = o_f_collections_map_get(_ba3177, fname); rt_unborrow(_ba3177); __rc; });
+    int64_t si2 = _r3176.val;
+    int64_t se = _r3176.err;
     if ((se == 0)) {
     si = si2;
     }
@@ -55347,7 +55456,7 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     int64_t i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
-    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name;     ({ struct o_s_codegen_G* _ba3167 = g; rt_borrow_mut(_ba3167); o_f_codegen_gset_ctx(_ba3167, i); rt_unborrow(_ba3167); });
+    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name;     ({ struct o_s_codegen_G* _ba3178 = g; rt_borrow_mut(_ba3178); o_f_codegen_gset_ctx(_ba3178, i); rt_unborrow(_ba3178); });
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_set }; ((void (*)(void*, struct o_s_collections_Map*, OxlStr, int64_t))_fv.fp)(_fv.env, g->f_fidx, ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_fn_qname }; ((OxlStr (*)(void*, struct o_s_check_Ck*, OxlStr, struct o_en_parser_Node*, OxlStr))_fv.fp)(_fv.env, g->f_ck, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, recv, name); }), i); });
 } else { } });
     }
@@ -55446,29 +55555,29 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 29LL)) {
-    ({ struct o_s_codegen_G* _ba3168 = g; rt_borrow_mut(_ba3168); o_f_codegen_lemit_enum_ty(_ba3168, i); rt_unborrow(_ba3168); });
+    ({ struct o_s_codegen_G* _ba3179 = g; rt_borrow_mut(_ba3179); o_f_codegen_lemit_enum_ty(_ba3179, i); rt_unborrow(_ba3179); });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 26LL)) {
-    ({ struct o_s_codegen_G* _ba3169 = g; rt_borrow_mut(_ba3169); o_f_codegen_lemit_struct_ty(_ba3169, i); rt_unborrow(_ba3169); });
+    ({ struct o_s_codegen_G* _ba3180 = g; rt_borrow_mut(_ba3180); o_f_codegen_lemit_struct_ty(_ba3180, i); rt_unborrow(_ba3180); });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
-    ({ struct o_s_codegen_G* _ba3170 = g; rt_borrow_mut(_ba3170); o_f_codegen_lemit_vret_tys(_ba3170); rt_unborrow(_ba3170); });
+    ({ struct o_s_codegen_G* _ba3181 = g; rt_borrow_mut(_ba3181); o_f_codegen_lemit_vret_tys(_ba3181); rt_unborrow(_ba3181); });
     i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
-    ({ struct o_s_codegen_G* _ba3171 = g; rt_borrow_mut(_ba3171); o_f_codegen_lemit_ret_ty(_ba3171, i); rt_unborrow(_ba3171); });
+    ({ struct o_s_codegen_G* _ba3182 = g; rt_borrow_mut(_ba3182); o_f_codegen_lemit_ret_ty(_ba3182, i); rt_unborrow(_ba3182); });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 10LL)) {
-    ({ struct o_s_codegen_G* _ba3172 = g; rt_borrow_mut(_ba3172); o_f_codegen_lemit_global(_ba3172, i); rt_unborrow(_ba3172); });
+    ({ struct o_s_codegen_G* _ba3183 = g; rt_borrow_mut(_ba3183); o_f_codegen_lemit_global(_ba3183, i); rt_unborrow(_ba3183); });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
@@ -55478,7 +55587,7 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { OxlStr name = (*_ms).u.v28.f_name; int ex = (*_ms).u.v28.f_ex;     if ((ex && (!({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_has }; ((int (*)(void*, struct o_s_collections_Map*, OxlStr))_fv.fp)(_fv.env, seenx, name); })))) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_set }; ((void (*)(void*, struct o_s_collections_Map*, OxlStr, int64_t))_fv.fp)(_fv.env, seenx, name, 1LL); });
-    ({ struct o_s_codegen_G* _ba3173 = g; rt_borrow_mut(_ba3173); o_f_codegen_lemit_extern(_ba3173, i); rt_unborrow(_ba3173); });
+    ({ struct o_s_codegen_G* _ba3184 = g; rt_borrow_mut(_ba3184); o_f_codegen_lemit_extern(_ba3184, i); rt_unborrow(_ba3184); });
     }
 } else { } });
     }
@@ -55488,7 +55597,7 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
     ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { int ex = (*_ms).u.v28.f_ex;     if ((!ex)) {
-    ({ struct o_s_codegen_G* _ba3174 = g; rt_borrow_mut(_ba3174); o_f_codegen_lfunc(_ba3174, i); rt_unborrow(_ba3174); });
+    ({ struct o_s_codegen_G* _ba3185 = g; rt_borrow_mut(_ba3185); o_f_codegen_lfunc(_ba3185, i); rt_unborrow(_ba3185); });
     }
 } else { } });
     }
@@ -55501,10 +55610,10 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     struct o_s_codegen_GInst* in = g->f_insts;
     g->f_insts = in->f_next;
     progress = 1;
-    ({ struct o_s_codegen_G* _ba3175 = g; rt_borrow_mut(_ba3175); struct o_s_collections_Map* _ba3176 = in->f_bind; rt_borrow_read(_ba3176); o_f_codegen_linst_head(_ba3175, in->f_q, in->f_mangled, _ba3176); rt_unborrow(_ba3175); rt_unborrow(_ba3176); });
-    ({ struct o_s_codegen_G* _ba3177 = g; rt_borrow_mut(_ba3177); o_f_codegen_lfunc_inst(_ba3177, in->f_q, in->f_mangled, in->f_bind); rt_unborrow(_ba3177); });
+    ({ struct o_s_codegen_G* _ba3186 = g; rt_borrow_mut(_ba3186); struct o_s_collections_Map* _ba3187 = in->f_bind; rt_borrow_read(_ba3187); o_f_codegen_linst_head(_ba3186, in->f_q, in->f_mangled, _ba3187); rt_unborrow(_ba3186); rt_unborrow(_ba3187); });
+    ({ struct o_s_codegen_G* _ba3188 = g; rt_borrow_mut(_ba3188); o_f_codegen_lfunc_inst(_ba3188, in->f_q, in->f_mangled, in->f_bind); rt_unborrow(_ba3188); });
     }
-    if ((({ int64_t __rc; struct o_s_codegen_G* _ba3178 = g; rt_borrow_mut(_ba3178); __rc = o_f_codegen_gseed_vtab_insts(_ba3178); rt_unborrow(_ba3178); __rc; }) > 0LL)) {
+    if ((({ int64_t __rc; struct o_s_codegen_G* _ba3189 = g; rt_borrow_mut(_ba3189); __rc = o_f_codegen_gseed_vtab_insts(_ba3189); rt_unborrow(_ba3189); __rc; }) > 0LL)) {
     progress = 1;
     }
     }
@@ -55520,15 +55629,15 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     g->f_lreg = 0LL;
     g->f_loops = rt_mkslice(0LL, sizeof(struct o_s_codegen_GLab));
     g->f_sopen = rt_mkslice(0LL, sizeof(int64_t));
-    ({ struct o_s_codegen_G* _ba3179 = g; rt_borrow_mut(_ba3179); o_f_codegen_wpush(_ba3179); rt_unborrow(_ba3179); });
-    ({ struct o_s_codegen_G* _ba3180 = g; rt_borrow_mut(_ba3180); o_f_codegen_wln(_ba3180, rt_str_lit("define void @oxl_main() {")); rt_unborrow(_ba3180); });
+    ({ struct o_s_codegen_G* _ba3190 = g; rt_borrow_mut(_ba3190); o_f_codegen_wpush(_ba3190); rt_unborrow(_ba3190); });
+    ({ struct o_s_codegen_G* _ba3191 = g; rt_borrow_mut(_ba3191); o_f_codegen_wln(_ba3191, rt_str_lit("define void @oxl_main() {")); rt_unborrow(_ba3191); });
     int64_t aidx = (g->f_w).len;
-    ({ struct o_s_codegen_G* _ba3181 = g; rt_borrow_mut(_ba3181); o_f_codegen_wl(_ba3181, rt_str_lit("@@ALLOC@@\n")); rt_unborrow(_ba3181); });
-    ({ struct o_s_codegen_G* _ba3182 = g; rt_borrow_mut(_ba3182); o_f_codegen_lenv_push(_ba3182); rt_unborrow(_ba3182); });
+    ({ struct o_s_codegen_G* _ba3192 = g; rt_borrow_mut(_ba3192); o_f_codegen_wl(_ba3192, rt_str_lit("@@ALLOC@@\n")); rt_unborrow(_ba3192); });
+    ({ struct o_s_codegen_G* _ba3193 = g; rt_borrow_mut(_ba3193); o_f_codegen_lenv_push(_ba3193); rt_unborrow(_ba3193); });
     i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 10LL)) {
-    ({ struct o_s_codegen_G* _ba3183 = g; rt_borrow_mut(_ba3183); o_f_codegen_lemit_ginit(_ba3183, i); rt_unborrow(_ba3183); });
+    ({ struct o_s_codegen_G* _ba3194 = g; rt_borrow_mut(_ba3194); o_f_codegen_lemit_ginit(_ba3194, i); rt_unborrow(_ba3194); });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
@@ -55559,24 +55668,24 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     struct o_s_codegen_GInst* in = g->f_insts;
     g->f_insts = in->f_next;
     progress = 1;
-    ({ struct o_s_codegen_G* _ba3184 = g; rt_borrow_mut(_ba3184); struct o_s_collections_Map* _ba3185 = in->f_bind; rt_borrow_read(_ba3185); o_f_codegen_linst_head(_ba3184, in->f_q, in->f_mangled, _ba3185); rt_unborrow(_ba3184); rt_unborrow(_ba3185); });
-    ({ struct o_s_codegen_G* _ba3186 = g; rt_borrow_mut(_ba3186); o_f_codegen_lfunc_inst(_ba3186, in->f_q, in->f_mangled, in->f_bind); rt_unborrow(_ba3186); });
+    ({ struct o_s_codegen_G* _ba3195 = g; rt_borrow_mut(_ba3195); struct o_s_collections_Map* _ba3196 = in->f_bind; rt_borrow_read(_ba3196); o_f_codegen_linst_head(_ba3195, in->f_q, in->f_mangled, _ba3196); rt_unborrow(_ba3195); rt_unborrow(_ba3196); });
+    ({ struct o_s_codegen_G* _ba3197 = g; rt_borrow_mut(_ba3197); o_f_codegen_lfunc_inst(_ba3197, in->f_q, in->f_mangled, in->f_bind); rt_unborrow(_ba3197); });
     }
-    if ((({ int64_t __rc; struct o_s_codegen_G* _ba3187 = g; rt_borrow_mut(_ba3187); __rc = o_f_codegen_gseed_vtab_insts(_ba3187); rt_unborrow(_ba3187); __rc; }) > 0LL)) {
+    if ((({ int64_t __rc; struct o_s_codegen_G* _ba3198 = g; rt_borrow_mut(_ba3198); __rc = o_f_codegen_gseed_vtab_insts(_ba3198); rt_unborrow(_ba3198); __rc; }) > 0LL)) {
     progress = 1;
     }
     }
     struct o_s_check_SList* fl = g->f_fnv;
     while ((fl != 0)) {
-    ({ struct o_s_codegen_G* _ba3188 = g; rt_borrow_mut(_ba3188); o_f_codegen_lemit_fnv_one(_ba3188, fl->f_v); rt_unborrow(_ba3188); });
+    ({ struct o_s_codegen_G* _ba3199 = g; rt_borrow_mut(_ba3199); o_f_codegen_lemit_fnv_one(_ba3199, fl->f_v); rt_unborrow(_ba3199); });
     fl = fl->f_next;
     }
     struct o_s_codegen_GVU* vu = g->f_vtabs;
     while ((vu != 0)) {
-    ({ struct o_s_codegen_G* _ba3189 = g; rt_borrow_mut(_ba3189); struct o_s_codegen_GVU* _ba3190 = vu; rt_borrow_read(_ba3190); o_f_codegen_lemvtab_one(_ba3189, _ba3190); rt_unborrow(_ba3189); rt_unborrow(_ba3190); });
+    ({ struct o_s_codegen_G* _ba3200 = g; rt_borrow_mut(_ba3200); struct o_s_codegen_GVU* _ba3201 = vu; rt_borrow_read(_ba3201); o_f_codegen_lemvtab_one(_ba3200, _ba3201); rt_unborrow(_ba3200); rt_unborrow(_ba3201); });
     vu = vu->f_next;
     }
-    ({ struct o_s_codegen_G* _ba3191 = g; rt_borrow_mut(_ba3191); o_f_codegen_lemit_drops(_ba3191); rt_unborrow(_ba3191); });
+    ({ struct o_s_codegen_G* _ba3202 = g; rt_borrow_mut(_ba3202); o_f_codegen_lemit_drops(_ba3202); rt_unborrow(_ba3202); });
     g->f_lall = sv_lall;
     g->f_fdecls = sv_fdecls;
     g->f_sdecls = sv_sdecls;
@@ -55596,82 +55705,82 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     g->f_ldmark = sv_ldmark;
     g->f_lfn = 1LL;
     if ((g->f_testm == 1LL)) {
-    ({ struct o_s_codegen_G* _ba3192 = g; rt_borrow_mut(_ba3192); o_f_codegen_wl(_ba3192, rt_str_lit("  %fails = alloca i64\n")); rt_unborrow(_ba3192); });
-    ({ struct o_s_codegen_G* _ba3193 = g; rt_borrow_mut(_ba3193); o_f_codegen_wl(_ba3193, rt_str_lit("  store i64 0, ptr %fails\n")); rt_unborrow(_ba3193); });
+    ({ struct o_s_codegen_G* _ba3203 = g; rt_borrow_mut(_ba3203); o_f_codegen_wl(_ba3203, rt_str_lit("  %fails = alloca i64\n")); rt_unborrow(_ba3203); });
+    ({ struct o_s_codegen_G* _ba3204 = g; rt_borrow_mut(_ba3204); o_f_codegen_wl(_ba3204, rt_str_lit("  store i64 0, ptr %fails\n")); rt_unborrow(_ba3204); });
     i = 0LL;
     while ((i < (g->f_its).len)) {
     if ((({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_nk }; ((int64_t (*)(void*, struct o_en_parser_Node*))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node); }) == 24LL)) {
-    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_s_parser_NList* typarams = (*_ms).u.v28.f_typarams; struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name; int ex = (*_ms).u.v28.f_ex;     if (((((((!ex) && (recv == 0)) && (typarams == 0)) && (rt_len(name) > 5LL)) && (rt_streq(rt_substr(name, 0LL, 5LL), rt_str_lit("test_")))) && ((rt_len(g->f_only) == 0LL) || (rt_streq(({ OxlStr __rc; struct o_s_codegen_G* _ba3194 = g; rt_borrow_read(_ba3194); __rc = o_f_codegen_it_pkg(_ba3194, i); rt_unborrow(_ba3194); __rc; }), g->f_only))))) {
+    ({ struct o_en_parser_Node* _ms = (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_node; if ((*_ms).tag == 28) { struct o_s_parser_NList* typarams = (*_ms).u.v28.f_typarams; struct o_en_parser_Node* recv = (*_ms).u.v28.f_recv; OxlStr name = (*_ms).u.v28.f_name; int ex = (*_ms).u.v28.f_ex;     if (((((((!ex) && (recv == 0)) && (typarams == 0)) && (rt_len(name) > 5LL)) && (rt_streq(rt_substr(name, 0LL, 5LL), rt_str_lit("test_")))) && ((rt_len(g->f_only) == 0LL) || (rt_streq(({ OxlStr __rc; struct o_s_codegen_G* _ba3205 = g; rt_borrow_read(_ba3205); __rc = o_f_codegen_it_pkg(_ba3205, i); rt_unborrow(_ba3205); __rc; }), g->f_only))))) {
     OxlStr qn = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_qname }; ((OxlStr (*)(void*, OxlStr, OxlStr))_fv.fp)(_fv.env, (*({ RtSlice _ms = g->f_its; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_It*)_ms.ptr + _mi; })).f_mod, name); });
     OxlStr cn = o_f_codegen_cname(qn);
     OxlStr tn = rt_strcat(rt_str_lit("o_test_"), cn);
-    ({ int64_t __rc; struct o_s_codegen_G* _ba3195 = g; rt_borrow_mut(_ba3195); __rc = o_f_codegen_lunit(_ba3195, 3LL, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("define ptr @"), tn), rt_str_lit("(ptr %_e) {\n  call void @o_f_")), cn), rt_str_lit("()\n  ret ptr null\n}\n")), tn); rt_unborrow(_ba3195); __rc; });
-    OxlStr sc = ({ OxlStr __rc; struct o_s_codegen_G* _ba3196 = g; rt_borrow_mut(_ba3196); __rc = o_f_codegen_lscope_alloc(_ba3196, g->f_scopen); rt_unborrow(_ba3196); __rc; });
+    ({ int64_t __rc; struct o_s_codegen_G* _ba3206 = g; rt_borrow_mut(_ba3206); __rc = o_f_codegen_lunit(_ba3206, 3LL, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("define ptr @"), tn), rt_str_lit("(ptr %_e) {\n  call void @o_f_")), cn), rt_str_lit("()\n  ret ptr null\n}\n")), tn); rt_unborrow(_ba3206); __rc; });
+    OxlStr sc = ({ OxlStr __rc; struct o_s_codegen_G* _ba3207 = g; rt_borrow_mut(_ba3207); __rc = o_f_codegen_lscope_alloc(_ba3207, g->f_scopen); rt_unborrow(_ba3207); __rc; });
     g->f_scopen = ((int64_t)((uint64_t)(g->f_scopen) + (uint64_t)(1LL)));
-    ({ struct o_s_codegen_G* _ba3197 = g; rt_borrow_mut(_ba3197); o_f_codegen_lcallrtv(_ba3197, rt_str_lit("rt_scope_enter"), rt_strcat(rt_str_lit("ptr "), sc)); rt_unborrow(_ba3197); });
+    ({ struct o_s_codegen_G* _ba3208 = g; rt_borrow_mut(_ba3208); o_f_codegen_lcallrtv(_ba3208, rt_str_lit("rt_scope_enter"), rt_strcat(rt_str_lit("ptr "), sc)); rt_unborrow(_ba3208); });
     if (({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_sl_has }; ((int (*)(void*, struct o_s_check_SList*, OxlStr))_fv.fp)(_fv.env, g->f_ck->f_susp, qn); })) {
-    OxlStr rt = ({ OxlStr __rc; struct o_s_codegen_G* _ba3198 = g; rt_borrow_mut(_ba3198); __rc = o_f_codegen_ltask_new(_ba3198, qn, sc); rt_unborrow(_ba3198); __rc; });
-    ({ OxlStr __rc; struct o_s_codegen_G* _ba3199 = g; rt_borrow_mut(_ba3199); __rc = o_f_codegen_lcallrt(_ba3199, rt_str_lit("i32"), rt_str_lit("rt_run_root"), rt_strcat(rt_str_lit("ptr "), rt)); rt_unborrow(_ba3199); __rc; });
+    OxlStr rt = ({ OxlStr __rc; struct o_s_codegen_G* _ba3209 = g; rt_borrow_mut(_ba3209); __rc = o_f_codegen_ltask_new(_ba3209, qn, sc); rt_unborrow(_ba3209); __rc; });
+    ({ OxlStr __rc; struct o_s_codegen_G* _ba3210 = g; rt_borrow_mut(_ba3210); __rc = o_f_codegen_lcallrt(_ba3210, rt_str_lit("i32"), rt_str_lit("rt_run_root"), rt_strcat(rt_str_lit("ptr "), rt)); rt_unborrow(_ba3210); __rc; });
     } else {
-    ({ struct o_s_codegen_G* _ba3200 = g; rt_borrow_mut(_ba3200); o_f_codegen_lcallrtv(_ba3200, rt_str_lit("rt_spawn"), rt_strcat(rt_strcat(rt_str_lit("ptr @"), tn), rt_str_lit(", ptr null"))); rt_unborrow(_ba3200); });
+    ({ struct o_s_codegen_G* _ba3211 = g; rt_borrow_mut(_ba3211); o_f_codegen_lcallrtv(_ba3211, rt_str_lit("rt_spawn"), rt_strcat(rt_strcat(rt_str_lit("ptr @"), tn), rt_str_lit(", ptr null"))); rt_unborrow(_ba3211); });
     }
-    OxlStr e = ({ OxlStr __rc; struct o_s_codegen_G* _ba3201 = g; rt_borrow_mut(_ba3201); __rc = o_f_codegen_lcallrt(_ba3201, rt_str_lit("i32"), rt_str_lit("rt_scope_try"), rt_strcat(rt_str_lit("ptr "), sc)); rt_unborrow(_ba3201); __rc; });
-    OxlStr nmop = ({ OxlStr __rc; struct o_s_codegen_G* _ba3202 = g; rt_borrow_mut(_ba3202); __rc = o_f_codegen_lstr_op(_ba3202, rt_strcat(rt_strcat(rt_str_lit("  "), name), rt_str_lit(" ... "))); rt_unborrow(_ba3202); __rc; });
-    OxlStr nm = ({ OxlStr __rc; struct o_s_codegen_G* _ba3203 = g; rt_borrow_mut(_ba3203); __rc = o_f_codegen_lcallrt(_ba3203, rt_str_lit("%OxlStr"), rt_str_lit("rt_str_lit"), rt_strcat(rt_str_lit("ptr "), nmop)); rt_unborrow(_ba3203); __rc; });
-    ({ struct o_s_codegen_G* _ba3204 = g; rt_borrow_mut(_ba3204); o_f_codegen_lcallrtv(_ba3204, rt_str_lit("rt_print_str"), rt_strcat(rt_str_lit("%OxlStr "), nm)); rt_unborrow(_ba3204); });
-    OxlStr ok = ({ OxlStr __rc; struct o_s_codegen_G* _ba3205 = g; rt_borrow_mut(_ba3205); __rc = o_f_codegen_lreg(_ba3205); rt_unborrow(_ba3205); __rc; });
-    ({ struct o_s_codegen_G* _ba3206 = g; rt_borrow_mut(_ba3206); o_f_codegen_lw(_ba3206, rt_strcat(rt_strcat(rt_strcat(ok, rt_str_lit(" = icmp eq i32 ")), e), rt_str_lit(", 0"))); rt_unborrow(_ba3206); });
-    OxlStr soop = ({ OxlStr __rc; struct o_s_codegen_G* _ba3207 = g; rt_borrow_mut(_ba3207); __rc = o_f_codegen_lstr_op(_ba3207, rt_str_lit("ok")); rt_unborrow(_ba3207); __rc; });
-    OxlStr so = ({ OxlStr __rc; struct o_s_codegen_G* _ba3208 = g; rt_borrow_mut(_ba3208); __rc = o_f_codegen_lcallrt(_ba3208, rt_str_lit("%OxlStr"), rt_str_lit("rt_str_lit"), rt_strcat(rt_str_lit("ptr "), soop)); rt_unborrow(_ba3208); __rc; });
-    OxlStr sfop = ({ OxlStr __rc; struct o_s_codegen_G* _ba3209 = g; rt_borrow_mut(_ba3209); __rc = o_f_codegen_lstr_op(_ba3209, rt_str_lit("FAIL")); rt_unborrow(_ba3209); __rc; });
-    OxlStr sf = ({ OxlStr __rc; struct o_s_codegen_G* _ba3210 = g; rt_borrow_mut(_ba3210); __rc = o_f_codegen_lcallrt(_ba3210, rt_str_lit("%OxlStr"), rt_str_lit("rt_str_lit"), rt_strcat(rt_str_lit("ptr "), sfop)); rt_unborrow(_ba3210); __rc; });
-    OxlStr sel = ({ OxlStr __rc; struct o_s_codegen_G* _ba3211 = g; rt_borrow_mut(_ba3211); __rc = o_f_codegen_lreg(_ba3211); rt_unborrow(_ba3211); __rc; });
-    ({ struct o_s_codegen_G* _ba3212 = g; rt_borrow_mut(_ba3212); o_f_codegen_lw(_ba3212, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(sel, rt_str_lit(" = select i1 ")), ok), rt_str_lit(", %OxlStr ")), so), rt_str_lit(", %OxlStr ")), sf)); rt_unborrow(_ba3212); });
-    ({ struct o_s_codegen_G* _ba3213 = g; rt_borrow_mut(_ba3213); o_f_codegen_lcallrtv(_ba3213, rt_str_lit("rt_println_str"), rt_strcat(rt_str_lit("%OxlStr "), sel)); rt_unborrow(_ba3213); });
-    OxlStr z = ({ OxlStr __rc; struct o_s_codegen_G* _ba3214 = g; rt_borrow_mut(_ba3214); __rc = o_f_codegen_lreg(_ba3214); rt_unborrow(_ba3214); __rc; });
-    ({ struct o_s_codegen_G* _ba3215 = g; rt_borrow_mut(_ba3215); o_f_codegen_lw(_ba3215, rt_strcat(rt_strcat(rt_strcat(z, rt_str_lit(" = icmp ne i32 ")), e), rt_str_lit(", 0"))); rt_unborrow(_ba3215); });
-    OxlStr z64 = ({ OxlStr __rc; struct o_s_codegen_G* _ba3216 = g; rt_borrow_mut(_ba3216); __rc = o_f_codegen_lreg(_ba3216); rt_unborrow(_ba3216); __rc; });
-    ({ struct o_s_codegen_G* _ba3217 = g; rt_borrow_mut(_ba3217); o_f_codegen_lw(_ba3217, rt_strcat(rt_strcat(rt_strcat(z64, rt_str_lit(" = zext i1 ")), z), rt_str_lit(" to i64"))); rt_unborrow(_ba3217); });
-    OxlStr fv = ({ OxlStr __rc; struct o_s_codegen_G* _ba3218 = g; rt_borrow_mut(_ba3218); __rc = o_f_codegen_lload(_ba3218, rt_str_lit("i64"), rt_str_lit("%fails")); rt_unborrow(_ba3218); __rc; });
-    OxlStr fv2 = ({ OxlStr __rc; struct o_s_codegen_G* _ba3219 = g; rt_borrow_mut(_ba3219); __rc = o_f_codegen_lreg(_ba3219); rt_unborrow(_ba3219); __rc; });
-    ({ struct o_s_codegen_G* _ba3220 = g; rt_borrow_mut(_ba3220); o_f_codegen_lw(_ba3220, rt_strcat(rt_strcat(rt_strcat(rt_strcat(fv2, rt_str_lit(" = add i64 ")), fv), rt_str_lit(", ")), z64)); rt_unborrow(_ba3220); });
-    ({ struct o_s_codegen_G* _ba3221 = g; rt_borrow_mut(_ba3221); o_f_codegen_lstore(_ba3221, rt_str_lit("i64"), fv2, rt_str_lit("%fails")); rt_unborrow(_ba3221); });
+    OxlStr e = ({ OxlStr __rc; struct o_s_codegen_G* _ba3212 = g; rt_borrow_mut(_ba3212); __rc = o_f_codegen_lcallrt(_ba3212, rt_str_lit("i32"), rt_str_lit("rt_scope_try"), rt_strcat(rt_str_lit("ptr "), sc)); rt_unborrow(_ba3212); __rc; });
+    OxlStr nmop = ({ OxlStr __rc; struct o_s_codegen_G* _ba3213 = g; rt_borrow_mut(_ba3213); __rc = o_f_codegen_lstr_op(_ba3213, rt_strcat(rt_strcat(rt_str_lit("  "), name), rt_str_lit(" ... "))); rt_unborrow(_ba3213); __rc; });
+    OxlStr nm = ({ OxlStr __rc; struct o_s_codegen_G* _ba3214 = g; rt_borrow_mut(_ba3214); __rc = o_f_codegen_lcallrt(_ba3214, rt_str_lit("%OxlStr"), rt_str_lit("rt_str_lit"), rt_strcat(rt_str_lit("ptr "), nmop)); rt_unborrow(_ba3214); __rc; });
+    ({ struct o_s_codegen_G* _ba3215 = g; rt_borrow_mut(_ba3215); o_f_codegen_lcallrtv(_ba3215, rt_str_lit("rt_print_str"), rt_strcat(rt_str_lit("%OxlStr "), nm)); rt_unborrow(_ba3215); });
+    OxlStr ok = ({ OxlStr __rc; struct o_s_codegen_G* _ba3216 = g; rt_borrow_mut(_ba3216); __rc = o_f_codegen_lreg(_ba3216); rt_unborrow(_ba3216); __rc; });
+    ({ struct o_s_codegen_G* _ba3217 = g; rt_borrow_mut(_ba3217); o_f_codegen_lw(_ba3217, rt_strcat(rt_strcat(rt_strcat(ok, rt_str_lit(" = icmp eq i32 ")), e), rt_str_lit(", 0"))); rt_unborrow(_ba3217); });
+    OxlStr soop = ({ OxlStr __rc; struct o_s_codegen_G* _ba3218 = g; rt_borrow_mut(_ba3218); __rc = o_f_codegen_lstr_op(_ba3218, rt_str_lit("ok")); rt_unborrow(_ba3218); __rc; });
+    OxlStr so = ({ OxlStr __rc; struct o_s_codegen_G* _ba3219 = g; rt_borrow_mut(_ba3219); __rc = o_f_codegen_lcallrt(_ba3219, rt_str_lit("%OxlStr"), rt_str_lit("rt_str_lit"), rt_strcat(rt_str_lit("ptr "), soop)); rt_unborrow(_ba3219); __rc; });
+    OxlStr sfop = ({ OxlStr __rc; struct o_s_codegen_G* _ba3220 = g; rt_borrow_mut(_ba3220); __rc = o_f_codegen_lstr_op(_ba3220, rt_str_lit("FAIL")); rt_unborrow(_ba3220); __rc; });
+    OxlStr sf = ({ OxlStr __rc; struct o_s_codegen_G* _ba3221 = g; rt_borrow_mut(_ba3221); __rc = o_f_codegen_lcallrt(_ba3221, rt_str_lit("%OxlStr"), rt_str_lit("rt_str_lit"), rt_strcat(rt_str_lit("ptr "), sfop)); rt_unborrow(_ba3221); __rc; });
+    OxlStr sel = ({ OxlStr __rc; struct o_s_codegen_G* _ba3222 = g; rt_borrow_mut(_ba3222); __rc = o_f_codegen_lreg(_ba3222); rt_unborrow(_ba3222); __rc; });
+    ({ struct o_s_codegen_G* _ba3223 = g; rt_borrow_mut(_ba3223); o_f_codegen_lw(_ba3223, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(sel, rt_str_lit(" = select i1 ")), ok), rt_str_lit(", %OxlStr ")), so), rt_str_lit(", %OxlStr ")), sf)); rt_unborrow(_ba3223); });
+    ({ struct o_s_codegen_G* _ba3224 = g; rt_borrow_mut(_ba3224); o_f_codegen_lcallrtv(_ba3224, rt_str_lit("rt_println_str"), rt_strcat(rt_str_lit("%OxlStr "), sel)); rt_unborrow(_ba3224); });
+    OxlStr z = ({ OxlStr __rc; struct o_s_codegen_G* _ba3225 = g; rt_borrow_mut(_ba3225); __rc = o_f_codegen_lreg(_ba3225); rt_unborrow(_ba3225); __rc; });
+    ({ struct o_s_codegen_G* _ba3226 = g; rt_borrow_mut(_ba3226); o_f_codegen_lw(_ba3226, rt_strcat(rt_strcat(rt_strcat(z, rt_str_lit(" = icmp ne i32 ")), e), rt_str_lit(", 0"))); rt_unborrow(_ba3226); });
+    OxlStr z64 = ({ OxlStr __rc; struct o_s_codegen_G* _ba3227 = g; rt_borrow_mut(_ba3227); __rc = o_f_codegen_lreg(_ba3227); rt_unborrow(_ba3227); __rc; });
+    ({ struct o_s_codegen_G* _ba3228 = g; rt_borrow_mut(_ba3228); o_f_codegen_lw(_ba3228, rt_strcat(rt_strcat(rt_strcat(z64, rt_str_lit(" = zext i1 ")), z), rt_str_lit(" to i64"))); rt_unborrow(_ba3228); });
+    OxlStr fv = ({ OxlStr __rc; struct o_s_codegen_G* _ba3229 = g; rt_borrow_mut(_ba3229); __rc = o_f_codegen_lload(_ba3229, rt_str_lit("i64"), rt_str_lit("%fails")); rt_unborrow(_ba3229); __rc; });
+    OxlStr fv2 = ({ OxlStr __rc; struct o_s_codegen_G* _ba3230 = g; rt_borrow_mut(_ba3230); __rc = o_f_codegen_lreg(_ba3230); rt_unborrow(_ba3230); __rc; });
+    ({ struct o_s_codegen_G* _ba3231 = g; rt_borrow_mut(_ba3231); o_f_codegen_lw(_ba3231, rt_strcat(rt_strcat(rt_strcat(rt_strcat(fv2, rt_str_lit(" = add i64 ")), fv), rt_str_lit(", ")), z64)); rt_unborrow(_ba3231); });
+    ({ struct o_s_codegen_G* _ba3232 = g; rt_borrow_mut(_ba3232); o_f_codegen_lstore(_ba3232, rt_str_lit("i64"), fv2, rt_str_lit("%fails")); rt_unborrow(_ba3232); });
     }
 } else { } });
     }
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
-    OxlStr fv = ({ OxlStr __rc; struct o_s_codegen_G* _ba3222 = g; rt_borrow_mut(_ba3222); __rc = o_f_codegen_lload(_ba3222, rt_str_lit("i64"), rt_str_lit("%fails")); rt_unborrow(_ba3222); __rc; });
-    OxlStr nz = ({ OxlStr __rc; struct o_s_codegen_G* _ba3223 = g; rt_borrow_mut(_ba3223); __rc = o_f_codegen_lreg(_ba3223); rt_unborrow(_ba3223); __rc; });
-    ({ struct o_s_codegen_G* _ba3224 = g; rt_borrow_mut(_ba3224); o_f_codegen_lw(_ba3224, rt_strcat(rt_strcat(rt_strcat(nz, rt_str_lit(" = icmp ne i64 ")), fv), rt_str_lit(", 0"))); rt_unborrow(_ba3224); });
-    OxlStr a = ({ OxlStr __rc; struct o_s_codegen_G* _ba3225 = g; rt_borrow_mut(_ba3225); __rc = o_f_codegen_llab(_ba3225); rt_unborrow(_ba3225); __rc; });
-    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_G* _ba3226 = g; rt_borrow_mut(_ba3226); __rc = o_f_codegen_llab(_ba3226); rt_unborrow(_ba3226); __rc; });
-    ({ struct o_s_codegen_G* _ba3227 = g; rt_borrow_mut(_ba3227); o_f_codegen_lt(_ba3227, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("br i1 "), nz), rt_str_lit(", label %")), a), rt_str_lit(", label %")), b)); rt_unborrow(_ba3227); });
-    ({ struct o_s_codegen_G* _ba3228 = g; rt_borrow_mut(_ba3228); o_f_codegen_llb(_ba3228, a); rt_unborrow(_ba3228); });
-    ({ struct o_s_codegen_G* _ba3229 = g; rt_borrow_mut(_ba3229); o_f_codegen_lcallrtv(_ba3229, rt_str_lit("rt_exit"), rt_str_lit("i64 1")); rt_unborrow(_ba3229); });
-    ({ struct o_s_codegen_G* _ba3230 = g; rt_borrow_mut(_ba3230); o_f_codegen_lt(_ba3230, rt_str_lit("unreachable")); rt_unborrow(_ba3230); });
-    ({ struct o_s_codegen_G* _ba3231 = g; rt_borrow_mut(_ba3231); o_f_codegen_llb(_ba3231, b); rt_unborrow(_ba3231); });
+    OxlStr fv = ({ OxlStr __rc; struct o_s_codegen_G* _ba3233 = g; rt_borrow_mut(_ba3233); __rc = o_f_codegen_lload(_ba3233, rt_str_lit("i64"), rt_str_lit("%fails")); rt_unborrow(_ba3233); __rc; });
+    OxlStr nz = ({ OxlStr __rc; struct o_s_codegen_G* _ba3234 = g; rt_borrow_mut(_ba3234); __rc = o_f_codegen_lreg(_ba3234); rt_unborrow(_ba3234); __rc; });
+    ({ struct o_s_codegen_G* _ba3235 = g; rt_borrow_mut(_ba3235); o_f_codegen_lw(_ba3235, rt_strcat(rt_strcat(rt_strcat(nz, rt_str_lit(" = icmp ne i64 ")), fv), rt_str_lit(", 0"))); rt_unborrow(_ba3235); });
+    OxlStr a = ({ OxlStr __rc; struct o_s_codegen_G* _ba3236 = g; rt_borrow_mut(_ba3236); __rc = o_f_codegen_llab(_ba3236); rt_unborrow(_ba3236); __rc; });
+    OxlStr b = ({ OxlStr __rc; struct o_s_codegen_G* _ba3237 = g; rt_borrow_mut(_ba3237); __rc = o_f_codegen_llab(_ba3237); rt_unborrow(_ba3237); __rc; });
+    ({ struct o_s_codegen_G* _ba3238 = g; rt_borrow_mut(_ba3238); o_f_codegen_lt(_ba3238, rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_strcat(rt_str_lit("br i1 "), nz), rt_str_lit(", label %")), a), rt_str_lit(", label %")), b)); rt_unborrow(_ba3238); });
+    ({ struct o_s_codegen_G* _ba3239 = g; rt_borrow_mut(_ba3239); o_f_codegen_llb(_ba3239, a); rt_unborrow(_ba3239); });
+    ({ struct o_s_codegen_G* _ba3240 = g; rt_borrow_mut(_ba3240); o_f_codegen_lcallrtv(_ba3240, rt_str_lit("rt_exit"), rt_str_lit("i64 1")); rt_unborrow(_ba3240); });
+    ({ struct o_s_codegen_G* _ba3241 = g; rt_borrow_mut(_ba3241); o_f_codegen_lt(_ba3241, rt_str_lit("unreachable")); rt_unborrow(_ba3241); });
+    ({ struct o_s_codegen_G* _ba3242 = g; rt_borrow_mut(_ba3242); o_f_codegen_llb(_ba3242, b); rt_unborrow(_ba3242); });
     }
     if (((g->f_testm == 0LL) && (g->f_maink == 1LL))) {
-    OxlStr rt = ({ OxlStr __rc; struct o_s_codegen_G* _ba3232 = g; rt_borrow_mut(_ba3232); __rc = o_f_codegen_ltask_new(_ba3232, rt_str_lit("main"), rt_str_lit("")); rt_unborrow(_ba3232); __rc; });
-    ({ OxlStr __rc; struct o_s_codegen_G* _ba3233 = g; rt_borrow_mut(_ba3233); __rc = o_f_codegen_lcallrt(_ba3233, rt_str_lit("i32"), rt_str_lit("rt_run_root"), rt_strcat(rt_str_lit("ptr "), rt)); rt_unborrow(_ba3233); __rc; });
+    OxlStr rt = ({ OxlStr __rc; struct o_s_codegen_G* _ba3243 = g; rt_borrow_mut(_ba3243); __rc = o_f_codegen_ltask_new(_ba3243, rt_str_lit("main"), rt_str_lit("")); rt_unborrow(_ba3243); __rc; });
+    ({ OxlStr __rc; struct o_s_codegen_G* _ba3244 = g; rt_borrow_mut(_ba3244); __rc = o_f_codegen_lcallrt(_ba3244, rt_str_lit("i32"), rt_str_lit("rt_run_root"), rt_strcat(rt_str_lit("ptr "), rt)); rt_unborrow(_ba3244); __rc; });
     }
     if (((g->f_testm == 0LL) && (g->f_maink == 2LL))) {
-    ({ struct o_s_codegen_G* _ba3234 = g; rt_borrow_mut(_ba3234); o_f_codegen_lcallv(_ba3234, rt_str_lit("@o_f_main"), rt_str_lit("")); rt_unborrow(_ba3234); });
+    ({ struct o_s_codegen_G* _ba3245 = g; rt_borrow_mut(_ba3245); o_f_codegen_lcallv(_ba3245, rt_str_lit("@o_f_main"), rt_str_lit("")); rt_unborrow(_ba3245); });
     }
-    ({ struct o_s_codegen_G* _ba3235 = g; rt_borrow_mut(_ba3235); o_f_codegen_lenv_pop(_ba3235); rt_unborrow(_ba3235); });
-    ({ struct o_s_codegen_G* _ba3236 = g; rt_borrow_mut(_ba3236); o_f_codegen_lt(_ba3236, rt_str_lit("ret void")); rt_unborrow(_ba3236); });
-    (*({ RtSlice _ms = g->f_w; int64_t _mi = aidx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })) = ({ OxlStr __rc; struct o_s_codegen_G* _ba3237 = g; rt_borrow_mut(_ba3237); __rc = o_f_codegen_lall_drain(_ba3237); rt_unborrow(_ba3237); __rc; });
-    ({ struct o_s_codegen_G* _ba3238 = g; rt_borrow_mut(_ba3238); o_f_codegen_wln(_ba3238, rt_str_lit("}\n")); rt_unborrow(_ba3238); });
-    ({ struct o_s_codegen_G* _ba3239 = g; rt_borrow_mut(_ba3239); o_f_codegen_wpop(_ba3239); rt_unborrow(_ba3239); });
+    ({ struct o_s_codegen_G* _ba3246 = g; rt_borrow_mut(_ba3246); o_f_codegen_lenv_pop(_ba3246); rt_unborrow(_ba3246); });
+    ({ struct o_s_codegen_G* _ba3247 = g; rt_borrow_mut(_ba3247); o_f_codegen_lt(_ba3247, rt_str_lit("ret void")); rt_unborrow(_ba3247); });
+    (*({ RtSlice _ms = g->f_w; int64_t _mi = aidx; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })) = ({ OxlStr __rc; struct o_s_codegen_G* _ba3248 = g; rt_borrow_mut(_ba3248); __rc = o_f_codegen_lall_drain(_ba3248); rt_unborrow(_ba3248); __rc; });
+    ({ struct o_s_codegen_G* _ba3249 = g; rt_borrow_mut(_ba3249); o_f_codegen_wln(_ba3249, rt_str_lit("}\n")); rt_unborrow(_ba3249); });
+    ({ struct o_s_codegen_G* _ba3250 = g; rt_borrow_mut(_ba3250); o_f_codegen_wpop(_ba3250); rt_unborrow(_ba3250); });
     OxlStr main_txt = o_f_codegen_wjoin(g->f_wlast);
     g->f_live = rt_mkslice((g->f_units).len, sizeof(int64_t));
     RtSlice work = rt_mkslice(0LL, sizeof(int64_t));
     g->f_uhits = rt_mkslice(0LL, sizeof(int64_t));
-    ({ struct o_s_codegen_G* _ba3240 = g; rt_borrow_mut(_ba3240); o_f_codegen_gscan(_ba3240, main_txt); rt_unborrow(_ba3240); });
+    ({ struct o_s_codegen_G* _ba3251 = g; rt_borrow_mut(_ba3251); o_f_codegen_gscan(_ba3251, main_txt); rt_unborrow(_ba3251); });
     i = 0LL;
     while ((i < (g->f_head).len)) {
-    ({ struct o_s_codegen_G* _ba3241 = g; rt_borrow_mut(_ba3241); o_f_codegen_gscan(_ba3241, (*({ RtSlice _ms = g->f_head; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))); rt_unborrow(_ba3241); });
+    ({ struct o_s_codegen_G* _ba3252 = g; rt_borrow_mut(_ba3252); o_f_codegen_gscan(_ba3252, (*({ RtSlice _ms = g->f_head; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))); rt_unborrow(_ba3252); });
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     int64_t j = 0LL;
@@ -55687,8 +55796,8 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     int64_t t = (*({ RtSlice _ms = work; int64_t _mi = ((int64_t)((uint64_t)((work).len) - (uint64_t)(1LL))); if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
     work = ({ RtSlice _ms = work; int64_t _ma = 0LL; int64_t _mb = ((int64_t)((uint64_t)((work).len) - (uint64_t)(1LL))); if (_ma < 0 || _mb < _ma || _mb > _ms.len) rt_trap(10); (RtSlice){ (int64_t*)_ms.ptr + _ma, _mb - _ma, _ms.cap - _ma, _ms.heap, _ms.base }; });
     g->f_uhits = rt_mkslice(0LL, sizeof(int64_t));
-    OxlStr utxt = ({ OxlStr __rc; struct o_s_codegen_G* _ba3242 = g; rt_borrow_mut(_ba3242); __rc = o_f_codegen_lband_at(_ba3242, (*({ RtSlice _ms = g->f_lub; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_codegen_LB*)_ms.ptr + _mi; })).f_band, (*({ RtSlice _ms = g->f_lub; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_codegen_LB*)_ms.ptr + _mi; })).f_idx); rt_unborrow(_ba3242); __rc; });
-    ({ struct o_s_codegen_G* _ba3243 = g; rt_borrow_mut(_ba3243); o_f_codegen_gscan(_ba3243, utxt); rt_unborrow(_ba3243); });
+    OxlStr utxt = ({ OxlStr __rc; struct o_s_codegen_G* _ba3253 = g; rt_borrow_mut(_ba3253); __rc = o_f_codegen_lband_at(_ba3253, (*({ RtSlice _ms = g->f_lub; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_codegen_LB*)_ms.ptr + _mi; })).f_band, (*({ RtSlice _ms = g->f_lub; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_codegen_LB*)_ms.ptr + _mi; })).f_idx); rt_unborrow(_ba3253); __rc; });
+    ({ struct o_s_codegen_G* _ba3254 = g; rt_borrow_mut(_ba3254); o_f_codegen_gscan(_ba3254, utxt); rt_unborrow(_ba3254); });
     j = 0LL;
     while ((j < (g->f_uhits).len)) {
     int64_t h = (*({ RtSlice _ms = g->f_uhits; int64_t _mi = j; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (int64_t*)_ms.ptr + _mi; }));
@@ -55711,27 +55820,27 @@ OxlStr o_f_codegen_emit_llvm(struct o_s_check_CkRes* r, int64_t testm, int64_t a
     if ((g->f_ltsd == 1LL)) {
     parts = ({ OxlStr _pv = rt_str_lit("@tls_scope = external thread_local global ptr\n"); rt_slice_push(parts, sizeof(OxlStr), &_pv); });
     }
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3244 = g; rt_borrow_mut(_ba3244); __rc = o_f_codegen_lout_band(_ba3244, 0LL); rt_unborrow(_ba3244); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3245 = g; rt_borrow_mut(_ba3245); __rc = o_f_codegen_lout_band(_ba3245, 1LL); rt_unborrow(_ba3245); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3246 = g; rt_borrow_mut(_ba3246); __rc = o_f_codegen_lout_band(_ba3246, 2LL); rt_unborrow(_ba3246); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3255 = g; rt_borrow_mut(_ba3255); __rc = o_f_codegen_lout_band(_ba3255, 0LL); rt_unborrow(_ba3255); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3256 = g; rt_borrow_mut(_ba3256); __rc = o_f_codegen_lout_band(_ba3256, 1LL); rt_unborrow(_ba3256); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3257 = g; rt_borrow_mut(_ba3257); __rc = o_f_codegen_lout_band(_ba3257, 2LL); rt_unborrow(_ba3257); __rc; }));
     i = 0LL;
     while ((i < (g->f_head).len)) {
     parts = ({ OxlStr _pv = (*({ RtSlice _ms = g->f_head; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })); rt_slice_push(parts, sizeof(OxlStr), &_pv); });
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3247 = g; rt_borrow_mut(_ba3247); __rc = o_f_codegen_lout_band(_ba3247, 13LL); rt_unborrow(_ba3247); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3248 = g; rt_borrow_mut(_ba3248); __rc = o_f_codegen_lout_band(_ba3248, 14LL); rt_unborrow(_ba3248); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3258 = g; rt_borrow_mut(_ba3258); __rc = o_f_codegen_lout_band(_ba3258, 13LL); rt_unborrow(_ba3258); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3259 = g; rt_borrow_mut(_ba3259); __rc = o_f_codegen_lout_band(_ba3259, 14LL); rt_unborrow(_ba3259); __rc; }));
     parts = ({ OxlStr _pv = rt_str_lit("\n"); rt_slice_push(parts, sizeof(OxlStr), &_pv); });
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3249 = g; rt_borrow_mut(_ba3249); __rc = o_f_codegen_lout_band(_ba3249, 7LL); rt_unborrow(_ba3249); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3250 = g; rt_borrow_mut(_ba3250); __rc = o_f_codegen_lout_band(_ba3250, 9LL); rt_unborrow(_ba3250); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3251 = g; rt_borrow_mut(_ba3251); __rc = o_f_codegen_lout_band(_ba3251, 11LL); rt_unborrow(_ba3251); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3252 = g; rt_borrow_mut(_ba3252); __rc = o_f_codegen_lout_band(_ba3252, 3LL); rt_unborrow(_ba3252); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3253 = g; rt_borrow_mut(_ba3253); __rc = o_f_codegen_lout_band(_ba3253, 4LL); rt_unborrow(_ba3253); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3254 = g; rt_borrow_mut(_ba3254); __rc = o_f_codegen_lout_band(_ba3254, 8LL); rt_unborrow(_ba3254); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3255 = g; rt_borrow_mut(_ba3255); __rc = o_f_codegen_lout_band(_ba3255, 10LL); rt_unborrow(_ba3255); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3256 = g; rt_borrow_mut(_ba3256); __rc = o_f_codegen_lout_band(_ba3256, 12LL); rt_unborrow(_ba3256); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3257 = g; rt_borrow_mut(_ba3257); __rc = o_f_codegen_lout_band(_ba3257, 5LL); rt_unborrow(_ba3257); __rc; }));
-    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3258 = g; rt_borrow_mut(_ba3258); __rc = o_f_codegen_lout_band(_ba3258, 6LL); rt_unborrow(_ba3258); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3260 = g; rt_borrow_mut(_ba3260); __rc = o_f_codegen_lout_band(_ba3260, 7LL); rt_unborrow(_ba3260); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3261 = g; rt_borrow_mut(_ba3261); __rc = o_f_codegen_lout_band(_ba3261, 9LL); rt_unborrow(_ba3261); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3262 = g; rt_borrow_mut(_ba3262); __rc = o_f_codegen_lout_band(_ba3262, 11LL); rt_unborrow(_ba3262); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3263 = g; rt_borrow_mut(_ba3263); __rc = o_f_codegen_lout_band(_ba3263, 3LL); rt_unborrow(_ba3263); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3264 = g; rt_borrow_mut(_ba3264); __rc = o_f_codegen_lout_band(_ba3264, 4LL); rt_unborrow(_ba3264); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3265 = g; rt_borrow_mut(_ba3265); __rc = o_f_codegen_lout_band(_ba3265, 8LL); rt_unborrow(_ba3265); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3266 = g; rt_borrow_mut(_ba3266); __rc = o_f_codegen_lout_band(_ba3266, 10LL); rt_unborrow(_ba3266); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3267 = g; rt_borrow_mut(_ba3267); __rc = o_f_codegen_lout_band(_ba3267, 12LL); rt_unborrow(_ba3267); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3268 = g; rt_borrow_mut(_ba3268); __rc = o_f_codegen_lout_band(_ba3268, 5LL); rt_unborrow(_ba3268); __rc; }));
+    parts = o_f_codegen_band_push(parts, ({ RtSlice __rc; struct o_s_codegen_G* _ba3269 = g; rt_borrow_mut(_ba3269); __rc = o_f_codegen_lout_band(_ba3269, 6LL); rt_unborrow(_ba3269); __rc; }));
     parts = ({ OxlStr _pv = main_txt; rt_slice_push(parts, sizeof(OxlStr), &_pv); });
     rt_defer_drain_to(_dmark);
     return o_f_codegen_wjoin(parts);
@@ -57907,7 +58016,7 @@ struct o_s_native_ObjImage* o_f_x86_encode_prog(struct o_s_native_LirProg* p, st
     e->f_fixpos = rt_mkslice(0LL, sizeof(int64_t));
     e->f_fixtgt = rt_mkslice(0LL, sizeof(int64_t));
     e->f_curfn = f.f_qn;
-    ({ struct o_s_x86_Enc* _ba3259 = e; rt_borrow_mut(_ba3259); struct o_s_native_Alloc* _ba3260 = a; rt_borrow_read(_ba3260); o_f_x86_x_encode_fn(_ba3259, f, _ba3260); rt_unborrow(_ba3259); rt_unborrow(_ba3260); });
+    ({ struct o_s_x86_Enc* _ba3270 = e; rt_borrow_mut(_ba3270); struct o_s_native_Alloc* _ba3271 = a; rt_borrow_read(_ba3271); o_f_x86_x_encode_fn(_ba3270, f, _ba3271); rt_unborrow(_ba3270); rt_unborrow(_ba3271); });
     img->f_text = e->f_b;
     OxlStr sn = f.f_qn;
     if ((rt_streq(sn, rt_str_lit("main")))) {
@@ -57951,21 +58060,21 @@ struct o_s_native_ObjImage* o_f_x86_encode_prog(struct o_s_native_LirProg* p, st
     OxlStr ent = (*({ RtSlice _ms = t.f_entries; int64_t _mi = j; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }));
     RtSlice eb2 = rt_bytes_str(ent);
     if (((*({ RtSlice _ms = eb2; int64_t _mi = 0LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (uint8_t*)_ms.ptr + _mi; })) == 109LL)) {
-    ({ struct o_s_x86_Enc* _ba3261 = e; rt_borrow_mut(_ba3261); o_f_x86_eb(_ba3261, 233LL); rt_unborrow(_ba3261); });
+    ({ struct o_s_x86_Enc* _ba3272 = e; rt_borrow_mut(_ba3272); o_f_x86_eb(_ba3272, 233LL); rt_unborrow(_ba3272); });
     int64_t rp = (e->f_b).len;
-    ({ struct o_s_x86_Enc* _ba3262 = e; rt_borrow_mut(_ba3262); o_f_x86_e32s(_ba3262, 0LL); rt_unborrow(_ba3262); });
+    ({ struct o_s_x86_Enc* _ba3273 = e; rt_borrow_mut(_ba3273); o_f_x86_e32s(_ba3273, 0LL); rt_unborrow(_ba3273); });
     e->f_relocs = ({ struct o_s_native_Reloc _pv = (struct o_s_native_Reloc){ .f_off = ((int64_t)((uint64_t)(((int64_t)((uint64_t)(vtbase) + (uint64_t)(((int64_t)((uint64_t)(j) * (uint64_t)(5LL))))))) + (uint64_t)(1LL))), .f_sym = rt_substr(ent, 2LL, rt_len(ent)), .f_typ = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_r_pc32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_addend = ((int64_t)((uint64_t)(0LL) - (uint64_t)(4LL))) }; rt_slice_push(e->f_relocs, sizeof(struct o_s_native_Reloc), &_pv); });
     } else     if (((*({ RtSlice _ms = eb2; int64_t _mi = 0LL; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (uint8_t*)_ms.ptr + _mi; })) == 102LL)) {
-    ({ struct o_s_x86_Enc* _ba3263 = e; rt_borrow_mut(_ba3263); o_f_x86_eb(_ba3263, 233LL); rt_unborrow(_ba3263); });
+    ({ struct o_s_x86_Enc* _ba3274 = e; rt_borrow_mut(_ba3274); o_f_x86_eb(_ba3274, 233LL); rt_unborrow(_ba3274); });
     int64_t rp = (e->f_b).len;
-    ({ struct o_s_x86_Enc* _ba3264 = e; rt_borrow_mut(_ba3264); o_f_x86_e32s(_ba3264, 0LL); rt_unborrow(_ba3264); });
+    ({ struct o_s_x86_Enc* _ba3275 = e; rt_borrow_mut(_ba3275); o_f_x86_e32s(_ba3275, 0LL); rt_unborrow(_ba3275); });
     e->f_relocs = ({ struct o_s_native_Reloc _pv = (struct o_s_native_Reloc){ .f_off = ((int64_t)((uint64_t)(((int64_t)((uint64_t)(vtbase) + (uint64_t)(((int64_t)((uint64_t)(j) * (uint64_t)(5LL))))))) + (uint64_t)(1LL))), .f_sym = rt_strcat(rt_strcat(rt_strcat(rt_str_lit(".Lfw"), rt_itoa(i)), rt_str_lit("_")), rt_itoa(j)), .f_typ = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_r_pc32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }), .f_addend = ((int64_t)((uint64_t)(0LL) - (uint64_t)(4LL))) }; rt_slice_push(e->f_relocs, sizeof(struct o_s_native_Reloc), &_pv); });
     } else {
-    ({ struct o_s_x86_Enc* _ba3265 = e; rt_borrow_mut(_ba3265); o_f_x86_eb(_ba3265, 15LL); rt_unborrow(_ba3265); });
-    ({ struct o_s_x86_Enc* _ba3266 = e; rt_borrow_mut(_ba3266); o_f_x86_eb(_ba3266, 11LL); rt_unborrow(_ba3266); });
-    ({ struct o_s_x86_Enc* _ba3267 = e; rt_borrow_mut(_ba3267); o_f_x86_eb(_ba3267, 144LL); rt_unborrow(_ba3267); });
-    ({ struct o_s_x86_Enc* _ba3268 = e; rt_borrow_mut(_ba3268); o_f_x86_eb(_ba3268, 144LL); rt_unborrow(_ba3268); });
-    ({ struct o_s_x86_Enc* _ba3269 = e; rt_borrow_mut(_ba3269); o_f_x86_eb(_ba3269, 144LL); rt_unborrow(_ba3269); });
+    ({ struct o_s_x86_Enc* _ba3276 = e; rt_borrow_mut(_ba3276); o_f_x86_eb(_ba3276, 15LL); rt_unborrow(_ba3276); });
+    ({ struct o_s_x86_Enc* _ba3277 = e; rt_borrow_mut(_ba3277); o_f_x86_eb(_ba3277, 11LL); rt_unborrow(_ba3277); });
+    ({ struct o_s_x86_Enc* _ba3278 = e; rt_borrow_mut(_ba3278); o_f_x86_eb(_ba3278, 144LL); rt_unborrow(_ba3278); });
+    ({ struct o_s_x86_Enc* _ba3279 = e; rt_borrow_mut(_ba3279); o_f_x86_eb(_ba3279, 144LL); rt_unborrow(_ba3279); });
+    ({ struct o_s_x86_Enc* _ba3280 = e; rt_borrow_mut(_ba3280); o_f_x86_eb(_ba3280, 144LL); rt_unborrow(_ba3280); });
     }
     j = ((int64_t)((uint64_t)(j) + (uint64_t)(1LL)));
     }
@@ -57988,20 +58097,20 @@ struct o_s_native_ObjImage* o_f_x86_encode_prog(struct o_s_native_LirProg* p, st
     breg = 6LL;
     }
     }
-    ({ struct o_s_x86_Enc* _ba3270 = e; rt_borrow_mut(_ba3270); o_f_x86_eb(_ba3270, 76LL); rt_unborrow(_ba3270); });
-    ({ struct o_s_x86_Enc* _ba3271 = e; rt_borrow_mut(_ba3271); o_f_x86_eb(_ba3271, 139LL); rt_unborrow(_ba3271); });
-    ({ struct o_s_x86_Enc* _ba3272 = e; rt_borrow_mut(_ba3272); o_f_x86_eb(_ba3272, o_f_x86_modrm(1LL, 3LL, breg)); rt_unborrow(_ba3272); });
-    ({ struct o_s_x86_Enc* _ba3273 = e; rt_borrow_mut(_ba3273); o_f_x86_eb(_ba3273, 8LL); rt_unborrow(_ba3273); });
-    ({ struct o_s_x86_Enc* _ba3274 = e; rt_borrow_mut(_ba3274); o_f_x86_eb(_ba3274, 72LL); rt_unborrow(_ba3274); });
-    ({ struct o_s_x86_Enc* _ba3275 = e; rt_borrow_mut(_ba3275); o_f_x86_eb(_ba3275, 139LL); rt_unborrow(_ba3275); });
-    ({ struct o_s_x86_Enc* _ba3276 = e; rt_borrow_mut(_ba3276); o_f_x86_eb(_ba3276, o_f_x86_modrm(0LL, breg, breg)); rt_unborrow(_ba3276); });
-    ({ struct o_s_x86_Enc* _ba3277 = e; rt_borrow_mut(_ba3277); o_f_x86_eb(_ba3277, 77LL); rt_unborrow(_ba3277); });
-    ({ struct o_s_x86_Enc* _ba3278 = e; rt_borrow_mut(_ba3278); o_f_x86_eb(_ba3278, 141LL); rt_unborrow(_ba3278); });
-    ({ struct o_s_x86_Enc* _ba3279 = e; rt_borrow_mut(_ba3279); o_f_x86_eb(_ba3279, o_f_x86_modrm(2LL, 3LL, 3LL)); rt_unborrow(_ba3279); });
-    ({ struct o_s_x86_Enc* _ba3280 = e; rt_borrow_mut(_ba3280); o_f_x86_e32s(_ba3280, ((int64_t)((uint64_t)(j2) * (uint64_t)(5LL)))); rt_unborrow(_ba3280); });
-    ({ struct o_s_x86_Enc* _ba3281 = e; rt_borrow_mut(_ba3281); o_f_x86_eb(_ba3281, 65LL); rt_unborrow(_ba3281); });
-    ({ struct o_s_x86_Enc* _ba3282 = e; rt_borrow_mut(_ba3282); o_f_x86_eb(_ba3282, 255LL); rt_unborrow(_ba3282); });
-    ({ struct o_s_x86_Enc* _ba3283 = e; rt_borrow_mut(_ba3283); o_f_x86_eb(_ba3283, o_f_x86_modrm(3LL, 4LL, 3LL)); rt_unborrow(_ba3283); });
+    ({ struct o_s_x86_Enc* _ba3281 = e; rt_borrow_mut(_ba3281); o_f_x86_eb(_ba3281, 76LL); rt_unborrow(_ba3281); });
+    ({ struct o_s_x86_Enc* _ba3282 = e; rt_borrow_mut(_ba3282); o_f_x86_eb(_ba3282, 139LL); rt_unborrow(_ba3282); });
+    ({ struct o_s_x86_Enc* _ba3283 = e; rt_borrow_mut(_ba3283); o_f_x86_eb(_ba3283, o_f_x86_modrm(1LL, 3LL, breg)); rt_unborrow(_ba3283); });
+    ({ struct o_s_x86_Enc* _ba3284 = e; rt_borrow_mut(_ba3284); o_f_x86_eb(_ba3284, 8LL); rt_unborrow(_ba3284); });
+    ({ struct o_s_x86_Enc* _ba3285 = e; rt_borrow_mut(_ba3285); o_f_x86_eb(_ba3285, 72LL); rt_unborrow(_ba3285); });
+    ({ struct o_s_x86_Enc* _ba3286 = e; rt_borrow_mut(_ba3286); o_f_x86_eb(_ba3286, 139LL); rt_unborrow(_ba3286); });
+    ({ struct o_s_x86_Enc* _ba3287 = e; rt_borrow_mut(_ba3287); o_f_x86_eb(_ba3287, o_f_x86_modrm(0LL, breg, breg)); rt_unborrow(_ba3287); });
+    ({ struct o_s_x86_Enc* _ba3288 = e; rt_borrow_mut(_ba3288); o_f_x86_eb(_ba3288, 77LL); rt_unborrow(_ba3288); });
+    ({ struct o_s_x86_Enc* _ba3289 = e; rt_borrow_mut(_ba3289); o_f_x86_eb(_ba3289, 141LL); rt_unborrow(_ba3289); });
+    ({ struct o_s_x86_Enc* _ba3290 = e; rt_borrow_mut(_ba3290); o_f_x86_eb(_ba3290, o_f_x86_modrm(2LL, 3LL, 3LL)); rt_unborrow(_ba3290); });
+    ({ struct o_s_x86_Enc* _ba3291 = e; rt_borrow_mut(_ba3291); o_f_x86_e32s(_ba3291, ((int64_t)((uint64_t)(j2) * (uint64_t)(5LL)))); rt_unborrow(_ba3291); });
+    ({ struct o_s_x86_Enc* _ba3292 = e; rt_borrow_mut(_ba3292); o_f_x86_eb(_ba3292, 65LL); rt_unborrow(_ba3292); });
+    ({ struct o_s_x86_Enc* _ba3293 = e; rt_borrow_mut(_ba3293); o_f_x86_eb(_ba3293, 255LL); rt_unborrow(_ba3293); });
+    ({ struct o_s_x86_Enc* _ba3294 = e; rt_borrow_mut(_ba3294); o_f_x86_eb(_ba3294, o_f_x86_modrm(3LL, 4LL, 3LL)); rt_unborrow(_ba3294); });
     }
     j = ((int64_t)((uint64_t)(j) + (uint64_t)(1LL)));
     }
@@ -58040,7 +58149,7 @@ struct o_s_native_ObjImage* o_f_x86_encode_prog(struct o_s_native_LirProg* p, st
     }
     img->f_relocs = e->f_relocs;
     img->f_diags = e->f_diags;
-    img->f_exts = ({ RtSlice __rc; struct o_s_native_ObjImage* _ba3284 = img; rt_borrow_read(_ba3284); __rc = o_f_x86_collect_exts(_ba3284); rt_unborrow(_ba3284); __rc; });
+    img->f_exts = ({ RtSlice __rc; struct o_s_native_ObjImage* _ba3295 = img; rt_borrow_read(_ba3295); __rc = o_f_x86_collect_exts(_ba3295); rt_unborrow(_ba3295); __rc; });
     rt_defer_drain_to(_dmark);
     return img;
     rt_defer_drain_to(_dmark);
@@ -58205,8 +58314,8 @@ RtSlice o_f_x86_bound_saves(RtSlice locs, RtSlice vw) {
 void o_f_eprint(OxlStr s) {
     RtDefer *_dmark = rt_defer_mark();
     struct o_s_os_File f = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_stderr }; ((struct o_s_os_File (*)(void*))_fv.fp)(_fv.env); });
-    struct o_ret_os_File_write _r3285 = o_f_os_File_write((&f), rt_bytes_str(s));
-    int64_t e = _r3285.err;
+    struct o_ret_os_File_write _r3296 = o_f_os_File_write((&f), rt_bytes_str(s));
+    int64_t e = _r3296.err;
     if ((e != 0)) {
     rt_exit(1LL);
     }
@@ -58659,16 +58768,16 @@ int64_t o_f_write_text(OxlStr path, OxlStr data) {
 
 int64_t o_f_write_bytes(OxlStr path, RtSlice data) {
     RtDefer *_dmark = rt_defer_mark();
-    struct o_ret_os_create _r3286 = o_f_os_create(path);
-    struct o_s_os_File f = _r3286.val;
-    int64_t e = _r3286.err;
+    struct o_ret_os_create _r3297 = o_f_os_create(path);
+    struct o_s_os_File f = _r3297.val;
+    int64_t e = _r3297.err;
     if ((e != 0)) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
     }
-    struct o_ret_os_File_write _r3287 = o_f_os_File_write((&f), data);
-    int64_t n = _r3287.val;
-    int64_t we = _r3287.err;
+    struct o_ret_os_File_write _r3298 = o_f_os_File_write((&f), data);
+    int64_t n = _r3298.val;
+    int64_t we = _r3298.err;
     int64_t ce = o_f_os_File_close((&f));
     if ((((we != 0) || (n != (data).len)) || (ce != 0))) {
     rt_defer_drain_to(_dmark);
@@ -58738,9 +58847,9 @@ OxlStr o_f_pick_cc(void) {
     int64_t i = 0LL;
     while ((i < (cands).len)) {
     struct o_s_exec_Cmd probe = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, (*({ RtSlice _ms = cands; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), ver); });
-    struct o_ret_exec_Cmd_output _r3288 = o_f_exec_Cmd_output(probe);
-    struct o_s_exec_Out o = _r3288.val;
-    int64_t e = _r3288.err;
+    struct o_ret_exec_Cmd_output _r3299 = o_f_exec_Cmd_output(probe);
+    struct o_s_exec_Out o = _r3299.val;
+    int64_t e = _r3299.err;
     if (((e == 0) && (o.f_status == 0LL))) {
     rt_defer_drain_to(_dmark);
     return (*({ RtSlice _ms = cands; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }));
@@ -58800,9 +58909,9 @@ int64_t o_f_is_macos(void) {
     RtSlice ua = rt_mkslice(0LL, sizeof(OxlStr));
     ua = ({ OxlStr _pv = rt_str_lit("-s"); rt_slice_push(ua, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd un = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("uname"), ua); });
-    struct o_ret_exec_Cmd_output _r3289 = o_f_exec_Cmd_output(un);
-    struct o_s_exec_Out o = _r3289.val;
-    int64_t e = _r3289.err;
+    struct o_ret_exec_Cmd_output _r3300 = o_f_exec_Cmd_output(un);
+    struct o_s_exec_Out o = _r3300.val;
+    int64_t e = _r3300.err;
     if ((e != 0)) {
     rt_defer_drain_to(_dmark);
     return 0LL;
@@ -58960,9 +59069,9 @@ int64_t o_f_emit_and_cc(OxlStr csrc, OxlStr out, OxlStr entry) {
     }
     }
     struct o_s_exec_Cmd ccp = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, cc, args); });
-    struct o_ret_exec_Cmd_run _r3290 = o_f_exec_Cmd_run(ccp);
-    int64_t st = _r3290.val;
-    int64_t e = _r3290.err;
+    struct o_ret_exec_Cmd_run _r3301 = o_f_exec_Cmd_run(ccp);
+    int64_t st = _r3301.val;
+    int64_t e = _r3301.err;
     if (((e == 0) && (st == 0LL))) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_remove_all }; ((int64_t (*)(void*, OxlStr))_fv.fp)(_fv.env, dir); });
     rt_defer_drain_to(_dmark);
@@ -58987,9 +59096,9 @@ OxlStr o_f_pick_clang(void) {
     int64_t i = 0LL;
     while ((i < (cands).len)) {
     struct o_s_exec_Cmd probe = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, (*({ RtSlice _ms = cands; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), ver); });
-    struct o_ret_exec_Cmd_output _r3291 = o_f_exec_Cmd_output(probe);
-    struct o_s_exec_Out o = _r3291.val;
-    int64_t e = _r3291.err;
+    struct o_ret_exec_Cmd_output _r3302 = o_f_exec_Cmd_output(probe);
+    struct o_s_exec_Out o = _r3302.val;
+    int64_t e = _r3302.err;
     if ((e != 0)) {
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     continue;
@@ -59051,9 +59160,9 @@ OxlStr o_f_clang_triple(OxlStr clang, OxlStr t) {
     }
     args = ({ OxlStr _pv = rt_str_lit("-print-target-triple"); rt_slice_push(args, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd p = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, clang, args); });
-    struct o_ret_exec_Cmd_output _r3292 = o_f_exec_Cmd_output(p);
-    struct o_s_exec_Out o = _r3292.val;
-    int64_t e = _r3292.err;
+    struct o_ret_exec_Cmd_output _r3303 = o_f_exec_Cmd_output(p);
+    struct o_s_exec_Out o = _r3303.val;
+    int64_t e = _r3303.err;
     if (((e != 0) || (o.f_status != 0LL))) {
     rt_defer_drain_to(_dmark);
     return t;
@@ -59302,9 +59411,9 @@ int64_t o_f_emit_and_llvm(OxlStr llsrc, OxlStr out, OxlStr entry) {
     }
     }
     struct o_s_exec_Cmd ccp = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, clang, args); });
-    struct o_ret_exec_Cmd_run _r3293 = o_f_exec_Cmd_run(ccp);
-    int64_t st = _r3293.val;
-    int64_t e = _r3293.err;
+    struct o_ret_exec_Cmd_run _r3304 = o_f_exec_Cmd_run(ccp);
+    int64_t st = _r3304.val;
+    int64_t e = _r3304.err;
     if (((e == 0) && (st == 0LL))) {
     if ((o_f_has_flag(rt_str_lit("--emit-llvm")) == 1LL)) {
     OxlStr lout = rt_strcat(out, rt_str_lit(".ll"));
@@ -59684,9 +59793,9 @@ void o_f_cmd_run(void) {
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("node"), nc); });
-    struct o_ret_exec_Cmd_run _r3294 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3294.val;
-    int64_t e = _r3294.err;
+    struct o_ret_exec_Cmd_run _r3305 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3305.val;
+    int64_t e = _r3305.err;
     if ((e != 0)) {
     o_f_eprintln(rt_strcat(rt_str_lit("node exec failed: "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_errors_msg }; ((OxlStr (*)(void*, int64_t))_fv.fp)(_fv.env, e); })));
     }
@@ -59694,9 +59803,9 @@ void o_f_cmd_run(void) {
     rt_exit(o_f_child_code(st, e));
     }
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, out, cargs); });
-    struct o_ret_exec_Cmd_run _r3295 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3295.val;
-    int64_t e = _r3295.err;
+    struct o_ret_exec_Cmd_run _r3306 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3306.val;
+    int64_t e = _r3306.err;
     if ((e != 0)) {
     o_f_eprintln(rt_strcat(rt_str_lit("exec failed: "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_errors_msg }; ((OxlStr (*)(void*, int64_t))_fv.fp)(_fv.env, e); })));
     }
@@ -59895,9 +60004,9 @@ int64_t o_f_test_exec(OxlStr out) {
     RtSlice nargs = rt_mkslice(0LL, sizeof(OxlStr));
     nargs = ({ OxlStr _pv = out; rt_slice_push(nargs, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("node"), nargs); });
-    struct o_ret_exec_Cmd_run _r3296 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3296.val;
-    int64_t e = _r3296.err;
+    struct o_ret_exec_Cmd_run _r3307 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3307.val;
+    int64_t e = _r3307.err;
     if ((e != 0)) {
     o_f_eprintln(rt_strcat(rt_str_lit("node exec failed: "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_errors_msg }; ((OxlStr (*)(void*, int64_t))_fv.fp)(_fv.env, e); })));
     }
@@ -59905,9 +60014,9 @@ int64_t o_f_test_exec(OxlStr out) {
     return o_f_child_code(st, e);
     }
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, out, rt_mkslice(0LL, sizeof(OxlStr))); });
-    struct o_ret_exec_Cmd_run _r3297 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3297.val;
-    int64_t e = _r3297.err;
+    struct o_ret_exec_Cmd_run _r3308 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3308.val;
+    int64_t e = _r3308.err;
     rt_defer_drain_to(_dmark);
     return o_f_child_code(st, e);
     rt_defer_drain_to(_dmark);
@@ -59942,7 +60051,7 @@ void o_f_cmd_list(void) {
     o_f_eprintln(rt_strcat(rt_str_lit("error [check] not a module — no oxl.mod found above "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_native_path }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, cwd); })));
     rt_exit(1LL);
     }
-    ({ struct o_s_check_Ck* _ba3298 = ck; rt_borrow_read(_ba3298); o_f_print_build_list(_ba3298); rt_unborrow(_ba3298); });
+    ({ struct o_s_check_Ck* _ba3309 = ck; rt_borrow_read(_ba3309); o_f_print_build_list(_ba3309); rt_unborrow(_ba3309); });
     rt_defer_drain_to(_dmark);
 }
 

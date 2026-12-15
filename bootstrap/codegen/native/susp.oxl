@@ -1078,21 +1078,100 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
             pay := lx.cc_pay
             iv := lx.cc_iv
             csym := ""
-            if kind == 0 {
+            midx := -1
+            if kind == 0 || kind == 2 {
                 csym = pay
             }
             if kind == 3 {
                 csym = lrt_bname(lx, pay, args)
             }
-            if len(csym) < 3 || substr(csym, 0, 3) == "rt_" && kind != 3 {
+            if kind == 2 {
+                // iface method defer — resolve the vtab slot like
+                // lexpr_call's kind-2 block; the pair halves marshal
+                // as the env's first two words
+                match f {
+                    parser.Node.Field{obj, name} => {
+                        ot2 := ldt(lx.ck, lsub(lx, lty(lx, obj)))
+                        if ot2 >= 0 && ot2 < len(lx.ck.tyv) && lx.ck.tyv[ot2].k == check.k_iface() {
+                            ii := check.iface_ent(lx.ck, lx.ck.tyv[ot2].name)
+                            if ii >= 0 {
+                                ml2 := lx.ck.ifacesv[ii].methods
+                                midx = 0
+                                for ml2 != nil && ml2.v.n != pay {
+                                    ml2 = ml2.next
+                                    midx = midx + 1
+                                }
+                                if ml2 != nil && ml2.v.susp == 1 {
+                                    ldiag(lx, "defer of susp iface method `" + pay + "` unsupported")
+                                    return
+                                }
+                                if ml2 == nil {
+                                    midx = -1
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            if kind == 0 && check.sl_has(lx.ck.susp, pay) {
+                ldiag(lx, "defer of susp fn `" + pay + "` unsupported")
+                return
+            }
+            if kind == 0 && collections.map_has(lx.ck.fns, pay) {
+                [fxx, exx] = collections.map_get(lx.ck.fns, pay)
+                if exx == nil && lx.ck.fnsv[fxx].is_extern == 1 {
+                    // extern callee: the env marshal passes each word
+                    // verbatim, so only word-typed params carry the C
+                    // ABI — aggregates/sret need lextern_plan
+                    sigx := lx.ck.fnsv[fxx]
+                    ok := 1
+                    pl := sigx.params
+                    for pl != nil {
+                        if lw(lx.ck, pl.v) == 0 {
+                            ok = 0
+                        }
+                        pl = pl.next
+                    }
+                    if sigx.retk != 0 && lw(lx.ck, sigx.ret1) == 0 {
+                        ok = 0
+                    }
+                    if ok == 0 {
+                        ldiag(lx, "defer of extern `" + pay + "` with aggregate ABI unsupported")
+                        return
+                    }
+                    // externs spell the bare C name, never the qname
+                    d := -1
+                    i2 := 0
+                    for i2 < len(csym) {
+                        cb := substr(csym, i2, i2 + 1)
+                        if cb == "." || cb == "/" {
+                            d = i2
+                        }
+                        i2 = i2 + 1
+                    }
+                    if d >= 0 {
+                        csym = substr(csym, d + 1, len(csym))
+                    }
+                }
+            }
+            if len(csym) < 3 || kind != 0 && kind != 3 && kind != 2 {
                 ldiag(lx, "defer callee `" + pay + "` unsupported in susp fn")
                 return
             }
-            // env blob: 8-aligned fields, one per arg (+receiver first)
+            // env blob: 8-aligned fields, one per arg (+receiver or
+            // iface pair halves first)
             av := mkslice(int, 0)
             at := mkslice(int, 0)
             if iv >= 0 && kind == 0 {
                 av = push(av, iv)
+                at = push(at, check.t_unk(lx.ck))
+            }
+            if kind == 2 {
+                av = push(av, lload(lx, iv, 0, w64()))
+                at = push(at, check.t_unk(lx.ck))
+                av = push(av, lload(lx, iv, 8, w64()))
                 at = push(at, check.t_unk(lx.ck))
             }
             al := args
@@ -1134,7 +1213,7 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
             }
             tsym := lx.f.qn + "$d" + itoa(lx.ndth)
             lx.ndth = lx.ndth + 1
-            ldefer_tramp(lx, tsym, csym, at)
+            ldefer_tramp(lx, tsym, csym, at, midx)
             tg := lnewv(lx, w64())
             otg := lop(k_leag())
             otg.dst = tg
@@ -1151,8 +1230,9 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
     }
 }
 
-// thunk: (envp) -> void; loads each field and calls callee
-fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int) {
+// thunk: (envp) -> void; loads each field and calls callee. midx >= 0
+// spells an iface dispatch: env[0]=data, env[1]=vtab, then args.
+fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int, midx: int) {
     save := lx.f
     savec := lx.cur
     savef := lx.fsize
@@ -1186,7 +1266,24 @@ fn ldefer_tramp(lx: mut L, tsym: str, csym: str, at: []int) {
         off = off + lal8(lsize(lx.ck, at[i]))
         i = i + 1
     }
-    lrt(lx, csym, cv, 0)
+    if midx >= 0 {
+        oc := lop(k_callv())
+        oc.s = csym
+        oc.w = midx
+        oc.v = mkslice(int, 0)
+        oc.a = cv[1]
+        i3 := 0
+        for i3 < len(cv) {
+            if i3 != 1 {
+                oc.v = push(oc.v, cv[i3])
+            }
+            i3 = i3 + 1
+        }
+        oc.aux = 0
+        lemit(lx, oc)
+    } else {
+        lrt(lx, csym, cv, 0)
+    }
     ro := lop(k_ret())
     ro.v = mkslice(int, 0)
     lemit(lx, ro)

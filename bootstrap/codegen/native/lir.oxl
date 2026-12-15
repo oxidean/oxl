@@ -201,7 +201,10 @@ struct LirProg {
     romap: own collections.Map,
     diags: []str,
     vtabs: []LVTab, // (iface, impl) jump arrays, .text-resident
+    globals: []LGlob, // .bss data symbols — storage written by l_ginit
 }
+
+struct LGlob { name: str, size: int }
 
 // ---------- lowering state ----------
 struct L {

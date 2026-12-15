@@ -356,13 +356,18 @@ fn lty_name(lx: mut L, n: str) -> int {
             return t
         }
     }
-    if collections.map_has(lx.ck.globals, n) {
-        [gt, e] = collections.map_get(lx.ck.globals, n)
+    gn := lgname(lx, n)
+    if len(gn) > 0 {
+        [gt, e] = collections.map_get(lx.ck.globals, gn)
         return gt
     }
     // a fn name used as a value
-    if collections.map_has(lx.ck.fns, n) {
-        [fi, e] = collections.map_get(lx.ck.fns, n)
+    qn2 := check.resolve_named(lx.ck, n)
+    if !collections.map_has(lx.ck.fns, qn2) {
+        qn2 = n
+    }
+    if collections.map_has(lx.ck.fns, qn2) {
+        [fi, e] = collections.map_get(lx.ck.fns, qn2)
         sig := lx.ck.fnsv[fi]
         if sig.typarams == nil {
             r1 := sig.ret1
@@ -1828,6 +1833,20 @@ fn lexpr_str(lx: mut L, s: str) -> int {
     return a
 }
 
+// globals key resolution — decls are keyed `mod.name`; try the
+// cur_mod-qualified form (mirroring the checker's name walk) then
+// bare n for single-file compiles
+fn lgname(lx: mut L, n: str) -> str {
+    gn := check.resolve_named(lx.ck, n)
+    if collections.map_has(lx.ck.globals, gn) {
+        return gn
+    }
+    if gn != n && collections.map_has(lx.ck.globals, n) {
+        return n
+    }
+    return ""
+}
+
 fn lexpr_name(lx: mut L, n: str) -> int {
     if n == "nil" {
         return limm(lx, 0, w64())
@@ -1851,12 +1870,13 @@ fn lexpr_name(lx: mut L, n: str) -> int {
         return lslotaddr(lx, 0 - loc - 2)
     }
     // global or fn value
-    if collections.map_has(lx.ck.globals, n) {
-        [gt, e] = collections.map_get(lx.ck.globals, n)
+    gn := lgname(lx, n)
+    if len(gn) > 0 {
+        [gt, e] = collections.map_get(lx.ck.globals, gn)
         g := lnewv(lx, w64())
         o := lop(k_leag())
         o.dst = g
-        o.s = "g:" + n
+        o.s = "g:" + gn
         lemit(lx, o)
         w := lw(lx.ck, gt)
         if w > 0 && w != wf64() {
@@ -1866,6 +1886,10 @@ fn lexpr_name(lx: mut L, n: str) -> int {
             return lload(lx, g, 0, wf64())
         }
         return g
+    }
+    qn := check.resolve_named(lx.ck, n)
+    if collections.map_has(lx.ck.fns, qn) {
+        return lfnval(lx, qn)
     }
     if collections.map_has(lx.ck.fns, n) {
         return lfnval(lx, n)
@@ -2062,11 +2086,12 @@ fn laddr(lx: mut L, e: ref parser.Node) -> int {
                 ldiag(lx, "address taken of vreg local `" + n + "` — should have been slot-demoted")
                 return loc
             }
-            if collections.map_has(lx.ck.globals, n) {
+            gn2 := lgname(lx, n)
+            if len(gn2) > 0 {
                 g := lnewv(lx, w64())
                 o := lop(k_leag())
                 o.dst = g
-                o.s = "g:" + n
+                o.s = "g:" + gn2
                 lemit(lx, o)
                 return g
             }
@@ -2585,12 +2610,13 @@ fn lcallee(lx: mut L, f: ref parser.Node) -> int {
                 lx.cc_pay = ""
                 return 1
             }
-            if collections.map_has(lx.ck.globals, n) {
+            gn9 := lgname(lx, n)
+            if len(gn9) > 0 {
                 // global fn value — the pair lives at `g:<n>`
                 g9 := lnewv(lx, w64())
                 o9 := lop(k_leag())
                 o9.dst = g9
-                o9.s = "g:" + n
+                o9.s = "g:" + gn9
                 lemit(lx, o9)
                 lx.cc_iv = g9
                 lx.cc_pay = ""
@@ -2745,7 +2771,80 @@ fn lbuiltin_typearg(n: str) -> int {
     return 0
 }
 
+// enum variant constructor call `E.V(args...)` — same layout as the
+// `E.V{...}` literal: w32 tag at +0, positional payload fields at
+// their declared extents after it
+fn lvar_ctor(lx: mut L, q: str, args: ref parser.NList) -> int {
+    en := q
+    vn := q
+    p := llastdot(q)
+    if p >= 0 {
+        en = substr(q, 0, p)
+        vn = substr(q, p + 1, len(q))
+    }
+    et := check.tn(lx.ck, check.k_enum(), en)
+    vfields := levar(lx, et, vn)
+    vi := lx.evi
+    if vi < 0 {
+        vi = 0
+    }
+    es := lnewslot(lx, lsize(lx.ck, et))
+    ea := lslotaddr(lx, es)
+    lstore(lx, ea, 0, limm(lx, vi, w32()), w32())
+    al := args
+    pi := 0
+    vf2 := vfields
+    for al != nil {
+        v := lexpr(lx, al.v)
+        ft2 := check.t_unk(lx.ck)
+        if vf2 != nil {
+            ft2 = vf2.v.t
+        }
+        off := 8 + lfioff(lx.ck, vfields, pi)
+        v = lconv_if(lx, al.v, v, ft2)
+        fw2 := lw(lx.ck, ft2)
+        if fw2 == 0 {
+            v = lnil_agg(lx, al.v, lsize(lx.ck, ft2), v)
+            fa := ea
+            if off > 0 {
+                fa = lnewv(lx, w64())
+                oa := lop(k_bin())
+                oa.s = "add"
+                oa.w = w64()
+                oa.dst = fa
+                oa.a = ea
+                oa.b = limm(lx, off, w64())
+                lemit(lx, oa)
+            }
+            lcopy(lx, fa, v, lsize(lx.ck, ft2))
+        } else {
+            lstore(lx, ea, off, v, fw2)
+        }
+        pi = pi + 1
+        if vf2 != nil {
+            vf2 = vf2.next
+        }
+        al = al.next
+    }
+    return ea
+}
+
 fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
+    match f {
+        parser.Node.Field{obj, name} => {
+            // `E.V(args)` — a variant constructor, not a callable:
+            // intercept before lcallee treats the Field as an lvalue
+            cn0 := check.callee_name(f)
+            if len(cn0) > 0 {
+                q0 := check.resolve_named(lx.ck, cn0)
+                if check.enum_variant(lx.ck, q0) >= 0 {
+                    return lvar_ctor(lx, q0, args)
+                }
+            }
+        }
+        _ => {
+        }
+    }
     kind := lcallee(lx, f)
     pay := lx.cc_pay
     iv := lx.cc_iv
@@ -3048,6 +3147,20 @@ fn lexpr_field(lx: mut L, obj: ref parser.Node, name: str) -> int {
         cn := check.callee_name(obj)
         if len(cn) > 0 {
             q := check.resolve_named(lx.ck, cn + "." + name)
+            if collections.map_has(lx.ck.globals, q) {
+                // pkg-qualified global `pkg.g`
+                [gt, e] = collections.map_get(lx.ck.globals, q)
+                g := lnewv(lx, w64())
+                o := lop(k_leag())
+                o.dst = g
+                o.s = "g:" + q
+                lemit(lx, o)
+                w := lw(lx.ck, gt)
+                if w > 0 {
+                    return lload(lx, g, 0, w)
+                }
+                return g
+            }
             if collections.map_has(lx.ck.fns, q) {
                 return lfnval(lx, q)
             }
@@ -4320,6 +4433,12 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
     if n == nil {
         return
     }
+    // dead-tail position — every arm of the enclosing match/if/etc
+    // terminated. Emission would land in a fresh block with no preds
+    // and trip the verifier's unreachable-nonempty check.
+    if lx.cur < 0 {
+        return
+    }
     match n {
         parser.Node.Let{name, ty, init} => {
             lstmt_let(lx, name, ty, init)
@@ -4350,13 +4469,14 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                         } else {
                             lstore(lx, a, 0, v, w2)
                         }
-                    } else if collections.map_has(lx.ck.globals, nm) {
+                    } else if len(lgname(lx, nm)) > 0 {
+                        gn3 := lgname(lx, nm)
                         g := lnewv(lx, w64())
                         o := lop(k_leag())
                         o.dst = g
-                        o.s = "g:" + nm
+                        o.s = "g:" + gn3
                         lemit(lx, o)
-                        [gt, e2] = collections.map_get(lx.ck.globals, nm)
+                        [gt, e2] = collections.map_get(lx.ck.globals, gn3)
                         lstore(lx, g, 0, v, lw(lx.ck, gt))
                     } else {
                         ldiag(lx, "assign to unresolved `" + nm + "`")
@@ -5469,6 +5589,8 @@ fn ldrain_insts(lx: mut L) {
         i := 0
         for i < len(lx.its) {
             it := lx.its[i]
+            lx.ck.cur_mod = it.mod
+            lx.ck.cur_file = it.file
             if check.nk(it.node) == 24 {
                 match it.node {
                     parser.Node.Fn{name, recv, typarams} => {
@@ -5522,10 +5644,16 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
     lx.lsd = mkslice(int, 0)
     lx.last2 = -1
     lx.drop_done = collections.map_new()
+    lx.prog.globals = mkslice(LGlob, 0)
     // globals surface in the dump as data refs
+    gits := mkslice(int, 0) // item indices of top-level lets
     i := 0
     for i < len(lx.its) {
         it := lx.its[i]
+        // fn_qname/resolve_named qualify against cur_mod — set it per
+        // item, before any qname computation (lfn re-sets it too)
+        lx.ck.cur_mod = it.mod
+        lx.ck.cur_file = it.file
         if check.nk(it.node) == 24 {
             match it.node {
                 parser.Node.Fn{ex, name, recv, typarams} => {
@@ -5568,11 +5696,35 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
             }
         }
         if check.nk(it.node) == 10 {
-            // top-level let — globals-with-initializers are P2;
-            // loud per the phase-1 drop contract (M16)
-            ldiag(lx, "lir: global value decl unsupported")
+            // top-level let — emit a .bss symbol; the initializer is
+            // lowered into l_ginit below (C lane: ginit stmts spliced
+            // into oxl_main)
+            match it.node {
+                parser.Node.Let{name, ty, init} => {
+                    gq := check.qname(it.mod, name)
+                    gt := check.t_unk(lx.ck)
+                    if collections.map_has(lx.ck.globals, gq) {
+                        [gt2, e2] = collections.map_get(lx.ck.globals, gq)
+                        gt = gt2
+                    } else if ty != nil {
+                        gt = lty_ty(lx, ty)
+                    }
+                    sz := lsize(lx.ck, gt)
+                    if sz < 8 {
+                        sz = 8
+                    }
+                    lx.prog.globals = push(lx.prog.globals, LGlob{name: gq, size: sz})
+                    gits = push(gits, i)
+                }
+                _ => {
+                    ldiag(lx, "lir: global value decl unsupported")
+                }
+            }
         }
         i = i + 1
+    }
+    if len(gits) > 0 {
+        lginit(lx, gits)
     }
     if lx.testm == 1 {
         ltest_main(lx)
@@ -5598,7 +5750,85 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
         }
         m = m + 1
     }
+    // global initializers run first: splice `call l_ginit` at the head
+    // of main's entry block — covers the susp driver, ltest_main, and
+    // a plain main uniformly (all spell qn "main")
+    if len(gits) > 0 {
+        m = 0
+        for m < len(lx.prog.fns) {
+            if lx.prog.fns[m].qn == "main" {
+                ci := lop(k_call())
+                ci.s = "l_ginit"
+                ci.aux = 0
+                old := lx.prog.fns[m].blocks[0].ops
+                nw := push(mkslice(LirOp, 0), ci)
+                oi := 0
+                for oi < len(old) {
+                    nw = push(nw, old[oi])
+                    oi = oi + 1
+                }
+                lx.prog.fns[m].blocks[0].ops = nw
+            }
+            m = m + 1
+        }
+    }
     return lx.prog
+}
+
+// l_ginit — synthesized init fn for top-level `let` decls: lowers each
+// initializer in declaration order and stores it into the global's
+// .bss slot. Mirrors the C lane's ginit splice into oxl_main. Runs
+// before ldrain_insts so generic insts queued by init exprs resolve.
+fn lginit(lx: mut L, gits: []int) {
+    lx.f = LirFn{qn: "l_ginit", params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: 64, rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    lx.env = check.env_new()
+    lx.lv = collections.map_new()
+    lx.ls = collections.map_new()
+    lx.lvty = collections.map_new()
+    lx.cur = lnewb(lx)
+    lx.cont = -1
+    lx.brk = -1
+    lx.subst = nil
+    i := 0
+    for i < len(gits) {
+        it := lx.its[gits[i]]
+        lx.ck.cur_mod = it.mod
+        lx.ck.cur_file = it.file
+        match it.node {
+            parser.Node.Let{name, ty, init} => {
+                gq := check.qname(it.mod, name)
+                t := check.t_unk(lx.ck)
+                if collections.map_has(lx.ck.globals, gq) {
+                    [gt, e] = collections.map_get(lx.ck.globals, gq)
+                    t = gt
+                } else if ty != nil {
+                    t = lty_ty(lx, ty)
+                }
+                g := lnewv(lx, w64())
+                og := lop(k_leag())
+                og.dst = g
+                og.s = "g:" + gq
+                lemit(lx, og)
+                w := lw(lx.ck, t)
+                if w == 0 {
+                    v := lexpr(lx, init)
+                    v = lconv_if(lx, init, v, t)
+                    v = lnil_agg(lx, init, lsize(lx.ck, t), v)
+                    lcopy(lx, g, v, lsize(lx.ck, t))
+                } else {
+                    v2 := lexpr(lx, init)
+                    lstore(lx, g, 0, v2, w)
+                }
+            }
+            _ => {
+            }
+        }
+        i = i + 1
+    }
+    ro := lop(k_ret())
+    ro.v = mkslice(int, 0)
+    lemit(lx, ro)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
 }
 
 // `oxl test --target native` harness — a synthetic `main` calling

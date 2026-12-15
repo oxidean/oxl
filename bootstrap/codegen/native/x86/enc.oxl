@@ -2372,6 +2372,19 @@ fn encode_prog(p: ref native.LirProg, rf: ref native.RegFile) -> own native.ObjI
         img.syms = push(img.syms, native.ObjSym{name: native.lvt_name(t.w, t.impl), off: vtbase, sec: 1, size: n * 5})
         i = i + 1
     }
+    // .bss globals: object syms at running offsets — the section is
+    // NOBITS (loader-zeroed); initializers run in l_ginit at startup
+    boff := 0
+    i = 0
+    for i < len(p.globals) {
+        gs := p.globals[i]
+        img.syms = push(img.syms, native.ObjSym{name: gs.name, off: boff, sec: native.sec_bss(), size: gs.size})
+        boff = boff + gs.size
+        if boff % 8 > 0 {
+            boff = boff + 8 - boff % 8
+        }
+        i = i + 1
+    }
     // ELF symtab wants every local ahead of sh_info — .L* label syms
     // emitted after the fn globals would trip ld's "local symbol at
     // index >= sh_info" check. Stable-partition: locals first.

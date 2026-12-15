@@ -1,4 +1,4 @@
-# WI-0045 C6 fork-6 carve — corpus files whose native-lane build
+# WI-0045 native carve — corpus files whose native-lane build
 # currently refuses (was: susp-op diagnostics; P9.3 retired those).
 # The lane gate reads this list: carved entries must FAIL the native
 # build (any diagnostic), and a file NOT listed that emits a fork-6
@@ -6,24 +6,15 @@
 # tests/*.oxl through `oxl build --target native` and listing the
 # non-zero exits.
 tests/aesgcm_test.oxl
-tests/archive_hostile.oxl
-tests/archive_tar.oxl
-tests/archive_zip.oxl
 tests/bignum_test.oxl
 tests/chacha_test.oxl
 tests/chan_own.oxl
-tests/closure_mcall.oxl
-tests/compress_flate.oxl
-tests/compress_gzip.oxl
-tests/container_ring.oxl
 tests/crypto_rand_test.oxl
-tests/crypto_test.oxl
 tests/db_sql.oxl
 tests/desc_parity.oxl
 tests/desc_rt.oxl
 tests/ed25519_test.oxl
 tests/enc_gob.oxl
-tests/enc_test.oxl
 tests/enc_xml.oxl
 tests/enum_test.oxl
 tests/errors_as.oxl
@@ -47,7 +38,6 @@ tests/gui_stress.oxl
 tests/h3_conn_test.oxl
 tests/h3_frame_test.oxl
 tests/h3_interop_test.oxl
-tests/hash_test.oxl
 tests/hkdf_test.oxl
 tests/http2_conn_test.oxl
 tests/http2_flow_test.oxl
@@ -109,9 +99,6 @@ tests/sigtstp_probe.oxl
 tests/sigusr1_wait.oxl
 tests/spawn_forms.oxl
 tests/stdlib_test.oxl
-tests/stdmods_test.oxl
-tests/susp_closure.oxl
-tests/susp_ownarg.oxl
 tests/term_probe.oxl
 tests/text_template.oxl
 tests/tls12_test.oxl

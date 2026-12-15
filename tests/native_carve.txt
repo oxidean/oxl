@@ -18,10 +18,8 @@ tests/container_list.oxl
 tests/container_ring.oxl
 tests/crypto_test.oxl
 tests/defer_order.oxl
-tests/defer_test.oxl
 tests/defer_trap.oxl
 tests/db_sql.oxl
-tests/enc_gob.oxl
 tests/extra_aws.oxl
 tests/fmt_v.oxl
 tests/fnval.oxl

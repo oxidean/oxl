@@ -2102,10 +2102,11 @@ fn x_call(e: mut Enc, o: native.LirOp) {
         eb(e, 232)
         rp := len(e.b)
         e32s(e, 0)
-        // PLT32 for preemptible shared-lib syms (libm's fmod) — PC32
-        // against them fails under -pie; rt_* stays PC32 (archive-local)
+        // PLT32 for preemptible shared-lib syms (libm's fmod, libc's
+        // malloc for defer envs) — PC32 against them fails under
+        // -pie; rt_* stays PC32 (archive-local)
         rt := native.r_pc32()
-        if o.s == "fmod" {
+        if o.s == "fmod" || o.s == "malloc" {
             rt = native.r_plt32()
         }
         e.relocs = push(e.relocs, native.Reloc{off: rp, sym: o.s, typ: rt, addend: 0 - 4})

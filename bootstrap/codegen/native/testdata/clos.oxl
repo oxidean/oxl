@@ -1,0 +1,13 @@
+package main
+
+// closure literal: the lifted fn emits a k_clos op — the fork-6
+// carve's remaining surface after P9.1's defer encode (frame/clos
+// lowering is P9.2)
+fn adder(x: int) -> fn(int) -> int {
+    return { |y: int| return x + y }
+}
+
+fn main() {
+    f := adder(2)
+    println(itoa(f(1)))
+}

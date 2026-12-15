@@ -4037,6 +4037,9 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
             }
             if kind == 1 {
                 o.a = iv
+                // callee's result tyid — the thunk derives retk and
+                // the sret-slot need from it at expansion time
+                o.w = lty_call(lx, f, args)
             }
             if kind == 2 {
                 ldiag(lx, "interface defer `" + pay + "` unsupported — vtab dispatch is P2")
@@ -4191,6 +4194,238 @@ fn lfix_defer_returns(lx: mut L) {
                 }
                 m = m + 1
             }
+        }
+        lx.f.blocks[i].ops = out
+        i = i + 1
+    }
+}
+
+// P9.1 defer expansion — plan-time deferp/deferr ops become runtime
+// defer-stack traffic plus one generated thunk per registration
+// site. rt.c owns the stack: rt_defer_mark() snapshots the head at
+// fn entry, rt_defer_push(thunk, env) registers a node, and
+// rt_defer_drain_to(mark) replays LIFO at exits, freeing env+node
+// itself — envs are plain malloc blocks, never rt_alloc_own. Each
+// thunk reloads the site's captured operand words and issues the
+// real call; results are discarded (defer semantics).
+fn ldefer_thunk(lx: mut L, tq: str, so: LirOp, off0: int, wds: []int) {
+    pf := lx.f
+    pc := lx.cur
+    lx.f = LirFn{qn: tq, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 0, rw: w64(), rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0)}
+    envp := lnewv(lx, w64())
+    lx.f.params = push(lx.f.params, envp)
+    lx.f.pw = push(lx.f.pw, w64())
+    lx.cur = lnewb(lx)
+    argv := mkslice(int, 0)
+    i := 0
+    for i < len(so.v) {
+        argv = push(argv, lload(lx, envp, off0 + i * 8, wds[i]))
+        i = i + 1
+    }
+    if len(so.s) >= 3 && substr(so.s, 0, 3) == "rt_" {
+        // deferred builtins arrive pre-shaped (leading sret slot
+        // already leads the operands) — replay the list verbatim
+        c := lop(k_call())
+        c.s = so.s
+        c.v = argv
+        c.aux = 0
+        lemit(lx, c)
+    } else if so.a >= 0 {
+        // indirect: env field 0 carries the fn ptr captured at
+        // registration — the calli contract wants it in o.a
+        tg := lload(lx, envp, 0, w64())
+        c2 := lop(k_calli())
+        c2.a = tg
+        if so.w >= 0 && so.w < len(lx.ck.tyv) {
+            tk := lx.ck.tyv[so.w].k
+            if tk != check.k_void() && tk != check.k_unk() {
+                c2.aux = 1
+                if lw(lx.ck, so.w) == 0 {
+                    // aggregate result still needs the hidden sret
+                    // dst — thunk-local scratch leads the args
+                    sl := lnewslot(lx, lsize(lx.ck, so.w))
+                    sa := lslotaddr(lx, sl)
+                    a2 := mkslice(int, 0)
+                    a2 = push(a2, sa)
+                    i = 0
+                    for i < len(argv) {
+                        a2 = push(a2, argv[i])
+                        i = i + 1
+                    }
+                    argv = a2
+                }
+            }
+        }
+        c2.v = argv
+        lemit(lx, c2)
+    } else {
+        c3 := lop(k_call())
+        c3.s = so.s
+        if collections.map_has(lx.ck.fns, so.s) {
+            [fv, ef] = collections.map_get(lx.ck.fns, so.s)
+            sig := lx.ck.fnsv[fv]
+            c3.aux = sig.retk
+            rt1 := lsub(lx, sig.ret1)
+            if sig.retk >= 1 && lw(lx.ck, rt1) == 0 {
+                if sig.is_extern == 1 {
+                    ldiag(lx, "defer extern `" + so.s + "` aggregate return unsupported — pair ABI is P2")
+                } else {
+                    sl := lnewslot(lx, lsize(lx.ck, rt1))
+                    sa := lslotaddr(lx, sl)
+                    a3 := mkslice(int, 0)
+                    a3 = push(a3, sa)
+                    i = 0
+                    for i < len(argv) {
+                        a3 = push(a3, argv[i])
+                        i = i + 1
+                    }
+                    argv = a3
+                }
+            }
+        }
+        c3.v = argv
+        lemit(lx, c3)
+    }
+    ro := lop(k_ret())
+    ro.v = mkslice(int, 0)
+    lemit(lx, ro)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
+    lx.f = pf
+    lx.cur = pc
+}
+
+fn ldefer_expand(lx: mut L) {
+    have := 0
+    i := 0
+    for i < len(lx.f.blocks) {
+        j := 0
+        for j < len(lx.f.blocks[i].ops) {
+            ok := lx.f.blocks[i].ops[j].k
+            if ok == k_deferp() || ok == k_deferr() {
+                have = 1
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    if have == 0 {
+        return
+    }
+    // entry mark — op 0 is a plain clobber point: arg-reg params live
+    // across the call spill exactly as they do for any other call
+    ms := lnewslot(lx, 8)
+    mc := lop(k_call())
+    mc.s = "rt_defer_mark"
+    mc.v = mkslice(int, 0)
+    mc.aux = 1
+    mv := lnewv(lx, w64())
+    mc.dst = mv
+    ma := lop(k_lea())
+    mav := lnewv(lx, w64())
+    ma.dst = mav
+    ma.aux = ms
+    mst := lop(k_st())
+    mst.a = mav
+    mst.aux = 0
+    mst.b = mv
+    mst.w = w64()
+    hd := mkslice(LirOp, 0)
+    hd = push(hd, mc)
+    hd = push(hd, ma)
+    hd = push(hd, mst)
+    j := 0
+    for j < len(lx.f.blocks[0].ops) {
+        hd = push(hd, lx.f.blocks[0].ops[j])
+        j = j + 1
+    }
+    lx.f.blocks[0].ops = hd
+    site := 0
+    i = 0
+    for i < len(lx.f.blocks) {
+        out := mkslice(LirOp, 0)
+        j = 0
+        for j < len(lx.f.blocks[i].ops) {
+            o := lx.f.blocks[i].ops[j]
+            if o.k == k_deferp() {
+                // env layout: [callee?] then one 8B field per operand,
+                // each stored at its natural width
+                wds := mkslice(int, 0)
+                k := 0
+                for k < len(o.v) {
+                    wds = push(wds, lx.f.vw[o.v[k]])
+                    k = k + 1
+                }
+                off0 := 0
+                if o.a >= 0 {
+                    off0 = 8
+                }
+                si := lop(k_imm())
+                si.dst = lnewv(lx, w64())
+                si.aux = off0 + len(o.v) * 8
+                si.w = w64()
+                out = push(out, si)
+                ac := lop(k_call())
+                ac.s = "malloc"
+                ac.v = push(mkslice(int, 0), si.dst)
+                ac.aux = 1
+                env := lnewv(lx, w64())
+                ac.dst = env
+                out = push(out, ac)
+                if o.a >= 0 {
+                    st := lop(k_st())
+                    st.a = env
+                    st.aux = 0
+                    st.b = o.a
+                    st.w = w64()
+                    out = push(out, st)
+                }
+                k = 0
+                for k < len(o.v) {
+                    st2 := lop(k_st())
+                    st2.a = env
+                    st2.aux = off0 + k * 8
+                    st2.b = o.v[k]
+                    st2.w = wds[k]
+                    out = push(out, st2)
+                    k = k + 1
+                }
+                tq := lx.f.qn + "$d" + itoa(site)
+                site = site + 1
+                la := lop(k_leag())
+                tv := lnewv(lx, w64())
+                la.dst = tv
+                la.s = tq
+                out = push(out, la)
+                pc := lop(k_call())
+                pc.s = "rt_defer_push"
+                pc.v = mkslice(int, 0)
+                pc.v = push(pc.v, tv)
+                pc.v = push(pc.v, env)
+                pc.aux = 0
+                out = push(out, pc)
+                ldefer_thunk(lx, tq, o, off0, wds)
+            } else if o.k == k_deferr() {
+                la2 := lop(k_lea())
+                av := lnewv(lx, w64())
+                la2.dst = av
+                la2.aux = ms
+                out = push(out, la2)
+                ld := lop(k_ld())
+                mk := lnewv(lx, w64())
+                ld.dst = mk
+                ld.a = av
+                ld.aux = 0
+                ld.w = w64()
+                out = push(out, ld)
+                dc := lop(k_call())
+                dc.s = "rt_defer_drain_to"
+                dc.v = push(mkslice(int, 0), mk)
+                dc.aux = 0
+                out = push(out, dc)
+            } else {
+                out = push(out, o)
+            }
+            j = j + 1
         }
         lx.f.blocks[i].ops = out
         i = i + 1
@@ -4358,6 +4593,7 @@ fn lfn(lx: mut L, it: check.It, qn: str, inst: own collections.Map) -> LirFn {
         }
     }
     lfix_defer_returns(lx)
+    ldefer_expand(lx)
     check.env_pop(lx.env)
     return lx.f
 }

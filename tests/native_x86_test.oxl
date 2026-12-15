@@ -29,6 +29,14 @@ fn encfx(path: str) -> own native.ObjImage {
     return x86.encode_prog(p, x86.x86_regfile())
 }
 
+// same drive as encfx minus the clean-lower assert — the susp carve
+// fixtures diag at lower by design (frame/clos lowering is staged)
+// and the encoder still has to tag the surviving susp ops
+fn encfx_carve(path: str) -> own native.ObjImage {
+    p := native.lower(ckfx(path), 0, "")
+    return x86.encode_prog(p, x86.x86_regfile())
+}
+
 // append v as one byte — needle builder for byte-shape asserts
 fn bb(b: []byte, v: int) -> []byte {
     return push(b, v as byte)
@@ -331,10 +339,11 @@ fn test_x86_f64() {
 }
 
 fn test_x86_fork6() {
-    // C6 susp carve: defer/frame/clos ops encode as ud2 AND report a
+    // C6 susp carve: frame/clos ops encode as ud2 AND report a
     // diagnostic — a silent trapping binary is the failure mode this
-    // guards against. defer.oxl exercises deferp/deferr.
-    img := encfx("defer.oxl")
+    // guards against. clos.oxl exercises the k_clos lift op
+    // (defer ops expanded to rt calls since P9.1).
+    img := encfx_carve("clos.oxl")
     n := 0
     i := 0
     for i < len(img.diags) {
@@ -343,5 +352,5 @@ fn test_x86_fork6() {
         }
         i = i + 1
     }
-    testing.expect(n >= 1, "fork-6: defer ops produce a carve diagnostic")
+    testing.expect(n >= 1, "fork-6: frame/clos ops produce a carve diagnostic")
 }

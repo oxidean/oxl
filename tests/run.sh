@@ -456,7 +456,8 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
         "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
         "bootstrap/codegen/native/testdata/newnil.oxl:td-newnil" \
-        "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5"; do
+        "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5" \
+        "tests/defer_test.oxl:defer-test"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1

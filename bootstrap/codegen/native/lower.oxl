@@ -4750,10 +4750,12 @@ fn lstmt_let(lx: mut L, name: str, ty: ref parser.Node, init: ref parser.Node) {
         return
     }
     s2 := lnewslot(lx, lsize(lx.ck, t))
-    a2 := lslotaddr(lx, s2)
     v3 := lexpr(lx, init)
     v3 = lconv_if(lx, init, v3, t)
     v3 = lnil_agg(lx, init, lsize(lx.ck, t), v3)
+    // slot addr AFTER init: a susp rhs parks between blocks and any
+    // vreg materialized pre-park dies on the resume dispatch
+    a2 := lslotaddr(lx, s2)
     lcopy(lx, a2, v3, lsize(lx.ck, t))
     lbind(lx, name, t, s2, 1)
 }
@@ -5951,9 +5953,9 @@ fn lbuild_vtab(lx: mut L, k: str) {
         m := ml.v
         ent := "u"
         if m.susp == 1 {
-            // susp-dispatch entries stay uncallable until the susp
-            // lane lands — encoder emits a deterministic trap
-            ent = "u"
+            // susp slots jump to a fill thunk materializing the
+            // (iface,impl,midx) RtSuspDesc into the caller's buffer
+            ent = "m:" + lbuild_suspdesc(lx, w, impl, len(t.entries), m)
         } else if len(impl) > 6 && substr(impl, 0, 6) == "iface:" {
             w2 := substr(impl, 6, len(impl))
             j2 := limidx(lx.ck, w2, m.n)

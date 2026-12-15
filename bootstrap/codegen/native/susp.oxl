@@ -879,7 +879,7 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
     dv := push(mkslice(int, 0), lload(lx, lx.frv, 24, w64()))
     lrt(lx, "rt_defer_drain_to", dv, 0)
     if vals != nil {
-        if lx.f.retk == 2 {
+        if lx.fretk == 2 {
             // pair return: [v] or [v, e] — val field @32, err after
             v := lexpr(lx, vals.v)
             if lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) {
@@ -928,6 +928,7 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
 fn lfn_susp_head(lx: mut L, retk: int, ret1: int) {
     lx.f.qn = "o_poll_" + lx.f.qn
     lx.f.susp = 1
+    lx.fretk = retk
     lx.f.retk = 1
     lx.f.rw = 32
     lx.frv = lnewv(lx, w64())
@@ -1092,12 +1093,530 @@ fn lmethod_susp(lx: mut L, mobj: ref parser.Node, m: str) -> int {
     return 0
 }
 
-// susp iface-method call: the vtab slot jumps to an o_vsd_fill thunk
-// that materializes {poll, make, res_off} into a frame-resident
-// RtSuspDesc buffer; make builds the child, poll drives it
+// susp iface-method call: the vtab slot jumps to an o_vsdf_ fill
+// thunk that materializes {poll, make, res_off} into a 24B
+// frame-resident RtSuspDesc buffer; make builds the child, poll
+// drives it. Mirrors lsusp_call with desc-indirect make/poll and a
+// dynamic res_off (the impl isn't static here).
 fn lsusp_vcall(lx: mut L, f: ref parser.Node, args: ref parser.NList, im: ref check.IMethod, midx: int, iv: int) -> int {
-    ldiag(lx, "susp iface call `" + im.n + "` — vtab susp records are the next slice")
-    return limm(lx, 0, w64())
+    // RtSuspDesc buffer — frame-resident so it survives parks
+    ds := lnewslot(lx, 24)
+    dbuf := lslotaddr(lx, ds)
+    // vtab slot = E9 jump to the fill thunk; call it with the buffer
+    fb := lop(k_callv())
+    fb.a = lload(lx, iv, 8, w64())
+    fb.w = midx
+    fb.v = push(mkslice(int, 0), dbuf)
+    fb.aux = 0
+    lemit(lx, fb)
+    // child = desc.make(pair.data, args...) — args marshal by the
+    // iface-declared sig (the impl's frame layout is the make
+    // thunk's business)
+    mk := lload(lx, dbuf, 8, w64())
+    mv := push(mkslice(int, 0), lload(lx, iv, 0, w64()))
+    il := im.params
+    al := args
+    for al != nil && il != nil {
+        pt := lsub(lx, il.v)
+        v := lexpr(lx, al.v)
+        v = lconv_if(lx, al.v, v, pt)
+        mv = push(mv, v)
+        al = al.next
+        il = il.next
+    }
+    co := lop(k_calli())
+    co.a = mk
+    co.v = mv
+    co.aux = 1
+    child := lnewv(lx, w64())
+    co.dst = child
+    lemit(lx, co)
+    cs := lcursc(lx)
+    lstore(lx, child, 0, cs, w64())
+    lstore(lx, child, 8, limm(lx, 0, w32()), w32())
+    // NO hdr.child init: desc.make owns it — o_wmk_ pre-fills the
+    // inner child there, and a caller-side zero would clobber it.
+    // (o_vsm_/o_shm_ frames write +16 themselves on first park.)
+    // park-driving the desc's poll — same drive/park/ready machine
+    // as lsusp_call, but poll comes from the descriptor
+    lstore(lx, lx.frv, 16, child, w64())
+    st := limm(lx, lx.staten, w32())
+    lx.staten = lx.staten + 1
+    lstore(lx, lx.frv, 8, st, w32())
+    drive := lnewb(lx)
+    park := lnewb(lx)
+    ready := lnewb(lx)
+    lx.sblk = push(lx.sblk, drive)
+    bd := lop(k_bra())
+    bd.aux = drive
+    lemit(lx, bd)
+    ledge(lx, lx.cur, drive)
+    lx.cur = drive
+    cv := push(mkslice(int, 0), lload(lx, lx.frv, 16, w64()))
+    cv = push(cv, lx.taskv)
+    po := lop(k_calli())
+    // dbuf rematerialized — this block is a resume target, so no
+    // vreg from the entry block is bound here
+    po.a = lload(lx, lslotaddr(lx, ds), 0, w64())
+    po.v = cv
+    po.aux = 1
+    p := lnewv(lx, w32())
+    po.dst = p
+    lemit(lx, po)
+    br := lop(k_brc())
+    br.a = p
+    br.aux = park
+    br.b = ready
+    lemit(lx, br)
+    ledge(lx, drive, park)
+    ledge(lx, drive, ready)
+    lx.cur = park
+    lexit_susp(lx, p)
+    lx.cur = ready
+    // READY: result at child + desc.res_off (runtime offset)
+    chld := lload(lx, lx.frv, 16, w64())
+    roff := lload(lx, lslotaddr(lx, ds), 16, w64())
+    rt1 := check.t_unk(lx.ck)
+    if im != nil {
+        rt1 = lsub(lx, im.ret1)
+    }
+    ea := lnewv(lx, w64())
+    eo := lop(k_bin())
+    eo.s = "add"
+    eo.w = w64()
+    eo.dst = ea
+    eo.a = chld
+    eo.b = roff
+    lemit(lx, eo)
+    rv := -1
+    if im != nil && im.retk == 2 {
+        ea2 := lnewv(lx, w64())
+        eo2 := lop(k_bin())
+        eo2.s = "add"
+        eo2.w = w64()
+        eo2.dst = ea2
+        eo2.a = ea
+        eo2.b = limm(lx, lal8(lsize(lx.ck, rt1)), w64())
+        lemit(lx, eo2)
+        lx.last2 = lload(lx, ea2, 0, w64())
+    }
+    if im != nil && im.retk > 0 {
+        w := lw(lx.ck, rt1)
+        if w == 0 {
+            s := lnewslot(lx, lsize(lx.ck, rt1))
+            a := lslotaddr(lx, s)
+            lcopy(lx, a, ea, lsize(lx.ck, rt1))
+            rv = a
+        } else {
+            rv = lload(lx, ea, 0, w)
+        }
+    }
+    fzv := push(mkslice(int, 0), chld)
+    lrt(lx, "free", fzv, 0)
+    lstore(lx, lx.frv, 16, limm(lx, 0, w64()), w64())
+    if rv < 0 {
+        return limm(lx, 0, w64())
+    }
+    return rv
+}
+
+// ---------- susp vtab descriptors ----------
+// Mirrors codegen.oxl's RtSuspDesc emission, adapted to the native
+// jump-array vtab: a susp method's 5B slot jumps to `o_vsdf_<tag>`,
+// which writes the {poll, make, res_off} descriptor into the caller's
+// 24B buffer. Per (iface, impl, midx) the impl case picks the pieces:
+//   susp impl  -> {o_poll_<impl>, o_vsm_<tag> (malloc+marshal), 32|0}
+//   sync impl  -> {o_shp_<tag> (run-once shim poll), o_shm_<tag>, 32|0}
+//   iface:W2   -> {o_wp_<tag> (forward into inner desc), o_wmk_, 56|0}
+fn lvsd_enter(lx: mut L, qn: str, nparams: int) -> int {
+    lx.f = LirFn{qn: qn, params: mkslice(int, 0), pw: mkslice(int, 0), retk: 1, rw: 64, rsz: 0, blocks: mkslice(LirBlock, 0), nvreg: 0, vw: mkslice(int, 0), susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    lx.cur = lnewb(lx)
+    first := -1
+    i := 0
+    for i < nparams {
+        p := lnewv(lx, w64())
+        lx.f.params = push(lx.f.params, p)
+        lx.f.pw = push(lx.f.pw, w64())
+        if first < 0 {
+            first = p
+        }
+        i = i + 1
+    }
+    return first
+}
+
+fn lvsd_exit(lx: mut L, rv: int, save: LirFn, savec: int, savefo: []int) {
+    o := lop(k_ret())
+    if rv >= 0 {
+        o.v = push(mkslice(int, 0), rv)
+    } else {
+        o.v = mkslice(int, 0)
+    }
+    lemit(lx, o)
+    lx.prog.fns = push(lx.prog.fns, lx.f)
+    lx.f = save
+    lx.cur = savec
+    lx.foff = savefo
+}
+
+// o_vsdf_<tag>: (buf) -> () — writes {poll, make, res_off}
+fn lvsd_fill(lx: mut L, tag: str, poll: str, make: str, roff: int) {
+    save := lx.f
+    savec := lx.cur
+    savefo := lx.foff
+    buf := lvsd_enter(lx, "o_vsdf_" + tag, 1)
+    pv := lnewv(lx, w64())
+    po := lop(k_leag())
+    po.dst = pv
+    po.s = poll
+    lemit(lx, po)
+    lstore(lx, buf, 0, pv, w64())
+    mv := lnewv(lx, w64())
+    mo := lop(k_leag())
+    mo.dst = mv
+    mo.s = make
+    lemit(lx, mo)
+    lstore(lx, buf, 8, mv, w64())
+    lstore(lx, buf, 16, limm(lx, roff, w64()), w64())
+    lx.f.retk = 0
+    lvsd_exit(lx, -1, save, savec, savefo)
+}
+
+// dispatch the (iface, impl, midx) susp slot — returns the fill sym
+fn lbuild_suspdesc(lx: mut L, w: str, impl: str, j: int, m: ref check.IMethod) -> str {
+    tag := lsym(w) + "_" + lsym(impl) + "_" + itoa(j)
+    if len(impl) > 6 && substr(impl, 0, 6) == "iface:" {
+        lbuild_rewrap_desc(lx, tag, substr(impl, 6, len(impl)), m)
+        return "o_vsdf_" + tag
+    }
+    bn := impl
+    br := find(bn, "[")
+    if br >= 0 {
+        bn = substr(bn, 0, br)
+    }
+    fname := bn + "." + m.n
+    if !collections.map_has(lx.ck.fns, fname) {
+        ldiag(lx, "susp vtab " + w + "|" + impl + ": missing `" + fname + "`")
+        return "l_void"
+    }
+    [fi, e2] = collections.map_get(lx.ck.fns, fname)
+    iname := fname
+    let bind: own collections.Map = nil
+    sig := lx.ck.fnsv[fi]
+    if sig.typarams != nil {
+        bind = lvtab_bind(lx, fi, m)
+        if bind == nil {
+            ldiag(lx, "susp vtab " + w + "|" + impl + ": can't bind generic `" + fname + "`")
+            return "l_void"
+        }
+        iname = linst_name(lx, fname, fi, bind)
+    }
+    if check.sl_has(lx.ck.susp, fname) {
+        lbuild_susp_make(lx, tag, iname, fi, bind, m)
+    } else {
+        lbuild_shim_desc(lx, tag, iname, fi, bind, m)
+    }
+    if bind != nil {
+        lqueue_inst(lx, iname, fi, bind)
+    }
+    return "o_vsdf_" + tag
+}
+
+// susp impl: make mallocs the impl's own o_poll_ frame and marshals
+// (receiver, args) by the IMPL signature into p_ fields
+fn lbuild_susp_make(lx: mut L, tag: str, iname: str, fi: int, bind: ref collections.Map, m: ref check.IMethod) {
+    save := lx.f
+    savec := lx.cur
+    savefo := lx.foff
+    n := 1
+    il := m.params
+    for il != nil {
+        n = n + 1
+        il = il.next
+    }
+    d0 := lvsd_enter(lx, "o_vsm_" + tag, n)
+    sig := lx.ck.fnsv[fi]
+    rt1 := check.t_unk(lx.ck)
+    if sig.ret1 >= 0 {
+        rt1 = lsub(lx, sig.ret1)
+        if bind != nil {
+            rt1 = check.subst_ty(lx.ck, rt1, bind)
+        }
+    }
+    szv := lnewv(lx, w64())
+    fsz := lop(k_frsz())
+    fsz.dst = szv
+    fsz.s = "o_poll_" + iname
+    lemit(lx, fsz)
+    av := push(mkslice(int, 0), szv)
+    child := lrt(lx, "malloc", av, w64())
+    poff := 32 + lresz(lx, sig.retk, rt1)
+    il2 := sig.params
+    ai := 0
+    for il2 != nil && ai < n {
+        pt := lsub(lx, il2.v)
+        if bind != nil {
+            pt = check.subst_ty(lx.ck, pt, bind)
+        }
+        poff = lstore_arg(lx, child, poff, pt, lx.f.params[ai])
+        il2 = il2.next
+        ai = ai + 1
+    }
+    lvsd_exit(lx, child, save, savec, savefo)
+    roff := 0
+    if sig.retk != 0 {
+        roff = 32
+    }
+    lvsd_fill(lx, tag, "o_poll_" + iname, "o_vsm_" + tag, roff)
+}
+
+// sync impl satisfying a susp decl: shim frame {hdr, result, p_*} —
+// poll runs the plain fn once, stores the result, reports READY
+fn lbuild_shim_desc(lx: mut L, tag: str, iname: str, fi: int, bind: ref collections.Map, m: ref check.IMethod) {
+    sig := lx.ck.fnsv[fi]
+    rt1 := check.t_unk(lx.ck)
+    if m.ret1 >= 0 {
+        rt1 = lsub(lx, m.ret1)
+    }
+    resz := lresz(lx, m.retk, rt1)
+    // shim frame extent: hdr + result + p_ fields by impl sig
+    sz := 32 + resz
+    il := sig.params
+    for il != nil {
+        pt := lsub(lx, il.v)
+        if bind != nil {
+            pt = check.subst_ty(lx.ck, pt, bind)
+        }
+        sz = sz + 8
+        if lw(lx.ck, pt) == 0 {
+            sz = sz - 8 + lal8(lsize(lx.ck, pt))
+        }
+        il = il.next
+    }
+    // o_shm_<tag>: (data, args...) -> frame
+    save := lx.f
+    savec := lx.cur
+    savefo := lx.foff
+    n := 1
+    il = m.params
+    for il != nil {
+        n = n + 1
+        il = il.next
+    }
+    lvsd_enter(lx, "o_shm_" + tag, n)
+    av := push(mkslice(int, 0), limm(lx, sz, w64()))
+    child := lrt(lx, "malloc", av, w64())
+    cs := lcursc(lx)
+    lstore(lx, child, 0, cs, w64())
+    lstore(lx, child, 8, limm(lx, 0, w32()), w32())
+    lstore(lx, child, 16, limm(lx, 0, w64()), w64())
+    poff := 32 + resz
+    il2 := sig.params
+    ai := 0
+    for il2 != nil && ai < n {
+        pt := lsub(lx, il2.v)
+        if bind != nil {
+            pt = check.subst_ty(lx.ck, pt, bind)
+        }
+        poff = lstore_arg(lx, child, poff, pt, lx.f.params[ai])
+        il2 = il2.next
+        ai = ai + 1
+    }
+    lvsd_exit(lx, child, save, savec, savefo)
+    // o_shp_<tag>: (f, task) -> int — load p_*, call impl, store res
+    save = lx.f
+    savec = lx.cur
+    savefo = lx.foff
+    f0 := lvsd_enter(lx, "o_shp_" + tag, 2)
+    cv := mkslice(int, 0)
+    rw2 := 0
+    if m.retk == 1 {
+        rw2 = lw(lx.ck, rt1)
+        if rw2 == 0 {
+            cv = push(cv, lnewv(lx, w64()))
+            ao := lop(k_bin())
+            ao.s = "add"
+            ao.w = w64()
+            ao.dst = cv[0]
+            ao.a = f0
+            ao.b = limm(lx, 32, w64())
+            lemit(lx, ao)
+        }
+    }
+    poff = 32 + resz
+    il2 = sig.params
+    for il2 != nil {
+        pt := lsub(lx, il2.v)
+        if bind != nil {
+            pt = check.subst_ty(lx.ck, pt, bind)
+        }
+        w := lw(lx.ck, pt)
+        if w == 0 {
+            pa := lnewv(lx, w64())
+            ao := lop(k_bin())
+            ao.s = "add"
+            ao.w = w64()
+            ao.dst = pa
+            ao.a = f0
+            ao.b = limm(lx, poff, w64())
+            lemit(lx, ao)
+            cv = push(cv, pa)
+            poff = poff + lal8(lsize(lx.ck, pt))
+        } else {
+            cv = push(cv, lload(lx, f0, poff, w))
+            poff = poff + 8
+        }
+        il2 = il2.next
+    }
+    oc := lop(k_call())
+    oc.s = iname
+    oc.v = cv
+    oc.aux = sig.retk
+    if sig.retk == 2 {
+        oc.dst = lnewv(lx, w64())
+        oc.b = lnewv(lx, w64())
+    }
+    if sig.retk == 1 && rw2 > 0 {
+        oc.dst = lnewv(lx, rw2)
+    }
+    lemit(lx, oc)
+    if m.retk == 1 && rw2 > 0 {
+        lstore(lx, f0, 32, oc.dst, rw2)
+    }
+    if m.retk == 2 {
+        w := lw(lx.ck, rt1)
+        if w == 0 {
+            ldiag(lx, "susp shim " + tag + ": pair return with aggregate first element")
+        } else {
+            lstore(lx, f0, 32, oc.dst, w)
+        }
+        lstore(lx, f0, 32 + lal8(lsize(lx.ck, rt1)), oc.b, w64())
+    }
+    lvsd_exit(lx, limm(lx, 0, w64()), save, savec, savefo)
+    roff := 0
+    if m.retk != 0 {
+        roff = 32
+    }
+    lvsd_fill(lx, tag, "o_shp_" + tag, "o_shm_" + tag, roff)
+}
+
+// iface:W2 rewrap: wrapper frame {hdr, isd buf @32 (24B), result @56} —
+// make fills isd via the inner pair's fill slot, forwards make into it;
+// poll forwards through isd, copying the inner result on READY
+fn lbuild_rewrap_desc(lx: mut L, tag: str, w2: str, m: ref check.IMethod) {
+    j2 := limidx(lx.ck, w2, m.n)
+    rt1 := check.t_unk(lx.ck)
+    if m.ret1 >= 0 {
+        rt1 = lsub(lx, m.ret1)
+    }
+    resz := lresz(lx, m.retk, rt1)
+    // o_wmk_<tag>: (d, args...) -> frame
+    save := lx.f
+    savec := lx.cur
+    savefo := lx.foff
+    n := 1
+    il := m.params
+    for il != nil {
+        n = n + 1
+        il = il.next
+    }
+    d0 := lvsd_enter(lx, "o_wmk_" + tag, n)
+    av := push(mkslice(int, 0), limm(lx, 56 + resz, w64()))
+    w := lrt(lx, "malloc", av, w64())
+    cs := lcursc(lx)
+    lstore(lx, w, 0, cs, w64())
+    lstore(lx, w, 8, limm(lx, 0, w32()), w32())
+    lstore(lx, w, 16, limm(lx, 0, w64()), w64())
+    isd := lnewv(lx, w64())
+    ao := lop(k_bin())
+    ao.s = "add"
+    ao.w = w64()
+    ao.dst = isd
+    ao.a = w
+    ao.b = limm(lx, 32, w64())
+    lemit(lx, ao)
+    fb := lop(k_callv())
+    fb.a = lload(lx, d0, 8, w64())
+    fb.w = j2
+    fb.v = push(mkslice(int, 0), isd)
+    fb.aux = 0
+    lemit(lx, fb)
+    mv := push(mkslice(int, 0), lload(lx, d0, 0, w64()))
+    i := 1
+    for i < n {
+        mv = push(mv, lx.f.params[i])
+        i = i + 1
+    }
+    mo := lop(k_calli())
+    mo.a = lload(lx, w, 40, w64())
+    mo.v = mv
+    mo.aux = 1
+    ichild := lnewv(lx, w64())
+    mo.dst = ichild
+    lemit(lx, mo)
+    lstore(lx, w, 16, ichild, w64())
+    lvsd_exit(lx, w, save, savec, savefo)
+    // o_wp_<tag>: (f, task) -> int — poll inner; on READY copy the
+    // inner result into the wrapper's result field, free, NULL
+    save = lx.f
+    savec = lx.cur
+    savefo = lx.foff
+    f0 := lvsd_enter(lx, "o_wp_" + tag, 2)
+    tv := lx.f.params[1]
+    in := lload(lx, f0, 16, w64())
+    pv := mkslice(int, 0)
+    pv = push(pv, in)
+    pv = push(pv, tv)
+    po := lop(k_calli())
+    po.a = lload(lx, f0, 32, w64())
+    po.v = pv
+    po.aux = 1
+    p := lnewv(lx, w32())
+    po.dst = p
+    lemit(lx, po)
+    rb := lnewb(lx)
+    eb := lnewb(lx)
+    br := lop(k_brc())
+    br.a = p
+    br.aux = rb
+    br.b = eb
+    lemit(lx, br)
+    ledge(lx, lx.cur, rb)
+    ledge(lx, lx.cur, eb)
+    lx.cur = eb
+    if m.retk != 0 {
+        iro := lload(lx, f0, 48, w64())
+        src := lnewv(lx, w64())
+        so := lop(k_bin())
+        so.s = "add"
+        so.w = w64()
+        so.dst = src
+        so.a = in
+        so.b = iro
+        lemit(lx, so)
+        dst := lnewv(lx, w64())
+        do := lop(k_bin())
+        do.s = "add"
+        do.w = w64()
+        do.dst = dst
+        do.a = f0
+        do.b = limm(lx, 56, w64())
+        lemit(lx, do)
+        lcopy(lx, dst, src, resz)
+    }
+    fzv := push(mkslice(int, 0), in)
+    lrt(lx, "free", fzv, 0)
+    lstore(lx, f0, 16, limm(lx, 0, w64()), w64())
+    o := lop(k_ret())
+    o.v = push(mkslice(int, 0), limm(lx, 0, w64()))
+    lemit(lx, o)
+    lx.cur = rb
+    lvsd_exit(lx, p, save, savec, savefo)
+    roff := 0
+    if m.retk != 0 {
+        roff = 56
+    }
+    lvsd_fill(lx, tag, "o_wp_" + tag, "o_wmk_" + tag, roff)
 }
 
 // ---------- defer in susp fns ----------

@@ -239,6 +239,7 @@ struct L {
     // after lfn returns, so len(prog.fns) collides across closures
     // of one fn (F17)
     fret1: int, // current fn's ret1 tyid (iface conversions on ret)
+    fretk: int, // original retk — f.retk is rewritten to 1 (poll code) for susp fns
     vts: own collections.Map, // "w|impl" -> 1 vtab pair dedup
     vtl: []str, // materialized vtab pairs in discovery order
     fnvw: own collections.Map, // "fnv_wrap$<qn>" -> 1 zero-env wrapper dedup

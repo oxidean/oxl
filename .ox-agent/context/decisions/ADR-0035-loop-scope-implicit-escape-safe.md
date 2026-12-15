@@ -1,0 +1,54 @@
+# ADR-0035: implicit per-iteration arena scoping — fail-closed escape analysis + `scope {}` manual control
+
+Status: accepted (WI-0050, #373 / IN-0023) — 2026-12-15
+
+## Decision
+
+Loop bodies get an implicit `rt_scope_enter`/`join_scope` boundary
+where lowering can **prove** no arena-allocated value escapes the
+iteration. The analysis fails closed: any construct it cannot
+clear — aggregate writes to outer variables, appends to outer
+slices, arena values in `ret`/`brk`/`cont` positions, captures by
+closures or defers — keeps today's whole-fn scoping. `scope {}`
+remains the documented manual control for bail cases.
+
+Supporting bindings:
+
+- **Fail closed, always.** A wrong "no escape" verdict is a
+  dangling pointer; a wrong "escapes" verdict is only a missed
+  optimization. The analysis errs toward the latter everywhere.
+- **Bailout preserves observable behavior.** Cases that don't
+  verify keep exactly today's reclamation timing — implicit
+  scoping only ever *adds* reclamation opportunities, never moves
+  one later.
+- **Scope boundary placement is per-iteration, not per-statement.**
+  One enter/leave pair per loop-body execution; the C lane already
+  emits this shape for `scope {}` (codegen.oxl:4664 plain,
+  5443 frame). The native lane mirrors it when it gains susp
+  bodies (WI-0049).
+- **`scope {}` inside a provably-safe loop still wins** — explicit
+  boundaries nest inside the implicit one unchanged.
+- **Cost accounting:** proven-safe loops pay one scope
+  enter/teardown per iteration (O(allocations) at leave,
+  bounded); bail-out loops pay exactly what they pay today.
+  Numeric-only loops with no calls may skip the boundary
+  entirely — nothing exists to reclaim.
+
+## Consequences
+
+- Long-lived loops (daemons, the #373 hmac repro) get bounded
+  retention without source changes: measured 1360MB → 312MB peak
+  with an explicit `scope {}` — the implicit form recovers the
+  same class for free where provable.
+- Retained growables (`push` onto outer slices, concatenation
+  into outer strings) are the primary bail trigger; users who
+  want the accumulation pattern to also reclaim keep the explicit
+  `scope {}` + `own` idiom.
+- This is the rust/go-hybrid memory posture: automatic bounded
+  reclamation where provable (Go ergonomics, no GC), zero added
+  cost where unprovable (Rust zero-cost). No per-iteration tax on
+  code that allocates nothing.
+- WI-0050's spec/plan stages design the escape lattice; the
+  verifier (`verify_lir`/ADR-0031) is not the enforcement point —
+  correctness lives in the analysis itself, with the carve-list
+  idiom (loud diag on unhandled) as the fallback shape.

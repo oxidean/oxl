@@ -1296,6 +1296,8 @@ int rt_is_root(void) { return tls_task && tls_task->is_root; }
  * gui.run captures the enclosing scope this way before opening its own
  * inner scopes, then binds mailboxes/chans to it. */
 void *rt_scope_current(void) { return tls_scope; }
+void rt_scope_set(void *s) { tls_scope = s; }
+_Static_assert(sizeof(RtScope) <= RT_SCOPE_MAX, "RtScope exceeds emitted frame-scope bound");
 
 int64_t rt_task_data(RtTask *t) { return t->chan_res; }
 
@@ -2758,6 +2760,7 @@ RtSlice *rt_slice_own(RtSlice s, int64_t esz) {
 RtSlice *rt_slice_ownp(RtSlice *s, int64_t esz) {
     return rt_slice_own(*s, esz);
 }
+RtSlice rt_slice_pushp(RtSlice *s, int64_t esz, void *v) { return rt_slice_push(*s, esz, v); }
 
 /* release an own slice: the backing block (via base — a resliced
  * slice's ptr is interior and can't reach the header) then the box.

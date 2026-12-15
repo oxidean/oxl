@@ -4296,7 +4296,7 @@ fn resolve_named(ck: ref Ck, s: str) -> str {
         return s
     }
     cand := ck.cur_mod + "." + head
-    if collections.map_has(ck.structs, cand) || collections.map_has(ck.enums, cand) || collections.map_has(ck.fns, cand) || collections.map_has(ck.ifaces, cand) {
+    if collections.map_has(ck.structs, cand) || collections.map_has(ck.enums, cand) || collections.map_has(ck.fns, cand) || collections.map_has(ck.ifaces, cand) || collections.map_has(ck.globals, cand) {
         return ck.cur_mod + "." + s
     }
     return s

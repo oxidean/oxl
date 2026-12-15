@@ -259,42 +259,50 @@ fn test_lir_logic() {
     nodiag(out, "logic")
 }
 
-// defer is fn-scoped: deferp registers at push; a single deferr
-// drain precedes each ret — work() drains 2 before its explicit
-// ret, loopdef() drains before its implicit fn-end ret, and no
+// defer is fn-scoped: the plan ops expand to the rt defer stack —
+// rt_defer_mark at entry, malloc+rt_defer_push per registration site,
+// rt_defer_drain_to before each ret — plus one generated thunk fn
+// per site that replays the captured call. work() drains before its
+// explicit ret, loopdef() before its implicit fn-end ret, and no
 // scope-exit drains appear anywhere else.
 fn test_lir_defer() {
     out := native.emit_lir_alloc(ckfx("defer.oxl"), 0, "")
     testing.expect(strings.contains(out, "fn work("), "work fn present")
-    testing.expect(strings.contains(out, "deferp "), "defer push ops")
-    testing.expect(countoc(out, "deferp ") == 6, "defer pushes: work 2 + loopdef/mutrecv/sretdef/floatdef 1")
-    testing.expect(countoc(out, "deferr ") == 5, "one drain per deferring fn")
-    testing.expect(countoc(out, "deferr 2") == 1, "work drains its 2")
+    testing.expect(!strings.contains(out, "deferp "), "defer push ops expanded to rt calls")
+    testing.expect(countoc(out, "call rt_defer_mark") == 5, "one entry mark per deferring fn")
+    testing.expect(countoc(out, "call rt_defer_push") == 6, "defer pushes: work 2 + loopdef/mutrecv/sretdef/floatdef 1")
+    testing.expect(countoc(out, "call rt_defer_drain_to") == 5, "one drain per deferring fn")
+    testing.expect(countoc(out, "call malloc") == 6, "one env malloc per registration site")
+    testing.expect(strings.contains(out, "fn work$d0(") && strings.contains(out, "fn work$d1("), "work thunk fns emitted")
+    testing.expect(strings.contains(out, ", work$d0"), "push site refs the thunk sym")
     // b5: the drain precedes operand evaluation — `return 42` drains
     // before the imm that materializes the operand, not after it
-    testing.expect(strings.contains(out, "deferr 2\n  imm"), "work drain precedes operand imm")
-    testing.expect(strings.contains(out, "deferr 1\n  ret"), "loopdef drain precedes ret")
-    testing.expect(strings.contains(out, "deferp rt_println_str"), "deferred builtin carries rt specialization")
-    testing.expect(strings.contains(out, "deferp C.bump"), "pointer-receiver method defer registers")
-    testing.expect(strings.contains(out, "deferp rt_itoa"), "sret builtin defer maps to rt op")
-    testing.expect(strings.contains(out, "deferp rt_atof"), "scalar builtin defer maps to rt op")
+    wout := fnsub(out, "fn work(")
+    di := find(wout, "call rt_defer_drain_to")
+    ii := find(wout, "imm %v6, 42")
+    testing.expect(di >= 0 && ii >= 0 && di < ii, "work drain precedes operand imm")
+    testing.expect(strings.contains(out, "call rt_println_str"), "deferred builtin calls the rt specialization")
+    testing.expect(strings.contains(out, "call C.bump"), "pointer-receiver method defer calls the impl")
+    testing.expect(strings.contains(out, "call rt_itoa"), "sret builtin defer calls the rt op")
+    testing.expect(strings.contains(out, "call rt_atof"), "scalar builtin defer calls the rt op")
     csout := fnsub(out, "fn csarg(")
     testing.expect(strings.contains(csout, "call rt_str"), "direct cstr println converts via rt_str")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "defer")
-    // defer captures must snapshot at registration — cstr and
-    // aggregate args would alias a reusable address, so they are
-    // diagnosed (P2) instead of recording a silently-wrong plan;
-    // deferred len on a slice has no rt_len ABI at all
+    // defer captures snapshot at registration — the env is a fresh
+    // malloc and conversion/copies run before rt_defer_push, so cstr,
+    // aggregate, and value-receiver args all lower. Deferred len on a
+    // slice still has no rt_len ABI and bespoke builtins still have no
+    // rt_ symbol — those stay diagnosed.
     dout := native.emit_lir_alloc(ckfx("deferdiag.oxl"), 0, "")
-    testing.expect(!strings.contains(dout, "deferp "), "deferred cstr/aggregate args are diagnosed, not lowered")
-    testing.expect(!strings.contains(dout, "deferp rt_len"), "deferred len on a slice has no rt_len ABI")
-    testing.expect(strings.contains(dout, "defer `println` cstr arg"), "cstr defer arg diagnosed")
-    testing.expect(strings.contains(dout, "defer aggregate arg"), "aggregate defer arg diagnosed")
+    testing.expect(!strings.contains(dout, "deferp "), "defer push ops expanded to rt calls")
+    dcs := fnsub(dout, "fn csarg(")
+    testing.expect(find(dcs, "call rt_str") >= 0 && find(dcs, "call rt_str") < find(dcs, "call rt_defer_push"), "cstr arg converts at registration")
+    testing.expect(strings.contains(dout, "fn csarg$d0(") && strings.contains(dout, "fn aggarg$d0(") && strings.contains(dout, "fn valrecv$d0("), "cstr/aggregate/value-receiver defer thunks emitted")
+    testing.expect(strings.contains(fnsub(dout, "fn valrecv$d0("), "call P.show"), "value-receiver thunk calls the method")
     testing.expect(strings.contains(dout, "defer `len` on non-str arg"), "slice-len defer diagnosed")
-    testing.expect(strings.contains(dout, "defer method call on aggregate value receiver"), "value-receiver defer diagnosed")
     testing.expect(strings.contains(dout, "defer `substr` unsupported"), "bespoke builtin defer diagnosed")
-    testing.expect(countoc(dout, "lir: ") == 5, "exactly the five intentional defer diags")
+    testing.expect(countoc(dout, "lir: ") == 2, "exactly the two remaining defer diags")
     testing.expect(!strings.contains(dout, "verify:"), "deferdiag verify clean")
 }
 
@@ -306,7 +314,7 @@ fn test_lir_layout() {
     testing.expect(strings.contains(out, ".Lstr0 \"a\\nb\""), "decoded string rodata listing")
     testing.expect(strings.contains(out, ".Lstr1 \"a\\tb\\0q\""), "NUL escape preserves following bytes")
     testing.expect(strings.contains(out, "imm %v2, 3 w64"), "decoded string length")
-    testing.expect(strings.contains(out, "imm %v3, 1 w64"), "byte mkslice stride")
+    testing.expect(strings.contains(out, "imm %v2, 1 w64"), "byte mkslice stride")
     bout := fnsub(out, "fn bytes(")
     testing.expect(len(bout) > 0, "bytes fn present")
     testing.expect(preendline(bout, "st [%v", " w8"), "byte element store width")
@@ -343,9 +351,17 @@ fn test_lir_layout() {
 // have registered it. The post-pass must drain at both returns.
 fn test_lir_defer_loop() {
     out := native.emit_lir_alloc(ckfx("deferloop.oxl"), 0, "")
-    testing.expect(countoc(out, "deferp ") == 1, "one loop defer push")
-    testing.expect(countoc(out, "deferr 1") == 2, "both returns drain loop defer")
-    testing.expect(countoc(out, "deferr 1\n  imm") == 2, "loop drains precede return operands")
+    testing.expect(countoc(out, "call rt_defer_push") == 1, "one loop defer push")
+    testing.expect(countoc(out, "call rt_defer_drain_to") == 2, "both returns drain loop defer")
+    // each drain still precedes its return operand's materialization
+    lout := fnsub(out, "fn loopret(")
+    d1 := find(lout, "call rt_defer_drain_to")
+    i1 := find(lout, "imm %v8, 0")
+    testing.expect(d1 >= 0 && i1 >= 0 && d1 < i1, "loopret early-return drain precedes operand")
+    rest := substr(lout, i1, len(lout))
+    d2 := find(rest, "call rt_defer_drain_to")
+    i2 := find(rest, "imm %v3, 1")
+    testing.expect(d2 >= 0 && i2 >= 0 && d2 < i2, "loopret done-return drain precedes operand")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "deferloop")
 }
@@ -415,7 +431,7 @@ fn test_lir_generic_mkslice() {
     if ai >= 0 {
         scoped = substr(scoped, 0, ai)
     }
-    testing.expect(strings.contains(scoped, "imm %v4, 1 w64"), "generic mkslice byte stride")
+    testing.expect(strings.contains(scoped, "imm %v3, 1 w64"), "generic mkslice byte stride")
     testing.expect(stoffw(scoped, "0", "8"), "generic byte element store width")
     testing.expect(!strings.contains(out, "verify:"), "verify clean")
     nodiag(out, "generic")
@@ -429,9 +445,9 @@ fn test_lir_spill_entry_path() {
     ops[0].id = 0
     ops[0].succ = push(mkslice(int, 0), 0)
     ops[0].pred = push(mkslice(int, 0), 0)
-    rl := native.LirOp{k: native.k_reload(), w: 0, dst: 0, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0)}
-    sp := native.LirOp{k: native.k_spill(), w: 0, dst: -1, a: 0, b: -1, aux: 0, s: "", v: mkslice(int, 0)}
-    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0)}
+    rl := native.LirOp{k: native.k_reload(), w: 0, dst: 0, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: nil}
+    sp := native.LirOp{k: native.k_spill(), w: 0, dst: -1, a: 0, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: nil}
+    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 0, s: "", v: mkslice(int, 0), vt: nil}
     ops[0].ops = push(mkslice(native.LirOp, 0), rl)
     ops[0].ops = push(ops[0].ops, sp)
     ops[0].ops = push(ops[0].ops, br)
@@ -462,11 +478,11 @@ fn verify_cfg_base() -> []native.LirBlock {
     ops[1].ops = mkslice(native.LirOp, 0)
     ops[1].succ = mkslice(int, 0)
     ops[1].pred = mkslice(int, 0)
-    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 1, s: "", v: mkslice(int, 0)}
+    br := native.LirOp{k: native.k_bra(), w: 0, dst: -1, a: -1, b: -1, aux: 1, s: "", v: mkslice(int, 0), vt: nil}
     ops[0].ops = push(ops[0].ops, br)
     ops[0].succ = push(ops[0].succ, 1)
     ops[1].pred = push(ops[1].pred, 0)
-    r := native.LirOp{k: native.k_ret(), w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: mkslice(int, 0)}
+    r := native.LirOp{k: native.k_ret(), w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: mkslice(int, 0), vt: nil}
     ops[1].ops = push(ops[1].ops, r)
     return ops
 }

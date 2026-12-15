@@ -132,6 +132,13 @@ fn k_trap() -> int {
     return 26
 }
 
+// frsz: placeholder for a susp callee's frame byte size — carries the
+// poll fn's qname in s; lfix_frsz rewrites it to k_imm once all fns
+// are lowered (forward refs resolve post-order)
+fn k_frsz() -> int {
+    return 27
+}
+
 fn w8() -> int {
     return 8
 }
@@ -161,6 +168,7 @@ struct LirOp {
     aux: int,
     s: str,
     v: []int,
+    vt: []int, // deferp: per-arg type indices — env marshal sizes + thunk loads
 }
 
 struct LirBlock { id: int, ops: []LirOp, succ: []int, pred: []int }
@@ -178,6 +186,7 @@ struct LirFn {
     susp: int,
     nslot: int,
     slotw: []int, // per-slot byte size (ids 0..nslot-1; spill slots extend past nslot at 8B each)
+    fbytes: int, // susp fn: heap frame byte size (task/frame allocs read it)
 }
 
 // one materialized (iface, impl) vtab — entries are tag strings:
@@ -192,7 +201,10 @@ struct LirProg {
     romap: own collections.Map,
     diags: []str,
     vtabs: []LVTab, // (iface, impl) jump arrays, .text-resident
+    globals: []LGlob, // .bss data symbols — storage written by l_ginit
 }
+
+struct LGlob { name: str, size: int }
 
 // ---------- lowering state ----------
 struct L {
@@ -227,13 +239,30 @@ struct L {
     // after lfn returns, so len(prog.fns) collides across closures
     // of one fn (F17)
     fret1: int, // current fn's ret1 tyid (iface conversions on ret)
+    fretk: int, // original retk — f.retk is rewritten to 1 (poll code) for susp fns
     vts: own collections.Map, // "w|impl" -> 1 vtab pair dedup
     vtl: []str, // materialized vtab pairs in discovery order
+    fnvw: own collections.Map, // "fnv_wrap$<qn>" -> 1 zero-env wrapper dedup
+    // susp state (P9.3): frame ptr/task vregs, saved scope, resume
+    // counter + blocks, frame-slot layout, open scopes, retk2 stash
+    frv: int,
+    taskv: int,
+    savedv: int,
+    s0blk: int,
+    staten: int,
+    sblk: []int,
+    sopen: []int,
+    lsd: []int, // sopen depth at each enclosing loop entry
+    drop_done: own collections.Map, // synthesized l_drop_<n> names
+    last2: int, // susp pair call: the err vreg produced at READY (-1 unset)
+    fsize: int,
+    foff: []int, // slot id -> frame byte offset (susp fns; -1 = stack)
+    ndth: int, // susp defer-thunk counter (per fn — `$d` suffix)
 }
 
 // ---------- vreg/emit helpers ----------
 fn lop(k: int) -> LirOp {
-    return LirOp{k: k, w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: nil}
+    return LirOp{k: k, w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: nil, vt: nil}
 }
 
 fn lnewv(lx: mut L, w: int) -> int {
@@ -295,10 +324,10 @@ fn lw(ck: ref check.Ck, t: int) -> int {
     if k == check.k_float() {
         return wf64()
     }
-    if k == check.k_cstr() || k == check.k_own() || k == check.k_ref() || k == check.k_mut() || k == check.k_chan() || k == check.k_fn() || k == check.k_scope() || k == check.k_err() || k == check.k_var() {
+    if k == check.k_cstr() || k == check.k_own() || k == check.k_ref() || k == check.k_mut() || k == check.k_chan() || k == check.k_scope() || k == check.k_err() || k == check.k_var() || k == check.k_shared() {
         return w64()
     }
-    return 0 // str/slice/struct/enum/iface/shared/void -> memory
+    return 0 // str/slice/struct/enum/iface/void/fn -> memory
 }
 
 // byte extent of a field list under lfoff's layout math — each

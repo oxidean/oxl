@@ -41,6 +41,10 @@ fn sec_rodata() -> int {
     return 2
 }
 
+fn sec_bss() -> int {
+    return 3
+}
+
 fn r_pc32() -> int {
     return 2
 } // R_X86_64_PC32
@@ -157,11 +161,11 @@ fn elf_write(img: ref ObjImage) -> []byte {
     str := mkslice(byte, 1) // leading NUL
     nmoff := mkslice(int, 0) // per-sym name offset, parallel to final sym order
     // ---- shstrtab ----
-    shs := ".text" + nul() + ".rodata" + nul() + ".rela.text" + nul() + ".symtab" + nul() + ".strtab" + nul() + ".shstrtab" + nul()
+    shs := ".text" + nul() + ".rodata" + nul() + ".rela.text" + nul() + ".symtab" + nul() + ".strtab" + nul() + ".shstrtab" + nul() + ".bss" + nul()
     shn := shs as []byte
 
-    // section indexes: 0 null, 1 text, 2 rodata, 3 rela.text,
-    // 4 symtab, 5 strtab, 6 shstrtab
+    // section indexes: 0 null, 1 text, 2 rodata, 3 bss, 4 rela.text,
+    // 5 symtab, 6 strtab, 7 shstrtab
     sym := mkslice(byte, 0)
 
     // [0] null symbol — 24 zero bytes
@@ -169,6 +173,8 @@ fn elf_write(img: ref ObjImage) -> []byte {
     // section symbols (local, STT_SECTION type=3)
     sym = app_sym(sym, 0, 3, 1, 0, 0) // .text
     sym = app_sym(sym, 0, 3, 2, 0, 0) // .rodata
+    sym = app_sym(sym, 0, 3, 3, 0, 0) // .bss
+    nmoff = push(nmoff, 0)
     nmoff = push(nmoff, 0)
     nmoff = push(nmoff, 0)
     // defined syms (fns and any section-pinned locals) — names
@@ -182,6 +188,9 @@ fn elf_write(img: ref ObjImage) -> []byte {
         if s.sec == sec_rodata() {
             shndx = 2
         }
+        if s.sec == sec_bss() {
+            shndx = 3
+        }
         // local rodata labels vs global fns: names starting '.'
         // stay local
         bind := 1
@@ -191,6 +200,8 @@ fn elf_write(img: ref ObjImage) -> []byte {
         }
         if bind == 0 {
             info = 3 // local STT_OBJECT-ish (section-relative data)
+        } else if s.sec == sec_bss() {
+            info = 16 | 1 // global OBJECT
         } else {
             info = 16 | 2 // global FUNC
         }
@@ -214,19 +225,20 @@ fn elf_write(img: ref ObjImage) -> []byte {
     i = 0
     for i < len(img.syms) {
         if !collections.map_has(six, img.syms[i].name) {
-            collections.map_set(six, img.syms[i].name, 3 + i)
+            collections.map_set(six, img.syms[i].name, 4 + i)
         }
         i = i + 1
     }
     i = 0
     for i < len(img.exts) {
         if !collections.map_has(six, img.exts[i]) {
-            collections.map_set(six, img.exts[i], 3 + len(img.syms) + i)
+            collections.map_set(six, img.exts[i], 4 + len(img.syms) + i)
         }
         i = i + 1
     }
     collections.map_set(six, ".text", 1)
     collections.map_set(six, ".rodata", 2)
+    collections.map_set(six, ".bss", 3)
 
     // ---- rela.text ----
     rela := mkslice(byte, 0)
@@ -264,9 +276,21 @@ fn elf_write(img: ref ObjImage) -> []byte {
     wb_le16(w, 0) // phentsize
     wb_le16(w, 0) // phnum
     wb_le16(w, 64) // shentsize
-    wb_le16(w, 7) // shnum
-    wb_le16(w, 6) // shstrndx
+    wb_le16(w, 8) // shnum
+    wb_le16(w, 7) // shstrndx
 
+    // .bss size: max(off+size) over sec==3 syms — NOBITS occupies no
+    // file bytes; the offset recorded is the conceptual post-shstrtab
+    // address
+    bssz := 0
+    i = 0
+    for i < len(img.syms) {
+        s2 := img.syms[i]
+        if s2.sec == sec_bss() && s2.off + s2.size > bssz {
+            bssz = s2.off + s2.size
+        }
+        i = i + 1
+    }
     // section file offsets (order: text, rodata, rela, symtab, strtab,
     // shstrtab); offsets recorded for the shdr table
     wb_align(w, 16)
@@ -288,25 +312,28 @@ fn elf_write(img: ref ObjImage) -> []byte {
     wb_align(w, 8)
     shoff := len(w.b)
 
-    // section headers — 7 × 64 bytes
+    // section headers — 8 × 64 bytes
     wb_pad(w, 64) // null shdr
     // name offsets into shstrtab: computed from the literal layout
-    // ".text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0"
+    // ".text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.bss\0"
     n_text := 1
     n_rodata := 7
     n_rela := 15
     n_symtab := 26
     n_strtab := 34
     n_shstr := 42
+    n_bss := 52
     // .text: PROGBITS(1) AX(6) align16
     app_shdr(w, n_text, 1, 6, 0, off_text, len(img.text), 0, 0, 16, 0)
     // .rodata: PROGBITS A(2) align8
     app_shdr(w, n_rodata, 1, 2, 0, off_rodata, len(img.rodata), 0, 0, 8, 0)
-    // .rela.text: RELA(4) link=4(symtab) info=1(text) align8 ent24
-    app_shdr(w, n_rela, 4, 0, 0, off_rela, len(rela), 4, 1, 8, 24)
-    // .symtab: SYMTAB(2) link=5(strtab) info=first global idx align8 ent24
-    nlocal := 3 + count_locals(img) // null + 2 secsyms + locals
-    app_shdr(w, n_symtab, 2, 0, 0, off_sym, len(sym), 5, nlocal, 8, 24)
+    // .bss: NOBITS(8) WA(3) align8 — no file bytes; off is conceptual
+    app_shdr(w, n_bss, 8, 3, 0, off_shstr + len(shn), bssz, 0, 0, 8, 0)
+    // .rela.text: RELA(4) link=5(symtab) info=1(text) align8 ent24
+    app_shdr(w, n_rela, 4, 0, 0, off_rela, len(rela), 5, 1, 8, 24)
+    // .symtab: SYMTAB(2) link=6(strtab) info=first global idx align8 ent24
+    nlocal := 4 + count_locals(img) // null + 3 secsyms + locals
+    app_shdr(w, n_symtab, 2, 0, 0, off_sym, len(sym), 6, nlocal, 8, 24)
     // .strtab / .shstrtab: STRTAB(3)
     app_shdr(w, n_strtab, 3, 0, 0, off_str, len(str), 0, 0, 1, 0)
     app_shdr(w, n_shstr, 3, 0, 0, off_shstr, len(shn), 0, 0, 1, 0)
@@ -336,7 +363,7 @@ fn count_locals(img: ref ObjImage) -> int {
 }
 
 fn sym_index(img: ref ObjImage, name: str) -> int {
-    // emission order: [0]null [1]text-sec [2]rodata-sec, then img.syms
+    // emission order: [0]null [1]text [2]rodata [3]bss, then img.syms
     // (locals+globals interleaved), then img.exts
     if name == ".text" {
         return 1
@@ -344,14 +371,17 @@ fn sym_index(img: ref ObjImage, name: str) -> int {
     if name == ".rodata" {
         return 2
     }
+    if name == ".bss" {
+        return 3
+    }
     i := 0
     for i < len(img.syms) {
         if img.syms[i].name == name {
-            return 3 + i
+            return 4 + i
         }
         i = i + 1
     }
-    base := 3 + len(img.syms)
+    base := 4 + len(img.syms)
     i = 0
     for i < len(img.exts) {
         if img.exts[i] == name {

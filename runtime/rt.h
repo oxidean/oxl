@@ -408,6 +408,7 @@ RtSlice rt_mkslice(int64_t n, int64_t esz);            /* len==cap==n, zeroed */
 RtSlice rt_slice_push(RtSlice s, int64_t esz, void *v); /* grow + append */
 RtSlice *rt_slice_own(RtSlice s, int64_t esz);          /* deep-copy to heap: own []T */
 RtSlice *rt_slice_ownp(RtSlice *s, int64_t esz);        /* rt_slice_own with pointer arg (native lane) */
+RtSlice rt_slice_pushp(RtSlice *s, int64_t esz, void *v); /* rt_slice_push with pointer arg (native lane) */
 void rt_slice_free(RtSlice *s);                         /* free base+box of an own []T */
 
 /* --- function values (B4): {env, fnptr} fat pair. The callee
@@ -614,3 +615,10 @@ OxlStr rt_sqlite_errstr_rc(int64_t rc); /* scope-copied text for a raw sqlite rc
 
 /* entry: generated code provides oxl_main() */
 void oxl_main(void);
+
+/* susp-poll lane support: poll drivers save/restore tls_scope across
+ * invocations through this setter (the native lane cannot emit a TLS
+ * load/store). Frame-inline RtScope storage needs a compile-time bound
+ * — rt_scope_sizeof() is runtime; emitted code sizes sc fields by this. */
+void rt_scope_set(void *s);
+#define RT_SCOPE_MAX 512

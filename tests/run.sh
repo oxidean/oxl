@@ -421,8 +421,8 @@ fi
 # archive since this lane emits and links real ELF objects.
 #   1. parity — each corpus file builds on the C lane and the native
 #      lane; stdout + exit code must byte-match
-#   2. carve — every tests/native_carve.txt entry must refuse with
-#      the fork-6 diag (tagged susp users, never silently skipped)
+#   2. carve — every tests/native_carve.txt entry must refuse the
+#      native build (tagged feature gaps, never silently skipped)
 #   3. tripwire — no unlisted tests/*.oxl may emit fork-6; a new one
 #      is either a missing carve tag or an encoder regression
 #   4. determinism + emit surface — `--emit-only` twice must cmp
@@ -456,17 +456,107 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
         "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
         "bootstrap/codegen/native/testdata/newnil.oxl:td-newnil" \
-        "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5"; do
+        "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5" \
+        "tests/collections_test.oxl:collections" \
+        "tests/defer_test.oxl:defer-test" \
+        "tests/fnval.oxl:fnval" \
+        "tests/closure_fnfield.oxl:closure-fnfield" \
+        "tests/closure_shadow.oxl:closure-shadow"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
-    # carve: each tagged file must refuse with the fork-6 diag — a
-    # silent pass means the tag is stale, a different diag means the
-    # carve regressed
+    # test parity — `oxl test` output must match the C lane byte-for-
+    # byte modulo volatile `ms=N` timing tokens. These files were
+    # carved until the generic-ret1 / str-as-slice / binop-width /
+    # f64-return fixes landed; each is a full `oxl test` run, so a
+    # native regression in ANY tested path fails the gate. stderr is
+    # dropped: the native lane emits compile-time `native:` diags the
+    # C lane doesn't (skipped susp/'no layout' fns not on test paths).
+    nat_tpar() {
+        local src="$1" tag="$2" cout nout crc nrc
+        cout=$(with_timeout 120 "$OXL" test "$src" 2>/dev/null) && crc=0 || crc=$?
+        nout=$(with_timeout 120 "$OXL" test --target native "$src" 2>/dev/null) && nrc=0 || nrc=$?
+        { [ "$crc" = 124 ] || [ "$nrc" = 124 ]; } && { echo "FAIL native-test $tag timeout: c=$crc native=$nrc"; return 1; }
+        [ "$crc" = "$nrc" ] || { echo "FAIL native-test $tag rc: c=$crc native=$nrc"; return 1; }
+        cout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$cout")
+        nout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$nout")
+        [ "$cout" = "$nout" ] || { echo "FAIL native-test $tag out:"; diff <(echo "$cout") <(echo "$nout") | head -10; return 1; }
+        echo "  native-test parity: $tag ok"
+    }
+    for spec in \
+        "tests/aesgcm_test.oxl:aesgcm" \
+        "tests/bignum_test.oxl:bignum" \
+        "tests/chacha_test.oxl:chacha" \
+        "tests/crypto_rand_test.oxl:crypto-rand" \
+        "tests/defer_test.oxl:defer-t" \
+        "tests/ed25519_test.oxl:ed25519" \
+        "tests/enc_test.oxl:enc" \
+        "tests/exec_test.oxl:exec" \
+        "tests/flaglog_test.oxl:flaglog" \
+        "tests/float_test.oxl:float" \
+        "tests/fsops_test.oxl:fsops" \
+        "tests/grpc_wire_test.oxl:grpc-wire" \
+        "tests/hkdf_test.oxl:hkdf" \
+        "tests/http2_frame_test.oxl:h2-frame" \
+        "tests/http2_hpack_test.oxl:h2-hpack" \
+        "tests/io_test.oxl:io" \
+        "tests/mtls_test.oxl:mtls" \
+        "tests/nistec_test.oxl:nistec" \
+        "tests/qpack_negative_test.oxl:qpack-neg" \
+        "tests/qpack_test.oxl:qpack" \
+        "tests/regexp_test.oxl:regexp" \
+        "tests/rsa_test.oxl:rsa" \
+        "tests/sha1_test.oxl:sha1" \
+        "tests/sha512_test.oxl:sha512" \
+        "tests/stdlib_test.oxl:stdlib" \
+        "tests/tls_keys_test.oxl:tls-keys" \
+        "tests/util_test.oxl:util" \
+        "tests/x25519_test.oxl:x25519" \
+        "tests/x509_test.oxl:x509"; do
+        par "tpar-${spec##*:}" nat_tpar "${spec%%:*}" "${spec##*:}"
+    done
+    # x509-env: every test fn guards on its OXL_SSL_* scenario — an
+    # unset-env run skips all four and reports vacuous parity. Run the
+    # comparison once per explicit config (same four the C-binary
+    # checks use below).
+    nat_tpar_x509() {
+        local cfg cf cd cout nout crc nrc
+        for cfg in \
+            "tests/fixtures/x509/roots.pem|" \
+            "|tests/fixtures/x509/dir" \
+            "tests/fixtures/x509/does-not-exist.pem|" \
+            "|tests/fixtures/x509/dirbad"; do
+            cf=${cfg%%|*}; cd=${cfg##*|}
+            cout=$(OXL_SSL_CERT_FILE="$cf" OXL_SSL_CERT_DIR="$cd" with_timeout 120 "$OXL" test tests/x509_env_test.oxl 2>/dev/null) && crc=0 || crc=$?
+            nout=$(OXL_SSL_CERT_FILE="$cf" OXL_SSL_CERT_DIR="$cd" with_timeout 120 "$OXL" test --target native tests/x509_env_test.oxl 2>/dev/null) && nrc=0 || nrc=$?
+            { [ "$crc" = 124 ] || [ "$nrc" = 124 ]; } && { echo "FAIL native-test x509-env timeout: c=$crc native=$nrc"; return 1; }
+            [ "$crc" = "$nrc" ] || { echo "FAIL native-test x509-env rc ($cf/$cd): c=$crc native=$nrc"; return 1; }
+            cout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$cout")
+            nout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$nout")
+            [ "$cout" = "$nout" ] || { echo "FAIL native-test x509-env out ($cf/$cd):"; diff <(echo "$cout") <(echo "$nout") | head -10; return 1; }
+        done
+        echo "  native-test parity: x509-env ok"
+    }
+    par "tpar-x509-env" nat_tpar_x509
+    par_join "native-test parity" || exit 1
+    echo "  native-test parity: 34 files / 38 comparisons"
+    # carve: each tagged file must refuse the native build — a silent
+    # pass means the tag is stale (P9.3 retired the fork-6 susp-op
+    # diags; remaining refusals are per-gap diagnostics). *_test
+    # entries can't `oxl build` (no oxl_main) — gate them through the
+    # test harness so the check isn't vacuous.
     nat_carve() {
-        local cf="$1" cout
-        cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
-        grep -q 'fork-6 carve' <<<"$cout" || { echo "FAIL native-lane carve $cf: $cout"; return 1; }
+        local cf="$1" cout rc
+        case "$cf" in
+            *_test.oxl)
+                cout=$(with_timeout 120 "$OXL" test --target native "$cf" 2>&1); rc=$?
+                [ "$rc" = 0 ] && { echo "FAIL native-lane carve $cf: test harness ran anyway"; return 1; }
+                [ "$rc" = 124 ] && { echo "FAIL native-lane carve $cf: harness timed out"; return 1; }
+                ;;
+            *)
+                cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
+                ;;
+        esac
         return 0
     }
     while IFS= read -r cf; do
@@ -475,8 +565,10 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     done < tests/native_carve.txt
     par_join "native-lane carve" || exit 1
     echo "  native-lane carve: $(grep -c '^tests/' tests/native_carve.txt) tagged entries refuse"
-    # tripwire: unlisted corpus files must not emit fork-6 — either
-    # they build clean or fail on a different diag
+    # tripwire: unlisted corpus files must build natively — a silent
+    # non-zero exit is drift the carve list is supposed to name.
+    # *_test files are skipped: they can't `oxl build` (no oxl_main)
+    # and their lane coverage is the tpar/harness lists above.
     nat_trip() {
         local cf="$1" cout crc=0
         cout=$("$OXL" build --target native "$cf" -o "$scratch/tw-$(basename "$cf" .oxl)$EXE" 2>&1) || crc=$?
@@ -484,14 +576,16 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         # a compiler crash (signal exit) is a regression, not "another
         # diag" — refuse to pass it silently
         [ "$crc" -gt 128 ] && { echo "FAIL native-lane tripwire $cf crashed rc=$crc: $cout"; return 1; }
+        [ "$crc" != 0 ] && { echo "FAIL native-lane tripwire $cf rc=$crc (carve it or fix the lane): $cout"; return 1; }
         return 0
     }
     for cf in tests/*.oxl; do
         grep -qx "$cf" tests/native_carve.txt && continue
+        case "$cf" in *_test.oxl) continue ;; esac
         par "trip-$(basename "$cf" .oxl)" nat_trip "$cf"
     done
     par_join "native-lane tripwire" || exit 1
-    echo "  native-lane tripwire: no unlisted fork-6"
+    echo "  native-lane tripwire: all unlisted fixtures build"
     # emit surface: `--emit-only` writes the object at -o; two emits
     # must be byte-identical; `--emit-obj` links and keeps <out>.o;
     # a spelled non-host --triple must refuse

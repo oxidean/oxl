@@ -25,10 +25,14 @@ analysis lands with zero emitted-code delta.
    :2560, `expr_borrows` :2701). Bail triggers per spec §Contracts
    (outer arena-capable aggregate writes, arena-carrying exits,
    defer/spawn/go/select, captures, susp parks, unclassified).
-3. **Verdict carrier** — `Node.For` gains the flag (e.g.
-   `sc: int` — 0 bail / 1 wrap / 2 no-boundary-needed). Plan-time
-   choice confirmed: field on the node (identity side-tables are
-   fragile across node copies; one int on a union member is cheap).
+3. **Verdict carrier** — amended at P50.1 implementation: enum
+   payloads are immutable post-construction (probed — `.sc =` on a
+   bound variant errors), so `Node.For` cannot carry the flag.
+   Landed instead: `parser.NList` gains `lsc: int`; the `for` body
+   is always a `Node.List{items}` whose head cons is a mutable
+   struct — match-bound `own` fields write through (probed). Only
+   `1` is ever stored (wrap); nil/empty bodies and bail/no-alloc
+   all read as 0 — fail-closed, zero-copy, no lookup plumbing.
 4. **Coverage instrumentation** — `--dump-loop-scopes` debug flag
    prints per-loop verdicts (file:line → verdict + bail reason);
    run over tests/fixtures + std/ + bootstrap/ to produce the

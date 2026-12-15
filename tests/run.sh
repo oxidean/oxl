@@ -340,6 +340,12 @@ sect "oxl test: os"
 out=$("$TB/tests__os_test$EXE")
 grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
+sect "oxl test: check loop-scope verdicts"
+out=$("$TB/tests__check_lscope_test$EXE")
+for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scalar test_lscope_closure; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL check-lscope: $out"; exit 1; }
+done
+
 sect "oxl test: native LIR + regalloc"
 out=$("$TB/tests__native_lir_test$EXE")
 printf '%s\n' "$out" >&2

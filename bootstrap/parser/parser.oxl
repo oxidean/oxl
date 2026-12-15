@@ -30,7 +30,11 @@ struct PCur {
 //
 // One variant per `{tag: ...}` node the parser emits. Child lists are
 // `own NList` cons cells; optional children are `own Node` = nil.
-struct NList { v: own Node, next: own NList }
+//
+// `lsc` is checker metadata, never part of the node payload: nonzero
+// only on the head cons of a `Node.List` that is a `for` body —
+// 1 = implicit per-iteration scope wrap (ADR-0035 / WI-0050).
+struct NList { v: own Node, next: own NList, lsc: int }
 
 // Nodes carrying a source span append `lo`/`hi` byte offsets ([lo, hi)
 // of the tokens that formed them) — the checker's LSP index resolves

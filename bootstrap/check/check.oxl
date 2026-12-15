@@ -7079,6 +7079,772 @@ fn block_node(ck: mut Ck, body: ref parser.Node, env: mut Env) {
     }
 }
 
+// ---------- implicit per-iteration scoping (WI-0050 / ADR-0035) ----------
+// Every `Node.For` gets an escape verdict after its body checks: the
+// lanes read it from the body List's head cons (`items.lsc` —
+// parser.NList) and wrap safe loops in rt_scope_enter/leave per
+// iteration, reclaiming callee temporaries that today accumulate in
+// the caller's arena (#373). The verdict is fail-closed: anything the
+// analysis cannot classify bails to today's emission.
+//
+// verdict: 0 bail / 1 wrap / 2 no-alloc (nothing to reclaim — emit no
+// boundary so the loop pays no enter/join cost).
+
+// does `t`'s storage possibly retain scope-arena memory — mirrors
+// taint_may_d's aggregate walk. Positive: str/slice/iface/fn (env
+// record)/shared/err/var/unk and aggregates transitively containing
+// them; negative: scalars, cstr, chan/scope handles. own/ref/mut
+// recurse — an own box or borrowed struct holding a str field
+// dangles the same way when stored out.
+fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
+    if t < 0 || t >= len(ck.tyv) {
+        return 1
+    }
+    if d > 32 {
+        return 1
+    }
+    k := ck.tyv[t].k
+    if k == k_str() || k == k_slice() || k == k_iface() || k == k_fn() || k == k_shared() || k == k_err() || k == k_var() || k == k_unk() {
+        return 1
+    }
+    if k == k_cstr() || k == k_chan() || k == k_scope() {
+        return 0
+    }
+    if k == k_own() || k == k_ref() || k == k_mut() {
+        i := ck.tyv[t].i
+        if i < 0 {
+            return 0
+        }
+        return may_hold_arena_d(ck, i, d + 1)
+    }
+    if k == k_struct() {
+        i := ck.tyv[t].i
+        if i < 0 && len(ck.tyv[t].name) > 0 && collections.map_has(ck.structs, ck.tyv[t].name) {
+            [si, serr] = collections.map_get(ck.structs, ck.tyv[t].name)
+            if serr == nil {
+                i = si
+            }
+        }
+        if i < 0 {
+            return 0
+        }
+        fl := ck.structsv[i].fields
+        for fl != nil {
+            if may_hold_arena_d(ck, fl.v.t, d + 1) == 1 {
+                return 1
+            }
+            fl = fl.next
+        }
+        return 0
+    }
+    if k == k_enum() {
+        i := ck.tyv[t].i
+        if i < 0 && len(ck.tyv[t].name) > 0 && collections.map_has(ck.enums, ck.tyv[t].name) {
+            [ei2, eerr] = collections.map_get(ck.enums, ck.tyv[t].name)
+            if eerr == nil {
+                i = ei2
+            }
+        }
+        if i < 0 {
+            return 0
+        }
+        vl := ck.enumsv[i].vars
+        for vl != nil {
+            fl := vl.v.fields
+            for fl != nil {
+                if may_hold_arena_d(ck, fl.v.t, d + 1) == 1 {
+                    return 1
+                }
+                fl = fl.next
+            }
+            vl = vl.next
+        }
+        return 0
+    }
+    return 0
+}
+
+fn may_hold_arena(ck: ref Ck, t: int) -> int {
+    return may_hold_arena_d(ck, t, 0)
+}
+
+// names bound anywhere inside `n` (closure bodies excluded — they
+// scope their own bindings) — the loop-local set of the verdict walk.
+fn lscope_binds(n: ref parser.Node, acc: own SList) -> own SList {
+    if n == nil {
+        return acc
+    }
+    match n {
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                acc = lscope_binds(l.v, acc)
+                l = l.next
+            }
+            return acc
+        }
+        parser.Node.Let{name} => {
+            return scons(name, acc)
+        }
+        parser.Node.Bind{name} => {
+            return scons(name, acc)
+        }
+        parser.Node.Let2{names} => {
+            i := find(names, ",")
+            if i >= 0 {
+                acc = scons(substr(names, 0, i), acc)
+                acc = scons(substr(names, i + 1, len(names)), acc)
+                return acc
+            }
+            return scons(names, acc)
+        }
+        parser.Node.Scope{body} => {
+            return lscope_binds(body, acc)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_binds(body, acc)
+        }
+        parser.Node.If{then, els} => {
+            acc = lscope_binds(then, acc)
+            return lscope_binds(els, acc)
+        }
+        parser.Node.For{body} => {
+            return lscope_binds(body, acc)
+        }
+        parser.Node.Match{arms} => {
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{pat, body} => {
+                        match pat {
+                            parser.Node.Pat{binds} => {
+                                bl := binds
+                                for bl != nil {
+                                    match bl.v {
+                                        parser.Node.PatBind{name} => {
+                                            acc = scons(name, acc)
+                                        }
+                                        _ => {
+                                        }
+                                    }
+                                    bl = bl.next
+                                }
+                            }
+                            _ => {
+                            }
+                        }
+                        acc = lscope_binds(body, acc)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return acc
+        }
+        parser.Node.Select{arms} => {
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.SArm{bind, body} => {
+                        if len(bind) > 0 {
+                            acc = scons(bind, acc)
+                        }
+                        acc = lscope_binds(body, acc)
+                    }
+                    _ => {
+                    }
+                }
+                al = al.next
+            }
+            return acc
+        }
+        _ => {
+            return acc
+        }
+    }
+}
+
+// any Closure node in `n` — v1 bails on every closure literal (spec
+// trigger 4; capture analysis is a widening follow-up).
+fn lscope_has_closure(n: ref parser.Node) -> int {
+    if n == nil {
+        return 0
+    }
+    match n {
+        parser.Node.Closure{params, body} => {
+            return 1
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                if lscope_has_closure(l.v) == 1 {
+                    return 1
+                }
+                l = l.next
+            }
+            return 0
+        }
+        parser.Node.Call{f, args} => {
+            if lscope_has_closure(f) == 1 {
+                return 1
+            }
+            return lscope_list_closure(args)
+        }
+        parser.Node.Bin{l, r} => {
+            if lscope_has_closure(l) == 1 {
+                return 1
+            }
+            return lscope_has_closure(r)
+        }
+        parser.Node.Un{e} => {
+            return lscope_has_closure(e)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_has_closure(obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_has_closure(obj) == 1 {
+                return 1
+            }
+            return lscope_has_closure(idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_has_closure(obj) == 1 || lscope_has_closure(lo) == 1 {
+                return 1
+            }
+            return lscope_has_closure(hi)
+        }
+        parser.Node.Lit{obj, fields} => {
+            if lscope_has_closure(obj) == 1 {
+                return 1
+            }
+            return lscope_list_closure(fields)
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_has_closure(val)
+        }
+        parser.Node.As{e} => {
+            return lscope_has_closure(e)
+        }
+        parser.Node.Let{init} => {
+            return lscope_has_closure(init)
+        }
+        parser.Node.Bind{init} => {
+            return lscope_has_closure(init)
+        }
+        parser.Node.Let2{call} => {
+            return lscope_has_closure(call)
+        }
+        parser.Node.Assign{target, val} => {
+            if lscope_has_closure(target) == 1 {
+                return 1
+            }
+            return lscope_has_closure(val)
+        }
+        parser.Node.ExprStmt{e} => {
+            return lscope_has_closure(e)
+        }
+        parser.Node.Ret{vals} => {
+            return lscope_list_closure(vals)
+        }
+        parser.Node.If{cond, then, els} => {
+            if lscope_has_closure(cond) == 1 || lscope_has_closure(then) == 1 {
+                return 1
+            }
+            return lscope_has_closure(els)
+        }
+        parser.Node.For{cond, body} => {
+            if lscope_has_closure(cond) == 1 {
+                return 1
+            }
+            return lscope_has_closure(body)
+        }
+        parser.Node.Scope{body} => {
+            return lscope_has_closure(body)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_has_closure(body)
+        }
+        parser.Node.Match{e, arms} => {
+            if lscope_has_closure(e) == 1 {
+                return 1
+            }
+            return lscope_list_closure(arms)
+        }
+        parser.Node.MArm{pat, body} => {
+            if lscope_has_closure(pat) == 1 {
+                return 1
+            }
+            return lscope_has_closure(body)
+        }
+        parser.Node.Defer{call} => {
+            return lscope_has_closure(call)
+        }
+        parser.Node.Spawn{e} => {
+            return lscope_has_closure(e)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            return lscope_has_closure(e)
+        }
+        parser.Node.Go{e} => {
+            return lscope_has_closure(e)
+        }
+        parser.Node.GoIn{sc, e} => {
+            if lscope_has_closure(sc) == 1 {
+                return 1
+            }
+            return lscope_has_closure(e)
+        }
+        parser.Node.Select{arms} => {
+            return lscope_list_closure(arms)
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            if lscope_has_closure(ch) == 1 || lscope_has_closure(ms) == 1 {
+                return 1
+            }
+            return lscope_has_closure(body)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+fn lscope_list_closure(items: ref parser.NList) -> int {
+    l := items
+    for l != nil {
+        if lscope_has_closure(l.v) == 1 {
+            return 1
+        }
+        l = l.next
+    }
+    return 0
+}
+
+// defer env records, task frames, parks and select state must outlive
+// the iteration — any of these in the body bails the wrap (triggers
+// 3 and 5).
+fn lscope_ops_bail(ck: mut Ck, n: ref parser.Node) -> int {
+    if n == nil {
+        return 0
+    }
+    match n {
+        parser.Node.Defer{call} => {
+            return 1
+        }
+        parser.Node.Spawn{e} => {
+            return 1
+        }
+        parser.Node.SpawnBlocking{e} => {
+            return 1
+        }
+        parser.Node.Go{e} => {
+            return 1
+        }
+        parser.Node.GoIn{sc, e} => {
+            return 1
+        }
+        parser.Node.Select{arms} => {
+            return 1
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                if lscope_ops_bail(ck, l.v) == 1 {
+                    return 1
+                }
+                l = l.next
+            }
+            return 0
+        }
+        parser.Node.Scope{body} => {
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.If{then, els} => {
+            if lscope_ops_bail(ck, then) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, els)
+        }
+        parser.Node.For{body} => {
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.Match{arms} => {
+            return lscope_arms_ops(ck, arms)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+fn lscope_arms_ops(ck: mut Ck, arms: ref parser.NList) -> int {
+    am := arms
+    for am != nil {
+        match am.v {
+            parser.Node.MArm{body} => {
+                if lscope_ops_bail(ck, body) == 1 {
+                    return 1
+                }
+            }
+            _ => {
+            }
+        }
+        am = am.next
+    }
+    return 0
+}
+
+// could `e` evaluate to a plain scalar — JInt/JFloat literals, unops
+// over them, and names resolving to a non-arena type. Anything else
+// counts as arena-capable (fail-closed).
+fn lscope_scalar_expr(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
+    if e == nil {
+        return 1
+    }
+    match e {
+        parser.Node.JInt(_) => {
+            return 1
+        }
+        parser.Node.JFloat(_) => {
+            return 1
+        }
+        parser.Node.Name{n} => {
+            t := env_get(ck, env, n)
+            if t >= 0 && may_hold_arena(ck, t) == 0 {
+                return 1
+            }
+            return 0
+        }
+        parser.Node.Un{e} => {
+            return lscope_scalar_expr(ck, env, e)
+        }
+        parser.Node.Bin{op, l, r} => {
+            if op != "+" {
+                if lscope_scalar_expr(ck, env, l) == 1 && lscope_scalar_expr(ck, env, r) == 1 {
+                    return 1
+                }
+            }
+            return 0
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+// may `n` allocate scope-arena memory during one iteration — any
+// call, aggregate literal, closure env record, or unproven `+`
+// concat. Writes never allocate: they land in storage that already
+// exists. Uncertain exprs count as allocating.
+fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
+    if n == nil {
+        return 0
+    }
+    match n {
+        parser.Node.Call{f, args} => {
+            return 1
+        }
+        parser.Node.Lit{obj, fields} => {
+            return 1
+        }
+        parser.Node.Closure{params, body} => {
+            return 1
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                if lscope_may_alloc(ck, env, l.v) == 1 {
+                    return 1
+                }
+                l = l.next
+            }
+            return 0
+        }
+        parser.Node.Bin{op, l, r} => {
+            if op == "+" {
+                if lscope_scalar_expr(ck, env, l) == 0 || lscope_scalar_expr(ck, env, r) == 0 {
+                    return 1
+                }
+            }
+            if lscope_may_alloc(ck, env, l) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, r)
+        }
+        parser.Node.Un{e} => {
+            return lscope_may_alloc(ck, env, e)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_may_alloc(ck, env, obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_may_alloc(ck, env, obj) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_may_alloc(ck, env, obj) == 1 || lscope_may_alloc(ck, env, lo) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, hi)
+        }
+        parser.Node.As{e} => {
+            return lscope_may_alloc(ck, env, e)
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_may_alloc(ck, env, val)
+        }
+        parser.Node.Let{init} => {
+            return lscope_may_alloc(ck, env, init)
+        }
+        parser.Node.Bind{init} => {
+            return lscope_may_alloc(ck, env, init)
+        }
+        parser.Node.Let2{call} => {
+            return lscope_may_alloc(ck, env, call)
+        }
+        parser.Node.Assign{target, val} => {
+            if lscope_may_alloc(ck, env, target) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, val)
+        }
+        parser.Node.ExprStmt{e} => {
+            return lscope_may_alloc(ck, env, e)
+        }
+        parser.Node.Ret{vals} => {
+            l2 := vals
+            for l2 != nil {
+                if lscope_may_alloc(ck, env, l2.v) == 1 {
+                    return 1
+                }
+                l2 = l2.next
+            }
+            return 0
+        }
+        parser.Node.If{cond, then, els} => {
+            if lscope_may_alloc(ck, env, cond) == 1 || lscope_may_alloc(ck, env, then) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, els)
+        }
+        parser.Node.For{cond, body} => {
+            if lscope_may_alloc(ck, env, cond) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, body)
+        }
+        parser.Node.Scope{body} => {
+            return lscope_may_alloc(ck, env, body)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_may_alloc(ck, env, body)
+        }
+        parser.Node.Match{e, arms} => {
+            if lscope_may_alloc(ck, env, e) == 1 {
+                return 1
+            }
+            am := arms
+            for am != nil {
+                if lscope_may_alloc(ck, env, am.v) == 1 {
+                    return 1
+                }
+                am = am.next
+            }
+            return 0
+        }
+        parser.Node.MArm{pat, body} => {
+            if lscope_may_alloc(ck, env, pat) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, body)
+        }
+        parser.Node.Defer{call} => {
+            return 1
+        }
+        parser.Node.Spawn{e} => {
+            return 1
+        }
+        parser.Node.SpawnBlocking{e} => {
+            return 1
+        }
+        parser.Node.Go{e} => {
+            return 1
+        }
+        parser.Node.GoIn{sc, e} => {
+            return 1
+        }
+        parser.Node.Select{arms} => {
+            return 1
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            if lscope_may_alloc(ck, env, ch) == 1 || lscope_may_alloc(ck, env, ms) == 1 {
+                return 1
+            }
+            return lscope_may_alloc(ck, env, body)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+// a write whose root name resolves outside the loop body to an
+// arena-capable type stores iteration-arena data into storage that
+// outlives the iteration — bail (trigger 1). Scalar writes to outer
+// names (counters, accumulators) are always safe.
+fn lscope_outer_write(ck: ref Ck, env: ref Env, bound: ref SList, target: ref parser.Node) -> int {
+    rn := taint_root(target)
+    if len(rn) == 0 {
+        return 1
+    }
+    if sl_has(bound, rn) && env_get(ck, env, rn) < 0 {
+        return 0
+    }
+    t := env_get(ck, env, rn)
+    if t < 0 || may_hold_arena(ck, t) == 1 {
+        return 1
+    }
+    return 0
+}
+
+// an early exit whose carried value is arena-capable lets iteration
+// memory out (trigger 2); scalar exits are safe.
+fn lscope_ret_bails(ck: ref Ck, env: ref Env, vals: ref parser.NList) -> int {
+    vl := vals
+    for vl != nil {
+        if lscope_scalar_expr(ck, env, vl.v) == 0 {
+            return 1
+        }
+        vl = vl.next
+    }
+    return 0
+}
+
+// the escape walk — 0 when the body is scope-safe, else a bail
+// reason code for the OXL_LOOP_SCOPES dump.
+fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node) -> int {
+    if n == nil {
+        return 0
+    }
+    match n {
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                r := lscope_stmts_bail(ck, env, bound, l.v)
+                if r != 0 {
+                    return r
+                }
+                l = l.next
+            }
+            return 0
+        }
+        parser.Node.Scope{body} => {
+            return lscope_stmts_bail(ck, env, bound, body)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_stmts_bail(ck, env, bound, body)
+        }
+        parser.Node.Assign{target, val} => {
+            if lscope_outer_write(ck, env, bound, target) == 1 {
+                return 1
+            }
+            return 0
+        }
+        parser.Node.Ret{vals} => {
+            if lscope_ret_bails(ck, env, vals) == 1 {
+                return 2
+            }
+            return 0
+        }
+        parser.Node.If{then, els} => {
+            r := lscope_stmts_bail(ck, env, bound, then)
+            if r != 0 {
+                return r
+            }
+            return lscope_stmts_bail(ck, env, bound, els)
+        }
+        parser.Node.For{body} => {
+            return lscope_stmts_bail(ck, env, bound, body)
+        }
+        parser.Node.Match{arms} => {
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        r := lscope_stmts_bail(ck, env, bound, body)
+                        if r != 0 {
+                            return r
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return 0
+        }
+        parser.Node.Skip{text} => {
+            return 3
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+fn lscope_bail_reason(n: int) -> str {
+    if n == 1 {
+        return "outer aggregate write"
+    }
+    if n == 2 {
+        return "arena exit value"
+    }
+    if n == 3 {
+        return "unparsed stmt"
+    }
+    return "bail"
+}
+
+fn lscope_verdict_name(v: int) -> str {
+    if v == 1 {
+        return "wrap"
+    }
+    if v == 2 {
+        return "no-alloc"
+    }
+    return "bail"
+}
+
+// the verdict: 0 bail / 1 wrap / 2 no-alloc. Order: runtime-lifetime
+// ops bail outright, closures bail (v1), alloc-free bodies skip the
+// boundary, and the escape walk decides the rest.
+fn for_scope_verdict(ck: mut Ck, body: ref parser.Node, env: ref Env) -> int {
+    if lscope_ops_bail(ck, body) == 1 {
+        return 0
+    }
+    if blk_susp_node(ck, body) {
+        return 0
+    }
+    if lscope_has_closure(body) == 1 {
+        return 0
+    }
+    if lscope_may_alloc(ck, env, body) == 0 {
+        return 2
+    }
+    bound := lscope_binds(body, nil)
+    if lscope_stmts_bail(ck, env, bound, body) == 0 {
+        return 1
+    }
+    return 0
+}
+
 fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
     if s != nil {
         slo := parser.nlo(s)
@@ -7484,6 +8250,29 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                     vpr_union(env, bl2.vp)
                     bl2 = bl2.next
                 }
+            }
+            // WI-0050: record the iteration-scope verdict on the body
+            // List's head cons — the lanes read it; bail wraps nothing.
+            lsv := for_scope_verdict(ck, body, env)
+            if lsv == 1 {
+                match body {
+                    parser.Node.List{items} => {
+                        if items != nil {
+                            items.lsc = 1
+                        }
+                    }
+                    _ => {
+                    }
+                }
+            }
+            if len(rt_getenv("OXL_LOOP_SCOPES")) > 0 {
+                lsr := lscope_bail_reason(lscope_stmts_bail(ck, env, lscope_binds(body, nil), body))
+                if lsv == 1 {
+                    lsr = "wrap"
+                } else if lsv == 2 {
+                    lsr = "no-alloc"
+                }
+                println("lscope " + ck.cur_file + " verdict=" + lscope_verdict_name(lsv) + " " + lsr)
             }
         }
         parser.Node.Break => {

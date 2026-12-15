@@ -1,0 +1,145 @@
+package main
+
+// WI-0050 P50.1 — implicit per-iteration scoping: checker escape
+// verdict per `for` body (ADR-0035). The verdict travels on the body
+// List's head cons (`NList.lsc`): 1 marks a scope-safe wrap loop, 0
+// is bail or no-alloc. These tests assert the verdicts on the
+// tests/testdata/lscope fixtures — emission itself is unchanged at
+// this stage (lanes consume the carrier in P50.2+).
+import "std/testing"
+
+import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/parser"
+
+fn ckfx(path: str) -> own check.CkRes {
+    r := check.check_file("tests/testdata/lscope/" + path, 1)
+    testing.expect(r != nil, "check " + path + ": nil result")
+    if r != nil {
+        testing.expect(len(r.ck.diags) == 0, "check " + path + ": " + itoa(len(r.ck.diags)) + " diags")
+    }
+    return r
+}
+
+// every `for` body's verdict in `r`, in source order — read off the
+// body List head's lsc carrier.
+fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
+    if n == nil {
+        return acc
+    }
+    match n {
+        parser.Node.For{body} => {
+            v := 0
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil {
+                        v = items.lsc
+                    }
+                }
+                _ => {
+                }
+            }
+            acc = push(acc, v)
+            return for_verdicts(body, acc)
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                acc = for_verdicts(l.v, acc)
+                l = l.next
+            }
+            return acc
+        }
+        parser.Node.Fn{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.If{then, els} => {
+            acc = for_verdicts(then, acc)
+            return for_verdicts(els, acc)
+        }
+        parser.Node.Scope{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Unsafe{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Match{arms} => {
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        acc = for_verdicts(body, acc)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return acc
+        }
+        parser.Node.Select{arms} => {
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.SArm{body} => {
+                        acc = for_verdicts(body, acc)
+                    }
+                    _ => {
+                    }
+                }
+                al = al.next
+            }
+            return acc
+        }
+        _ => {
+            return acc
+        }
+    }
+}
+
+fn verdicts(r: own check.CkRes) -> []int {
+    acc := mkslice(int, 0)
+    i := 0
+    for i < len(r.items) {
+        acc = for_verdicts(r.items[i].node, acc)
+        i = i + 1
+    }
+    return acc
+}
+
+fn expect1(path: str, want: int, tag: str) {
+    r := ckfx(path)
+    vs := verdicts(r)
+    testing.expect(len(vs) == 1, tag + ": expected 1 loop")
+    if len(vs) == 1 {
+        testing.expect(vs[0] == want, tag + ": verdict " + itoa(vs[0]) + " != " + itoa(want))
+    }
+}
+
+fn test_lscope_noalloc() {
+    expect1("noalloc.oxl", 0, "scalar loop skips boundary")
+}
+
+fn test_lscope_wrap() {
+    expect1("wrap.oxl", 1, "alloc loop without escapes wraps")
+}
+
+fn test_lscope_outer_write() {
+    expect1("outerwrite.oxl", 0, "outer str write bails")
+}
+
+fn test_lscope_defer() {
+    expect1("deferbail.oxl", 0, "defer in body bails")
+}
+
+fn test_lscope_ret_arena() {
+    expect1("retarena.oxl", 0, "arena exit value bails")
+}
+
+fn test_lscope_ret_scalar() {
+    expect1("retscalar.oxl", 0, "scalar exit body has no allocs")
+}
+
+fn test_lscope_closure() {
+    expect1("closurebail.oxl", 0, "closure capture bails")
+}

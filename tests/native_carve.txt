@@ -9,9 +9,7 @@ tests/cancel_join.oxl
 tests/chanbuf_close.oxl
 tests/chanbuf.oxl
 tests/chan_own.oxl
-tests/closure_fnfield.oxl
 tests/closure_mcall.oxl
-tests/closure_shadow.oxl
 tests/conc_ping.oxl
 tests/conc_scale.oxl
 tests/container_list.oxl
@@ -22,7 +20,6 @@ tests/defer_trap.oxl
 tests/db_sql.oxl
 tests/extra_aws.oxl
 tests/fmt_v.oxl
-tests/fnval.oxl
 tests/grpc_interop_test.oxl
 tests/grpc_wire_test.oxl
 tests/gui_cancel.oxl

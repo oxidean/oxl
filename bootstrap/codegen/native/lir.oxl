@@ -229,6 +229,7 @@ struct L {
     fret1: int, // current fn's ret1 tyid (iface conversions on ret)
     vts: own collections.Map, // "w|impl" -> 1 vtab pair dedup
     vtl: []str, // materialized vtab pairs in discovery order
+    fnvw: own collections.Map, // "fnv_wrap$<qn>" -> 1 zero-env wrapper dedup
 }
 
 // ---------- vreg/emit helpers ----------
@@ -295,10 +296,10 @@ fn lw(ck: ref check.Ck, t: int) -> int {
     if k == check.k_float() {
         return wf64()
     }
-    if k == check.k_cstr() || k == check.k_own() || k == check.k_ref() || k == check.k_mut() || k == check.k_chan() || k == check.k_fn() || k == check.k_scope() || k == check.k_err() || k == check.k_var() {
+    if k == check.k_cstr() || k == check.k_own() || k == check.k_ref() || k == check.k_mut() || k == check.k_chan() || k == check.k_scope() || k == check.k_err() || k == check.k_var() {
         return w64()
     }
-    return 0 // str/slice/struct/enum/iface/shared/void -> memory
+    return 0 // str/slice/struct/enum/iface/shared/void/fn -> memory
 }
 
 // byte extent of a field list under lfoff's layout math — each

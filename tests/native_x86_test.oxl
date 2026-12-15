@@ -339,11 +339,11 @@ fn test_x86_f64() {
 }
 
 fn test_x86_fork6() {
-    // C6 susp carve: frame/clos ops encode as ud2 AND report a
-    // diagnostic — a silent trapping binary is the failure mode this
-    // guards against. clos.oxl exercises the k_clos lift op
-    // (defer ops expanded to rt calls since P9.1).
-    img := encfx_carve("clos.oxl")
+    // C6 susp carve: frame ops encode as ud2 AND report a diagnostic —
+    // a silent trapping binary is the failure mode this guards
+    // against. suspdecl.oxl's spawn-marked body emits k_frame
+    // (defer ops expanded in P9.1, clos pairs materialized in P9.2).
+    img := encfx_carve("suspdecl.oxl")
     n := 0
     i := 0
     for i < len(img.diags) {

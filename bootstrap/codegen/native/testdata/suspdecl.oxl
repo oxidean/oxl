@@ -1,0 +1,11 @@
+package main
+
+// susp-declared body: sleep_ms is a checker susp seed — `main` joins
+// ck.susp, lowering emits the k_frame decl marker, and the encoder
+// carves until P9.3 poll machines land. test_x86_fork6 retargeted
+// here when k_clos went live (P9.2).
+import "std/time"
+
+fn main() {
+    time.sleep_ms(1)
+}

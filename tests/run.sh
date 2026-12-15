@@ -495,8 +495,12 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/flaglog_test.oxl:flaglog" \
         "tests/float_test.oxl:float" \
         "tests/fsops_test.oxl:fsops" \
+        "tests/grpc_wire_test.oxl:grpc-wire" \
         "tests/hkdf_test.oxl:hkdf" \
+        "tests/http2_frame_test.oxl:h2-frame" \
+        "tests/http2_hpack_test.oxl:h2-hpack" \
         "tests/io_test.oxl:io" \
+        "tests/mtls_test.oxl:mtls" \
         "tests/nistec_test.oxl:nistec" \
         "tests/qpack_negative_test.oxl:qpack-neg" \
         "tests/qpack_test.oxl:qpack" \
@@ -505,6 +509,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/sha1_test.oxl:sha1" \
         "tests/sha512_test.oxl:sha512" \
         "tests/stdlib_test.oxl:stdlib" \
+        "tests/tls_keys_test.oxl:tls-keys" \
         "tests/util_test.oxl:util" \
         "tests/x25519_test.oxl:x25519" \
         "tests/x509_test.oxl:x509"; do
@@ -534,13 +539,24 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     }
     par "tpar-x509-env" nat_tpar_x509
     par_join "native-test parity" || exit 1
-    echo "  native-test parity: 26 files"
+    echo "  native-test parity: 34 files / 38 comparisons"
     # carve: each tagged file must refuse the native build — a silent
     # pass means the tag is stale (P9.3 retired the fork-6 susp-op
-    # diags; remaining refusals are per-gap diagnostics)
+    # diags; remaining refusals are per-gap diagnostics). *_test
+    # entries can't `oxl build` (no oxl_main) — gate them through the
+    # test harness so the check isn't vacuous.
     nat_carve() {
-        local cf="$1" cout
-        cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
+        local cf="$1" cout rc
+        case "$cf" in
+            *_test.oxl)
+                cout=$(with_timeout 120 "$OXL" test --target native "$cf" 2>&1); rc=$?
+                [ "$rc" = 0 ] && { echo "FAIL native-lane carve $cf: test harness ran anyway"; return 1; }
+                [ "$rc" = 124 ] && { echo "FAIL native-lane carve $cf: harness timed out"; return 1; }
+                ;;
+            *)
+                cout=$("$OXL" build --target native "$cf" -o "$scratch/carve-$(basename "$cf" .oxl)$EXE" 2>&1) && { echo "FAIL native-lane carve $cf: linked anyway"; return 1; }
+                ;;
+        esac
         return 0
     }
     while IFS= read -r cf; do
@@ -549,8 +565,10 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     done < tests/native_carve.txt
     par_join "native-lane carve" || exit 1
     echo "  native-lane carve: $(grep -c '^tests/' tests/native_carve.txt) tagged entries refuse"
-    # tripwire: unlisted corpus files must not emit fork-6 — either
-    # they build clean or fail on a different diag
+    # tripwire: unlisted corpus files must build natively — a silent
+    # non-zero exit is drift the carve list is supposed to name.
+    # *_test files are skipped: they can't `oxl build` (no oxl_main)
+    # and their lane coverage is the tpar/harness lists above.
     nat_trip() {
         local cf="$1" cout crc=0
         cout=$("$OXL" build --target native "$cf" -o "$scratch/tw-$(basename "$cf" .oxl)$EXE" 2>&1) || crc=$?
@@ -558,14 +576,16 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         # a compiler crash (signal exit) is a regression, not "another
         # diag" — refuse to pass it silently
         [ "$crc" -gt 128 ] && { echo "FAIL native-lane tripwire $cf crashed rc=$crc: $cout"; return 1; }
+        [ "$crc" != 0 ] && { echo "FAIL native-lane tripwire $cf rc=$crc (carve it or fix the lane): $cout"; return 1; }
         return 0
     }
     for cf in tests/*.oxl; do
         grep -qx "$cf" tests/native_carve.txt && continue
+        case "$cf" in *_test.oxl) continue ;; esac
         par "trip-$(basename "$cf" .oxl)" nat_trip "$cf"
     done
     par_join "native-lane tripwire" || exit 1
-    echo "  native-lane tripwire: no unlisted fork-6"
+    echo "  native-lane tripwire: all unlisted fixtures build"
     # emit surface: `--emit-only` writes the object at -o; two emits
     # must be byte-identical; `--emit-obj` links and keeps <out>.o;
     # a spelled non-host --triple must refuse

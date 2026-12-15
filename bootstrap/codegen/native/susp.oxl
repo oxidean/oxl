@@ -296,23 +296,36 @@ fn lstore_arg(lx: mut L, child: int, off: int, pt: int, v: int) -> int {
 // via rt_task_data (recv) or rt_scope_finish_named (sjoin)
 fn lsusp_leaf(lx: mut L, name: str, args: ref parser.NList) -> int {
     argv2 := mkslice(int, 0)
+    hav2 := mkslice(int, 0)
     al := args
     for al != nil {
-        argv2 = push(argv2, lexpr(lx, al.v))
+        v2 := lexpr(lx, al.v)
+        argv2 = push(argv2, v2)
+        // a later arg eval can park — each collected operand needs
+        // a frame slot so the poll marshal can re-materialize it
+        hav2 = push(hav2, lsusp_hold(lx, v2, w64()))
         al = al.next
     }
     // the sjoin scope operand must survive the park — a resumed
-    // frame re-enters past the lexpr, so its vreg is dead; hold it
-    // in a frame slot and take it for the finish call
+    // frame re-enters past the lexpr, so its vreg is dead; the
+    // arg hold doubles as the finish-call hold
     shold := -1
-    if name == "sjoin" && len(argv2) > 0 {
-        shold = lsusp_hold(lx, argv2[0], w64())
+    if name == "sjoin" && len(hav2) > 0 {
+        shold = hav2[0]
     }
     if name != "sjoin" {
         lcancel_chk(lx)
     }
     lpark_emit(lx)
-    pv := argv2
+    i9 := 0
+    pv := mkslice(int, 0)
+    for i9 < len(argv2) {
+        if hav2[i9] >= 0 {
+            argv2[i9] = lsusp_take(lx, hav2[i9], w64())
+        }
+        pv = push(pv, argv2[i9])
+        i9 = i9 + 1
+    }
     pv = push(pv, lx.taskv)
     sym := "rt_" + name + "_poll"
     if name == "sjoin" {
@@ -647,16 +660,39 @@ fn lspawn_susp(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, ar
         sig := lx.ck.fnsv[fi]
         il = sig.params
         if sig.typarams != nil {
-            bind = lcall_bind(lx, fi, args)
+            // dotted callee binds the receiver into params[0] —
+            // only when iv marks a real receiver (a pkg-qualified
+            // generic has no receiver to bind)
+            if iv >= 0 {
+                let robj: ref parser.Node = nil
+                match f {
+                    parser.Node.Field{obj, name} => {
+                        robj = obj
+                    }
+                    _ => {
+                    }
+                }
+                bind = lcall_bindr(lx, fi, robj, args)
+            } else {
+                bind = lcall_bind(lx, fi, args)
+            }
             cq = linst_name(lx, cq, fi, bind)
         }
     }
     // the scope expr evaluates first — a susp sc parks and kills
     // pre-eval vregs, so the frame-size + poll-addr vregs are only
-    // minted afterwards
+    // minted afterwards; lcallee already minted the receiver vreg,
+    // so iv must be held across this eval like tsk below
+    hiv := -1
+    if sc != nil && iv >= 0 {
+        hiv = lsusp_hold(lx, iv, w64())
+    }
     sv := -1
     if sc != nil {
         sv = lexpr(lx, sc)
+    }
+    if hiv >= 0 {
+        iv = lsusp_take(lx, hiv, w64())
     }
     szv := lnewv(lx, w64())
     fsz := lop(k_frsz())
@@ -755,7 +791,21 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
         // generic callee: bind now — the arg types below need the
         // substitution, and the tramp calls the specialized name
         if xs.typarams != nil {
-            sbind = lcall_bindr(lx, xfi, nil, args)
+            // dotted callee binds the receiver into params[0] —
+            // only when iv marks a real receiver
+            if iv >= 0 {
+                let xobj: ref parser.Node = nil
+                match f {
+                    parser.Node.Field{obj, name} => {
+                        xobj = obj
+                    }
+                    _ => {
+                    }
+                }
+                sbind = lcall_bindr(lx, xfi, xobj, args)
+            } else {
+                sbind = lcall_bindr(lx, xfi, nil, args)
+            }
             sretk = xs.retk
             if xs.ret1 >= 0 {
                 sret1 = lsub(lx, check.subst_ty(lx.ck, xs.ret1, sbind))
@@ -806,10 +856,19 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
     bslot := lnewslot(lx, 8)
     lstore(lx, lslotaddr(lx, bslot), 0, blob, w64())
     o := 0
+    // a susp sc parks before iv's store — hold the receiver across
+    // the eval (same rule as bslot)
+    hiv2 := -1
+    if sc != nil && iv >= 0 {
+        hiv2 = lsusp_hold(lx, iv, w64())
+    }
     if sc != nil {
         sv := lexpr(lx, sc)
         lstore(lx, lload(lx, lslotaddr(lx, bslot), 0, w64()), 0, sv, w64())
         o = 8
+    }
+    if hiv2 >= 0 {
+        iv = lsusp_take(lx, hiv2, w64())
     }
     if iv >= 0 {
         lstore(lx, lload(lx, lslotaddr(lx, bslot), 0, w64()), o, iv, w64())
@@ -842,10 +901,12 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
         }
         if xtern == 1 && lw(lx.ck, wt) == 0 {
             sz := lsize(lx.ck, wt)
-            fv := lsplitv(lx, mkslice(int, 0), v, sz)
+            fv := lsplitv(lx, mkslice(int, 0), v, sz, wt)
             i2 := 0
             for i2 < len(fv) {
-                lstore(lx, lload(lx, lslotaddr(lx, bslot), 0, w64()), o, fv[i2], w64())
+                // store at the field's ABI class — a w64 store of an
+                // SSE-class vreg writes the reg number's bits
+                lstore(lx, lload(lx, lslotaddr(lx, bslot), 0, w64()), o, fv[i2], lx.f.vw[fv[i2]])
                 o = o + 8
                 i2 = i2 + 1
             }
@@ -2014,21 +2075,25 @@ fn ldefer_susp(lx: mut L, call: ref parser.Node) {
             // in a frame slot (avs) and the env store reloads it.
             avs := mkslice(int, 0)
             at := mkslice(int, 0)
+            // receiver/iface-pair captures are word values — mark
+            // them t_int: t_unk reads as a 16-byte aggregate, so the
+            // marshal would lcopy *pointee* bytes into env and the
+            // thunk would hand the callee an env field address
             if iv >= 0 && kind == 0 {
                 s0 := lnewslot(lx, 8)
                 lstore(lx, lslotaddr(lx, s0), 0, iv, w64())
                 avs = push(avs, s0)
-                at = push(at, check.t_unk(lx.ck))
+                at = push(at, check.t_int(lx.ck))
             }
             if kind == 2 {
                 s0 := lnewslot(lx, 8)
                 lstore(lx, lslotaddr(lx, s0), 0, lload(lx, iv, 0, w64()), w64())
                 avs = push(avs, s0)
-                at = push(at, check.t_unk(lx.ck))
+                at = push(at, check.t_int(lx.ck))
                 s8 := lnewslot(lx, 8)
                 lstore(lx, lslotaddr(lx, s8), 0, lload(lx, iv, 8, w64()), w64())
                 avs = push(avs, s8)
-                at = push(at, check.t_unk(lx.ck))
+                at = push(at, check.t_int(lx.ck))
             }
             al := args
             for al != nil {

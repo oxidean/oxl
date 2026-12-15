@@ -16,12 +16,9 @@ tests/errors_as.oxl
 tests/extra_aws.oxl
 tests/fmt_v.oxl
 tests/grpc_interop_test.oxl
-tests/grpc_wire_test.oxl
 tests/gui_dom.oxl
 tests/http2_conn_test.oxl
 tests/http2_flow_test.oxl
-tests/http2_frame_test.oxl
-tests/http2_hpack_test.oxl
 tests/http2_interop_test.oxl
 tests/http2_proxy_test.oxl
 tests/http2_timeout_test.oxl
@@ -32,7 +29,6 @@ tests/log_slog.oxl
 tests/match.oxl
 tests/methods.oxl
 tests/mime.oxl
-tests/mtls_test.oxl
 tests/native_lir_test.oxl
 tests/native_x86_test.oxl
 tests/net_mail.oxl
@@ -44,7 +40,6 @@ tests/spawn_forms.oxl
 tests/text_template.oxl
 tests/tls_driver_test.oxl
 tests/tls_handshake_test.oxl
-tests/tls_keys_test.oxl
 tests/websocket_smoke.oxl
 tests/websocket_test.oxl
 tests/x86drv.oxl

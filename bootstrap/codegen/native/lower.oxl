@@ -121,11 +121,44 @@ fn lrodata(lx: mut L, s: str) -> str {
 // >16B aggregates are MEMORY-class — a silent gap here would be
 // worse than a diag, so callers bound sz themselves.
 // append form — several aggregate args concatenate into one arg list
-fn lsplitv(lx: mut L, dst: []int, addr: int, sz: int) -> []int {
-    off := 0
-    for off < sz {
-        dst = push(dst, lload(lx, addr, off, w64()))
-        off = off + 8
+fn lsplitv(lx: mut L, dst: []int, addr: int, sz: int, rt: int) -> []int {
+    // per-eightbyte SysV class: a pure-fp eightbyte rides in xmm,
+    // not a GP reg — mirror lret_agg's return-side classification
+    c0 := 0
+    c1 := 0
+    if rt >= 0 {
+        fl4 := lsfields(lx.ck, rt)
+        off := 0
+        for fl4 != nil {
+            fw4 := lw(lx.ck, fl4.v.t)
+            fsz := lsize(lx.ck, fl4.v.t)
+            if fsz < 8 {
+                fsz = 8
+            }
+            if fw4 == 0 {
+                ldiag(lx, "extern aggregate arg: nested field `" + fl4.v.n + "` makes a MEMORY-class layout — unsupported")
+            } else if fw4 == wf64() && fsz != 8 {
+                ldiag(lx, "extern aggregate arg: fp field `" + fl4.v.n + "` crosses an eightbyte — unsupported")
+            } else if fw4 == wf64() {
+                if off / 8 == 0 {
+                    c0 = 1
+                }
+                if off / 8 == 1 {
+                    c1 = 1
+                }
+            }
+            off = off + fsz
+            fl4 = fl4.next
+        }
+    }
+    off2 := 0
+    for off2 < sz {
+        aw := w64()
+        if off2 / 8 == 0 && c0 == 1 || off2 / 8 == 1 && c1 == 1 {
+            aw = wf64()
+        }
+        dst = push(dst, lload(lx, addr, off2, aw))
+        off2 = off2 + 8
     }
     return dst
 }
@@ -1880,14 +1913,25 @@ fn lbuiltin(lx: mut L, name: str, args: ref parser.NList, argv: []int) -> int {
             payload = check.chan_payload_arg(lx.ck, args.v)
         }
         vals := mkslice(int, 0)
+        hv := mkslice(int, 0)
         al := args
         vi := 0
         for al != nil {
             if !(vi == 0 && payload >= 0) {
                 vals = push(vals, lexpr(lx, al.v))
+                // a later arg eval can park — hold each value
+                // across the rest of the marshal loop
+                hv = push(hv, lsusp_hold(lx, vals[len(vals) - 1], w64()))
             }
             vi = vi + 1
             al = al.next
+        }
+        vi = 0
+        for vi < len(vals) {
+            if hv[vi] >= 0 {
+                vals[vi] = lsusp_take(lx, hv[vi], w64())
+            }
+            vi = vi + 1
         }
         cap := limm(lx, 0, w64())
         sc := limm(lx, 0, w64())
@@ -3268,7 +3312,14 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
             fi = fiv
             sig0 := lx.ck.fnsv[fi]
             if sig0.typarams != nil {
-                bind = lcall_bind(lx, fi, args)
+                // dotted callee binds the receiver into params[0]
+                // before the arg list — a package-qualified call has
+                // no receiver (mobj names the package, not a value)
+                if iv >= 0 {
+                    bind = lcall_bindr(lx, fi, mobj, args)
+                } else {
+                    bind = lcall_bind(lx, fi, args)
+                }
             }
             wl = sig0.params
             xtern = sig0.is_extern
@@ -3360,6 +3411,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     asv := mkslice(int, 0)
     awv := mkslice(int, 0)
     szv := mkslice(int, 0)
+    rtv := mkslice(int, 0)
     if !(kind == 3 && lbuiltin_typearg(pay) == 1) {
         for al != nil {
             v9 := lexpr(lx, al.v)
@@ -3394,6 +3446,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                 asv = push(asv, as9)
                 awv = push(awv, aw)
                 szv = push(szv, sz)
+                rtv = push(rtv, wt0)
             } else if sz > 16 {
                 // MEMORY class — the callee reads its bytes off the
                 // stack; mark the entry, keep the operand as the addr
@@ -3402,7 +3455,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                 hasmem = 1
             } else if sz > 0 {
                 nb2 := (sz + 7) / 8
-                argv = lsplitv(lx, argv, v9, sz)
+                argv = lsplitv(lx, argv, v9, sz, wt0)
                 for nb2 > 0 {
                     vt = push(vt, 0)
                     nb2 = nb2 - 1
@@ -3425,7 +3478,7 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                 hasmem = 1
             } else if sz > 0 {
                 nb2 := (sz + 7) / 8
-                argv = lsplitv(lx, argv, v9, sz)
+                argv = lsplitv(lx, argv, v9, sz, rtv[i9])
                 for nb2 > 0 {
                     vt = push(vt, 0)
                     nb2 = nb2 - 1
@@ -3551,8 +3604,14 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     o233 := lop(0)
     if kind == 1 {
         o233 = lop(k_calli())
-        // pair[1] is the code ptr — the encoder stages it in r10
-        o233.a = lload(lx, iv, 8, w64())
+        // pair[1] is the code ptr — the encoder stages it in r10;
+        // the pair addr reloads from ivs post-park (same rule as
+        // the callv path's ivr)
+        iv2 := iv
+        if susp_r == 1 {
+            iv2 = lload(lx, lslotaddr(lx, ivs), 0, w64())
+        }
+        o233.a = lload(lx, iv2, 8, w64())
     } else {
         o233 = lop(k_call())
         o233.s = qn
@@ -3755,11 +3814,18 @@ fn lexpr_slice(lx: mut L, obj: ref parser.Node, lo: ref parser.Node, hi: ref par
     hob := lsusp_hold(lx, ob, w64())
     lov := limm(lx, 0, w64())
     hiv := -1
+    hlov := -1
     if lo != nil {
         lov = lexpr(lx, lo)
+        // lo's vreg dies if the hi eval parks — hold it the same
+        // way the header addr is held across both bound evals
+        hlov = lsusp_hold(lx, lov, w64())
     }
     if hi != nil {
         hiv = lexpr(lx, hi)
+    }
+    if hlov >= 0 {
+        lov = lsusp_take(lx, hlov, w64())
     }
     if hob >= 0 {
         ob = lsusp_take(lx, hob, w64())
@@ -4256,7 +4322,7 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, sraw: int, isen
                             lbind(lx, n, ft, s2, 1)
                         } else {
                             pv := lload(lx, sv, 8 + lfioff(lx.ck, vfields, i), fw)
-                            lbind(lx, n, ft, pv, 0)
+                            lbindv(lx, n, ft, pv)
                         }
                     }
                     _ => {
@@ -4326,7 +4392,7 @@ fn lmatch_pat(lx: mut L, pat: ref parser.Node, sv: int, st: int, sraw: int, isen
                 // the binding must not mutate the scrutinee
                 db := lnewv(lx, fw2)
                 lmov(lx, db, sv, fw2)
-                lbind(lx, name, sraw, db, 0)
+                lbindv(lx, name, sraw, db)
             }
             lmatch_body(lx, body, dst, dstw, rtsz)
             lpop(lx)
@@ -5434,6 +5500,13 @@ fn lstmt_defer(lx: mut L, call: ref parser.Node) {
                 skip = 1
             }
             if kind == 0 {
+                if check.sl_has(lx.ck.susp, pay) {
+                    // susp fns lower to poll frames — a drain-time
+                    // plain call has no frame ABI; reject loudly
+                    // like lfnv_wrap does for fn values
+                    ldiag(lx, "defer of susp `" + pay + "` unsupported — susp entry is P9.3")
+                    skip = 1
+                }
                 o.s = pay
             }
             if kind == 3 {
@@ -5950,7 +6023,27 @@ fn ldefer_thunk(lx: mut L, tsym: str, csym: str, ind: int, at: []int, irt: int) 
         oc.aux = 0
         lemit(lx, oc)
     } else {
-        lrt(lx, csym, cv, 0)
+        cs2 := csym
+        if collections.map_has(lx.ck.fns, csym) {
+            [fi2, e2] = collections.map_get(lx.ck.fns, csym)
+            if e2 == 0 && lx.ck.fnsv[fi2].is_extern == 1 {
+                // extern syms spell the bare C name — strip the pkg
+                // prefix like lexpr_call/lfnv_wrap do
+                pb := csym as []byte
+                d := -1
+                i0 := 0
+                for i0 < len(csym) {
+                    if pb[i0] == 46 || pb[i0] == 47 {
+                        d = i0
+                    }
+                    i0 = i0 + 1
+                }
+                if d >= 0 {
+                    cs2 = substr(csym, d + 1, len(csym))
+                }
+            }
+        }
+        lrt(lx, cs2, cv, 0)
     }
     ro := lop(k_ret())
     ro.v = mkslice(int, 0)

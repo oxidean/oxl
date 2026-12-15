@@ -2,8 +2,9 @@
   "schema_version": 1,
   "id": "WI-0046",
   "title": "native backend phase 3: AArch64 + Mach-O/ELF",
-  "state": "intake",
+  "state": "specifying",
   "profile": "normal",
-  "current_stage": "intake",
-  "created_at": "2026-12-11T14:13:34Z"
+  "current_stage": "specification",
+  "created_at": "2026-12-11T14:13:34Z",
+  "updated_at": "2026-12-15T00:56:39Z"
 }

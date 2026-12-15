@@ -1,0 +1,14 @@
+schema_version: 1
+request_id: IN-0023
+work_item_id: WI-0050
+run_id: run_1797296289526_f68b57
+kind: decision
+question: Implicit per-iteration arena scoping changes observable memory behavior (frees escape-unsafe values earlier). Pick the direction for WI-0050/#373.
+options:
+    - 'B+A (recommended): implicit scoping behind a fail-closed escape analysis + document scope{} as manual control'
+    - 'A only: keep opt-in scope{}, document the idiom — no semantics change'
+    - 'C: per-statement temp scoping (smaller win, same analysis burden)'
+    - 'D: defer to a future allocator/memory-model rework'
+status: pending
+created_by: ox-agent
+created_at: "2026-12-15T00:58:39Z"

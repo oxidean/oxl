@@ -464,6 +464,54 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
+    # test parity — `oxl test` output must match the C lane byte-for-
+    # byte modulo volatile `ms=N` timing tokens. These files were
+    # carved until the generic-ret1 / str-as-slice / binop-width /
+    # f64-return fixes landed; each is a full `oxl test` run, so a
+    # native regression in ANY tested path fails the gate. stderr is
+    # dropped: the native lane emits compile-time `native:` diags the
+    # C lane doesn't (skipped susp/'no layout' fns not on test paths).
+    nat_tpar() {
+        local src="$1" tag="$2" cout nout crc nrc
+        cout=$("$OXL" test "$src" 2>/dev/null) && crc=0 || crc=$?
+        nout=$("$OXL" test --target native "$src" 2>/dev/null) && nrc=0 || nrc=$?
+        [ "$crc" = "$nrc" ] || { echo "FAIL native-test $tag rc: c=$crc native=$nrc"; return 1; }
+        cout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$cout")
+        nout=$(sed -E 's/ms=[0-9]+/ms=N/g' <<<"$nout")
+        [ "$cout" = "$nout" ] || { echo "FAIL native-test $tag out:"; diff <(echo "$cout") <(echo "$nout") | head -10; return 1; }
+        echo "  native-test parity: $tag ok"
+    }
+    for spec in \
+        "tests/aesgcm_test.oxl:aesgcm" \
+        "tests/bignum_test.oxl:bignum" \
+        "tests/chacha_test.oxl:chacha" \
+        "tests/collections_test.oxl:collections" \
+        "tests/crypto_rand_test.oxl:crypto-rand" \
+        "tests/defer_test.oxl:defer-t" \
+        "tests/ed25519_test.oxl:ed25519" \
+        "tests/enc_test.oxl:enc" \
+        "tests/exec_test.oxl:exec" \
+        "tests/flaglog_test.oxl:flaglog" \
+        "tests/float_test.oxl:float" \
+        "tests/fsops_test.oxl:fsops" \
+        "tests/hkdf_test.oxl:hkdf" \
+        "tests/io_test.oxl:io" \
+        "tests/nistec_test.oxl:nistec" \
+        "tests/qpack_negative_test.oxl:qpack-neg" \
+        "tests/qpack_test.oxl:qpack" \
+        "tests/regexp_test.oxl:regexp" \
+        "tests/rsa_test.oxl:rsa" \
+        "tests/sha1_test.oxl:sha1" \
+        "tests/sha512_test.oxl:sha512" \
+        "tests/stdlib_test.oxl:stdlib" \
+        "tests/util_test.oxl:util" \
+        "tests/x25519_test.oxl:x25519" \
+        "tests/x509_env_test.oxl:x509-env" \
+        "tests/x509_test.oxl:x509"; do
+        par "tpar-${spec##*:}" nat_tpar "${spec%%:*}" "${spec##*:}"
+    done
+    par_join "native-test parity" || exit 1
+    echo "  native-test parity: 26 files"
     # carve: each tagged file must refuse the native build — a silent
     # pass means the tag is stale (P9.3 retired the fork-6 susp-op
     # diags; remaining refusals are per-gap diagnostics)

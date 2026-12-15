@@ -706,7 +706,10 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
         lstore(lx, blob, o, iv, w64())
         o = o + 8
     }
-    av := mkslice(int, 0)
+    // aspec[i] = blob byte-extent of logical arg i (>16 marks a SysV
+    // MEMORY-class arg — its bytes stay in the blob, tramp passes the
+    // blob address instead of splitting into registers)
+    aspec := mkslice(int, 0)
     al = args
     wl = xpl
     for al != nil {
@@ -718,21 +721,18 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
         }
         if xtern == 1 && lw(lx.ck, wt) == 0 {
             sz := lsize(lx.ck, wt)
-            if sz > 16 {
-                ldiag(lx, "spawn extern aggregate arg >16B — unsupported ABI")
-            }
             fv := lsplitv(lx, mkslice(int, 0), v, sz)
             i2 := 0
             for i2 < len(fv) {
-                av = push(av, fv[i2])
                 lstore(lx, blob, o, fv[i2], w64())
                 o = o + 8
                 i2 = i2 + 1
             }
+            aspec = push(aspec, len(fv) * 8)
         } else {
-            av = push(av, v)
             lstore(lx, blob, o, v, w64())
             o = o + 8
+            aspec = push(aspec, 8)
         }
         al = al.next
     }
@@ -745,7 +745,7 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
     if iv >= 0 {
         hiv = 1
     }
-    lspawn_tramp(lx, tsym, base, hsc, hiv, av, xtern)
+    lspawn_tramp(lx, tsym, base, hsc, hiv, aspec, xtern)
     tg := lnewv(lx, w64())
     otg := lop(k_leag())
     otg.dst = tg
@@ -762,7 +762,7 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
     return limm(lx, 0, w64())
 }
 
-fn lspawn_tramp(lx: mut L, tsym: str, base: str, has_sc: int, has_iv: int, av: []int, xtern: int) {
+fn lspawn_tramp(lx: mut L, tsym: str, base: str, has_sc: int, has_iv: int, aspec: []int, xtern: int) {
     save := lx.f
     savec := lx.cur
     savefo := lx.foff
@@ -779,14 +779,38 @@ fn lspawn_tramp(lx: mut L, tsym: str, base: str, has_sc: int, has_iv: int, av: [
         lrt(lx, "rt_scope_enter", ev, 0)
         o = 8
     }
+    cvt := mkslice(int, 0)
     if has_iv == 1 {
         cv = push(cv, lload(lx, ap, o, w64()))
+        cvt = push(cvt, 0)
         o = o + 8
     }
     i := 0
-    for i < len(av) {
-        cv = push(cv, lload(lx, ap, o, w64()))
-        o = o + 8
+    for i < len(aspec) {
+        a := aspec[i]
+        if a > 16 {
+            // MEMORY-class arg — the blob holds the contiguous bytes;
+            // the callee wants them stack-passed, so hand the encoder
+            // the blob address via a >16 vt mark
+            pa := lnewv(lx, w64())
+            oa := lop(k_bin())
+            oa.s = "add"
+            oa.w = w64()
+            oa.dst = pa
+            oa.a = ap
+            oa.b = limm(lx, o, w64())
+            lemit(lx, oa)
+            cv = push(cv, pa)
+            cvt = push(cvt, a)
+        } else {
+            j := 0
+            for j * 8 < a {
+                cv = push(cv, lload(lx, ap, o, w64()))
+                cvt = push(cvt, 0)
+                o = o + 8
+                j = j + 1
+            }
+        }
         i = i + 1
     }
     if xtern == 1 {
@@ -812,11 +836,19 @@ fn lspawn_tramp(lx: mut L, tsym: str, base: str, has_sc: int, has_iv: int, av: [
                             i2 = i2 + 1
                         }
                         cv = cv2
+                        cvt2 := push(mkslice(int, 0), 0)
+                        i2 = 0
+                        for i2 < len(cvt) {
+                            cvt2 = push(cvt2, cvt[i2])
+                            i2 = i2 + 1
+                        }
+                        cvt = cvt2
                     }
                 }
             }
         }
         co.v = cv
+        co.vt = cvt
         co.aux = 0
         co.w = 1
         lemit(lx, co)

@@ -20,7 +20,6 @@ tests/enum_test.oxl
 tests/errors_as.oxl
 tests/exec_test.oxl
 tests/extra_aws.oxl
-tests/extra_testutil.oxl
 tests/flaglog_test.oxl
 tests/float_test.oxl
 tests/fmt_v.oxl
@@ -60,7 +59,6 @@ tests/iface_susp_pair.oxl
 tests/iface_susp_prop.oxl
 tests/iface_susp_rewrap.oxl
 tests/iface_susp_shim.oxl
-tests/image_test.oxl
 tests/io_test.oxl
 tests/llvm_abi_check.oxl
 tests/log_slog.oxl
@@ -71,15 +69,8 @@ tests/mtls_test.oxl
 tests/native_lir_test.oxl
 tests/native_x86_test.oxl
 tests/net_mail.oxl
-tests/net_sock_test.oxl
-tests/net_test.oxl
-tests/net_udp_test.oxl
-tests/net_unix_test.oxl
 tests/net_url.oxl
 tests/nistec_test.oxl
-tests/os_surfaces_js_test.oxl
-tests/os_surfaces_test.oxl
-tests/os_test.oxl
 tests/qpack_negative_test.oxl
 tests/qpack_test.oxl
 tests/quic_conn_test.oxl
@@ -95,11 +86,8 @@ tests/sha1_test.oxl
 tests/sha512_test.oxl
 tests/shadow_callee.oxl
 tests/shadow_probe.oxl
-tests/sigtstp_probe.oxl
-tests/sigusr1_wait.oxl
 tests/spawn_forms.oxl
 tests/stdlib_test.oxl
-tests/term_probe.oxl
 tests/text_template.oxl
 tests/tls12_test.oxl
 tests/tls_driver_test.oxl

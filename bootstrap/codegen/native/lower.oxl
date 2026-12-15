@@ -2945,6 +2945,11 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         argv = push(argv, lload(lx, iv, 0, w64()))
     }
     al := args
+    // vt runs parallel to argv over the arg tail: 0 = normal entry,
+    // >0 = MEMORY-class aggregate of that byte size (extern calls only,
+    // slot-addr operand expanded onto the stack by the encoder)
+    vt := mkslice(int, len(argv))
+    hasmem := 0
     if !(kind == 3 && lbuiltin_typearg(pay) == 1) {
         for al != nil {
             v9 := lexpr(lx, al.v)
@@ -2966,14 +2971,22 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
                     sz = lsize(lx.ck, wt)
                 }
             }
-            if sz > 0 {
-                if sz > 16 {
-                    ldiag(lx, "extern aggregate arg >16B — unsupported ABI")
-                } else {
-                    argv = lsplitv(lx, argv, v9, sz)
+            if sz > 16 {
+                // MEMORY class — the callee reads its bytes off the
+                // stack; mark the entry, keep the operand as the addr
+                argv = push(argv, v9)
+                vt = push(vt, sz)
+                hasmem = 1
+            } else if sz > 0 {
+                nb2 := (sz + 7) / 8
+                argv = lsplitv(lx, argv, v9, sz)
+                for nb2 > 0 {
+                    vt = push(vt, 0)
+                    nb2 = nb2 - 1
                 }
             } else {
                 argv = push(argv, v9)
+                vt = push(vt, 0)
             }
             al = al.next
         }
@@ -3089,6 +3102,10 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
     }
     o233.v = argv
     o233.aux = retk
+    if xtern == 1 && hasmem == 1 {
+        // MEMORY-class arg present — vt parallels v over the arg tail
+        o233.vt = vt
+    }
     if xtern == 1 {
         // extern args were already expanded by lsplitv — mark the op
         // so the encoder's rt_* signature table can't re-expand a
@@ -3116,6 +3133,16 @@ fn lexpr_call(lx: mut L, f: ref parser.Node, args: ref parser.NList) -> int {
         for i < len(argv) {
             o233.v = push(o233.v, argv[i])
             i = i + 1
+        }
+        if xtern == 1 && hasmem == 1 {
+            // the sret dst prepend shifts every vt entry one slot
+            vt2 := mkslice(int, len(o233.v))
+            i2 := 0
+            for i2 < len(vt) {
+                vt2[1 + i2] = vt[i2]
+                i2 = i2 + 1
+            }
+            o233.vt = vt2
         }
         if retk == 1 {
             lemit(lx, o233)

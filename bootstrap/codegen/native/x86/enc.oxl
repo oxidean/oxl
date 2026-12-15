@@ -1856,6 +1856,11 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
         if i < len(sz) {
             a = sz[i]
         }
+        if i < len(o.vt) && o.vt[i] > 16 {
+            // extern MEMORY-class arg — the lowering marked the byte
+            // size; operand is the aggregate's slot address
+            a = o.vt[i]
+        }
         if a == 16 {
             evv = push(evv, o.v[i])
             evv = push(evv, o.v[i])
@@ -1863,10 +1868,19 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
             evo = push(evo, 8)
             fp = push(fp, 0)
             fp = push(fp, 0)
-        } else {
-            if a > 16 {
-                e.diags = push(e.diags, e.curfn + ": " + o.s + " arg " + itoa(i) + " is " + itoa(a) + "B by value — MEMORY class not encodable, passing address")
+        } else if a > 16 {
+            // SysV MEMORY class — bytes go on the stack contiguously,
+            // never in regs: expand to eightbytes marked fp=2 so the
+            // target walk forces stack slots in order
+            nb := (a + 7) / 8
+            j := 0
+            for j < nb {
+                evv = push(evv, o.v[i])
+                evo = push(evo, j * 8)
+                fp = push(fp, 2)
+                j = j + 1
             }
+        } else {
             evv = push(evv, o.v[i])
             evo = push(evo, -1)
             fp = push(fp, isfpv(e, o.v[i]))
@@ -1880,6 +1894,14 @@ fn x_marshal_args(e: mut Enc, o: native.LirOp) -> int {
     nstk := 0
     i = 0
     for i < n {
+        // MEMORY-class eightbytes take stack slots in order — no
+        // register path (fp==2)
+        if fp[i] == 2 {
+            tgt[i] = 0 - nstk - 2
+            nstk = nstk + 1
+            i = i + 1
+            continue
+        }
         // a 16B aggregate arg arrives as consecutive off==0/off==8
         // halves of one operand — SysV places ALL its eightbytes in
         // regs or NONE; splitting one across reg/stack reads the

@@ -246,6 +246,32 @@ fn test_lscope_spawn_owner_verdict() {
     expect1("spawnowner.oxl", 1, "no-arg callee spawn still wraps")
 }
 
+fn test_lscope_writepathprobe() {
+    expect1("writepathprobe.oxl", 0, "indexed write through a value-struct param propagates callee effects")
+}
+
+fn test_lscope_rootlessprobe() {
+    expect1("rootlessprobe.oxl", 0, "rootless aggregate field projection preserves writable backing")
+}
+
+fn test_lscope_loopcarriedprobe() {
+    r := ckfx("loopcarriedprobe.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 2, "loop-carried probe: expected helper and caller loops")
+    if len(vs) == 2 {
+        testing.expect(vs[0] == 0, "loop-carried writable backing stays fail-closed in the helper")
+        testing.expect(vs[1] == 0, "loop-carried callee global write propagates to the caller")
+    }
+}
+
+fn test_lscope_matchpayloadprobe() {
+    expect1("matchpayloadprobe.oxl", 0, "enum payload binds carry scrutinee backing")
+}
+
+fn test_lscope_indirectprobe() {
+    expect1("indirectprobe.oxl", 0, "indexed fn-value calls are opaque to the effect walk")
+}
+
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
     if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
@@ -266,9 +292,9 @@ fn test_lscope_c_emit_noalloc() {
 fn test_lscope_c_emit_retcursor() {
     out := codegen.emit(ckfx("retallocscalar.oxl"), 0, "")
     if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
-        testing.expect(!strings.contains(out, "rt_scope_alloc_set(rt_scope_parent"), "C kill-switch: no return allocation redirect")
+        testing.expect(!strings.contains(out, "rt_scope_alloc_redirect((void*)rt_scope_parent"), "C kill-switch: no return allocation redirect")
     } else {
-        testing.expect(strings.contains(out, "rt_scope_alloc_set(rt_scope_parent"), "C ret: allocation cursor redirected")
+        testing.expect(strings.contains(out, "rt_scope_alloc_redirect((void*)rt_scope_parent"), "C ret: allocation cursor redirected")
         testing.expect(!strings.contains(out, "rt_scope_set(rt_scope_parent"), "C ret: lexical scope not redirected")
     }
 }
@@ -308,4 +334,13 @@ fn test_lscope_retain_field() {
 fn test_lscope_retain_ok() {
     r := ckfx("retainok.oxl")
     testing.expect(len(r.ck.diags) == 0, "static/local stores stay legal")
+}
+
+fn test_lscope_retain_scalarlit() {
+    r := ckfx("retainscalarlit.oxl")
+    testing.expect(len(r.ck.diags) == 0, "scalar literal fields do not poison aggregate retention")
+}
+
+fn test_lscope_retain_alias() {
+    expect_retention_diags("retainalias.oxl", 1, "param store through a global alias diags")
 }

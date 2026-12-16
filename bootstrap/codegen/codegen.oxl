@@ -3867,7 +3867,7 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                 }
                 tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p;" + enter + " ((" + ret_c + " (*)(" + sig + "))a->a0.fp)(a->a0.env" + argl + ");" + leave + " return 0; }\n"
                 g.tramp = push(g.tramp, tr)
-                wln(g, "    { struct o_args_" + sid + "* a = rt_alloc(sizeof(struct o_args_" + sid + "));")
+                wln(g, "    { struct o_args_" + sid + "* a = rt_alloc_taskarg(sizeof(struct o_args_" + sid + "));")
                 if sc != nil {
                     wln(g, "      a->a_sc = (void*)" + gx(g, sc) + ";")
                 }
@@ -4037,7 +4037,7 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
             }
             tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p;" + enter + " " + body + leave + " return 0; }\n"
             g.tramp = push(g.tramp, tr)
-            wln(g, "    { struct o_args_" + sid + "* a = rt_alloc(sizeof(struct o_args_" + sid + "));")
+            wln(g, "    { struct o_args_" + sid + "* a = rt_alloc_taskarg(sizeof(struct o_args_" + sid + "));")
             if sc != nil {
                 wln(g, "      a->a_sc = (void*)" + gx(g, sc) + ";")
             }
@@ -4666,7 +4666,7 @@ fn gs(g: mut G, s: ref parser.Node) {
             // defers and operands must both allocate in the
             // surviving scope — redirect before either runs
             if len(g.iscp) > 0 {
-                wln(g, "    rt_scope_alloc_set(rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
+                wln(g, "    rt_scope_alloc_redirect((void*)rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
             }
             gdefers(g)
             if vals == nil {
@@ -5669,7 +5669,7 @@ fn gfscope_drain(g: mut G, from: int) {
 // open frame scope — the drain frees everything nested inside it
 fn gfret_redirect(g: mut G) {
     if len(g.sopen) > 0 {
-        wln(g, "    rt_scope_alloc_set(rt_scope_parent(&fr->sc" + itoa(g.sopen[0]) + "));")
+        wln(g, "    rt_scope_alloc_redirect((void*)rt_scope_parent(&fr->sc" + itoa(g.sopen[0]) + "));")
     }
 }
 

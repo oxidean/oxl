@@ -208,6 +208,13 @@ static void rt_cap_drop(const char *ptr);
 void *rt_alloc(int64_t size) { return alloc_in(tls_alloc_scope, size, 0); }
 void *rt_alloc_own(int64_t size) { return alloc_in(tls_alloc_scope, size, 1); }
 
+/* spawn trampoline argument records must live until the task settles.
+ * They are marshalled before rt_spawn/rt_spawnb choose the task owner,
+ * so generated code allocates them here rather than in the innermost
+ * (possibly implicit iteration) scope. Outside any scope this is the
+ * same unscoped heap allocation rt_alloc already produced. */
+void *rt_alloc_taskarg(int64_t size);
+
 void rt_free(void *obj) {
     if (!obj) return;
     ObjHdr *h = hdr_of(obj);
@@ -302,6 +309,10 @@ void rt_scope_enter_iter(RtScope *s) {
 static RtScope *task_owner_scope(RtScope *s) {
     while (s && s->implicit) s = s->parent;
     return s;
+}
+
+void *rt_alloc_taskarg(int64_t size) {
+    return alloc_in(task_owner_scope(tls_scope), size, 0);
 }
 
 /* ---- executor: frame-task work pool + blocking pool ----
@@ -727,7 +738,15 @@ int64_t rt_scope_join_named(void *sv) {
     RtScope *p = s->parent;   /* unlink inside join_scope clears it */
     RtScope *save = tls_scope;
     int64_t e = join_scope(s);
+    /* join/finish route tls_scope through the named scope's parent. When a
+     * ret redirect is active that can make the lexical and allocation
+     * cursors momentarily equal; rt_scope_set(save) would then mistake the
+     * restore for ordinary tracking and move allocation back into the
+     * scope the return is about to drain. Preserve the post-join allocation
+     * cursor independently of the lexical restore. */
+    RtScope *asave = tls_alloc_scope;
     rt_scope_set(save);
+    tls_alloc_scope = asave;
     if (p) scope_done(p);
     return e;
 }
@@ -741,7 +760,9 @@ int64_t rt_scope_finish_named(void *sv) {
     RtScope *p = s->parent;
     RtScope *save = tls_scope;
     int64_t e = rt_scope_finish(s);
+    RtScope *asave = tls_alloc_scope;
     rt_scope_set(save);
+    tls_alloc_scope = asave;
     if (p) scope_done(p);
     return e;
 }
@@ -1437,6 +1458,24 @@ void rt_scope_set(void *s) {
 }
 void *rt_scope_alloc_current(void) { return tls_alloc_scope; }
 void rt_scope_alloc_set(void *s) { tls_alloc_scope = s; }
+/* compose nested return redirects. A ret in a draining scope proposes the
+ * parent of its outermost drained scope. When an outer return already
+ * redirected allocation farther up the chain, that existing destination
+ * is an ancestor of the proposal and must win; otherwise inner returns
+ * would move result backing back into a scope the outer drain frees. */
+void rt_scope_alloc_redirect(void *sv) {
+    RtScope *proposed = sv;
+    RtScope *cur = tls_alloc_scope;
+    if (!proposed) { tls_alloc_scope = NULL; return; }
+    if (cur) {
+        RtScope *w = proposed;
+        while (w) {
+            if (w == cur) return;
+            w = w->parent;
+        }
+    }
+    tls_alloc_scope = proposed;
+}
 /* lexical parent link as entered — stable while the scope lives (only
  * teardown rewrites it, and teardown has not run at the ret sites this
  * serves). Emitters redirect ret-operand allocation here so the result

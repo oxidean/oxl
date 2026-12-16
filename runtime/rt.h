@@ -282,6 +282,7 @@ void rt_usleep(int64_t usecs);
 /* --- allocation & ownership checks (ownership.md) --- */
 void *rt_alloc(int64_t size);       /* scope arena if inside scope, else heap */
 void *rt_alloc_own(int64_t size);   /* always heap (escaping data) */
+void *rt_alloc_taskarg(int64_t size); /* spawn arg record in the selected task-owner scope */
 void rt_borrow_read(void *obj);
 void rt_borrow_mut(void *obj);
 void rt_unborrow(void *obj);
@@ -633,5 +634,6 @@ void oxl_main(void);
 void rt_scope_set(void *s);
 void *rt_scope_alloc_current(void);   /* allocation cursor (usually == current scope) */
 void rt_scope_alloc_set(void *s);    /* ret-operand allocation redirect */
+void rt_scope_alloc_redirect(void *s); /* compose nested ret redirects: outer ancestor wins */
 void *rt_scope_parent(void *s);      /* entered parent link — ret-operand redirect target */
 #define RT_SCOPE_MAX 512

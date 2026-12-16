@@ -993,6 +993,12 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_alloc_set" {
         d = "void @rt_scope_alloc_set(ptr)"
     }
+    if name == "rt_scope_alloc_redirect" {
+        d = "void @rt_scope_alloc_redirect(ptr)"
+    }
+    if name == "rt_alloc_taskarg" {
+        d = "ptr @rt_alloc_taskarg(i64)"
+    }
     if name == "rt_scope_new" {
         d = "ptr @rt_scope_new()"
     }
@@ -1706,7 +1712,7 @@ fn lret_redirect(g: mut G) {
             a = lfscope_addr(g, g.sopen[0])
         }
         p := lcallrt(g, "ptr", "rt_scope_parent", "ptr " + a)
-        lcallrtv(g, "rt_scope_alloc_set", "ptr " + p)
+        lcallrtv(g, "rt_scope_alloc_redirect", "ptr " + p)
     }
 }
 
@@ -3950,7 +3956,7 @@ fn lspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
     g.inframe = save_frm
     // the env value — fills evaluate at the spawn site; lav_decl's
     // order leads with the adapted receiver for dotted calls
-    ep := lcallrt(g, "ptr", "rt_alloc", "i64 ptrtoint (ptr getelementptr (%o_spenv_" + sid + ", ptr null, i64 1) to i64)")
+    ep := lcallrt(g, "ptr", "rt_alloc_taskarg", "i64 ptrtoint (ptr getelementptr (%o_spenv_" + sid + ", ptr null, i64 1) to i64)")
     i = 0
     if sc != nil {
         fp := lgepf(g, "%o_spenv_" + sid, ep, 0)

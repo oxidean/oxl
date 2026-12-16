@@ -1,0 +1,13 @@
+package main
+
+struct Entry { text: str, count: int }
+
+let entries: []Entry = mkslice(Entry, 1)
+
+fn saveit(n: int) {
+    entries[0] = Entry{text: "static", count: n}
+}
+
+fn main() {
+    saveit(1)
+}

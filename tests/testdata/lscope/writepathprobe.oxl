@@ -1,0 +1,17 @@
+package main
+
+struct Holder { items: []str }
+
+let gh = Holder{items: mkslice(str, 1)}
+
+fn put(h: Holder, v: str) {
+    h.items[0] = v
+}
+
+fn main() {
+    i := 0
+    for i < 2 {
+        put(gh, "x" + itoa(i))
+        i = i + 1
+    }
+}

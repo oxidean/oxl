@@ -854,7 +854,7 @@ fn lspawn_plain(lx: mut L, kind: str, sc: ref parser.Node, f: ref parser.Node, a
     }
     bsz := (n + hasiv) * 8
     bv := push(mkslice(int, 0), limm(lx, bsz, w64()))
-    blob := lrt(lx, "rt_alloc", bv, w64())
+    blob := lrt(lx, "rt_alloc_taskarg", bv, w64())
     // a susp arg parks mid-marshal — `blob` dies on that edge; keep it
     // in a frame slot and reload per store (same rule as lsusp_call)
     bslot := lnewslot(lx, 8)
@@ -1119,7 +1119,7 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
     if len(lx.sopen) > 0 {
         rsa := lfld(lx, lx.sopen[0])
         rsp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), rsa), w64())
-        lrt(lx, "rt_scope_alloc_set", push(mkslice(int, 0), rsp), 0)
+        lrt(lx, "rt_scope_alloc_redirect", push(mkslice(int, 0), rsp), 0)
     }
     dv := push(mkslice(int, 0), lload(lx, lx.frv, 24, w64()))
     lrt(lx, "rt_defer_drain_to", dv, 0)

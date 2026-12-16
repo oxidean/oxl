@@ -4659,15 +4659,22 @@ fn gs(g: mut G, s: ref parser.Node) {
             gdefer(g, call)
         }
         parser.Node.Ret{vals} => {
-            gisc_drain(g)
+            // operands evaluate while the iteration scope is still
+            // live — b5 keeps defers first, operands second, the
+            // implicit-scope drain last, then the return
             gdefers(g)
             if vals == nil {
+                gisc_drain(g)
                 wln(g, "    return;")
             } else if g.retk == 2 && vals.next != nil {
                 v := gx(g, vals.v)
                 v = gconv_v(g, vals.v, v, g.cret)
                 e2 := gx(g, vals.next.v)
-                wln(g, "    return (struct o_ret_" + cname(g.cur) + "){ " + v + ", " + e2 + " };")
+                rvn := "_rv" + itoa(g.tmpn)
+                g.tmpn = g.tmpn + 1
+                wln(g, "    struct o_ret_" + cname(g.cur) + " " + rvn + " = (struct o_ret_" + cname(g.cur) + "){ " + v + ", " + e2 + " };")
+                gisc_drain(g)
+                wln(g, "    return " + rvn + ";")
             } else if g.retk == 2 {
                 // `return paircall()` forwards — rewrap when the
                 // callee's pair tag differs (seed o_vret_ -> o_ret_)
@@ -4675,15 +4682,27 @@ fn gs(g: mut G, s: ref parser.Node) {
                 tag := gpairsig(g, vals.v)
                 cur := "o_ret_" + cname(g.cur)
                 if len(tag) > 0 && tag != cur {
-                    cv := gconv_v(g, vals.v, "_fw.val", g.cret)
-                    wln(g, "    { struct " + tag + " _fw = " + v + "; return (struct " + cur + "){ " + cv + ", _fw.err }; }")
+                    fwn := "_fw" + itoa(g.tmpn)
+                    g.tmpn = g.tmpn + 1
+                    wln(g, "    struct " + tag + " " + fwn + " = " + v + ";")
+                    cv := gconv_v(g, vals.v, fwn + ".val", g.cret)
+                    gisc_drain(g)
+                    wln(g, "    return (struct " + cur + "){ " + cv + ", " + fwn + ".err };")
                 } else {
-                    wln(g, "    return " + v + ";")
+                    rvn2 := "_rv" + itoa(g.tmpn)
+                    g.tmpn = g.tmpn + 1
+                    wln(g, "    " + gcty(g, g.cret) + " " + rvn2 + " = " + v + ";")
+                    gisc_drain(g)
+                    wln(g, "    return " + rvn2 + ";")
                 }
             } else {
                 v := gx(g, vals.v)
                 v = gconv_v(g, vals.v, v, g.cret)
-                wln(g, "    return " + v + ";")
+                rvn3 := "_rv" + itoa(g.tmpn)
+                g.tmpn = g.tmpn + 1
+                wln(g, "    " + gcty(g, g.cret) + " " + rvn3 + " = " + v + ";")
+                gisc_drain(g)
+                wln(g, "    return " + rvn3 + ";")
             }
         }
         parser.Node.If{cond, then, els} => {
@@ -5421,16 +5440,18 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     g.hoistn = g.hoistn + 1
                     pe := gfslot(g, "_pe" + itoa(g.hoistn), "int64_t")
                     g.hoistn = g.hoistn + 1
-                    gfscope_drain(g, 0)
+                    // call args evaluate while every scope is still
+                    // live; the result lands in frame slots (park-safe)
+                    // so the drains can follow it
                     gdefers(g)
                     gfsusp_call(g, vals.v, sn, 3, pa, pe, pr2.vt)
                     cv2 := gconv_v(g, vals.v, "fr->" + pa, g.cret)
                     wln(g, "    fr->result = (struct o_ret_" + cname(g.cur) + "){ " + cv2 + ", fr->" + pe + " };")
+                    gfscope_drain(g, 0)
                     gsusp_ret(g, "RT_READY")
                     return
                 }
             }
-            gfscope_drain(g, 0)
             gdefers(g)
             if vals != nil {
                 if g.retk == 2 && vals.next != nil {
@@ -5454,6 +5475,7 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     wln(g, "    fr->result = " + v + ";")
                 }
             }
+            gfscope_drain(g, 0)
             gsusp_ret(g, "RT_READY")
         }
         parser.Node.If{cond, then, els} => {

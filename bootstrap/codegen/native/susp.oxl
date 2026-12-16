@@ -1103,10 +1103,9 @@ fn lspawn_tramp(lx: mut L, tsym: str, base: str, has_sc: int, has_iv: int, aspec
 }
 
 // ---------- susp ret / fn driver ----------
-// drain scopes + defers + write result + exit READY (order mirrors
-// gfstmt: scope drains, defer drain, result store, gsusp_ret)
+// drain defers + write result + drain scopes + exit READY (order
+// mirrors gfstmt: defer drain, result stores, scope drain, gsusp_ret)
 fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
-    lscope_drain(lx, 0)
     // fn-scoped defers drain to the frame mark (k_deferr is carved
     // in the encoder — susp fns emit the drain call directly)
     dv := push(mkslice(int, 0), lload(lx, lx.frv, 24, w64()))
@@ -1165,6 +1164,9 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
             }
         }
     }
+    // operands + result stores landed in the frame — only now does
+    // the iteration scope drain, then the task exits
+    lscope_drain(lx, 0)
     z := limm(lx, 0, w32())
     lexit_susp(lx, z)
 }

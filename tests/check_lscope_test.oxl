@@ -167,3 +167,11 @@ fn test_lscope_frame_ctx() {
 fn test_lscope_ret_call() {
     expect1("retcall.oxl", 1, "scalar call results in ret still wrap")
 }
+
+fn test_lscope_call_alias() {
+    expect1("callalias.oxl", 0, "bound name from opaque call result is not loop-local")
+}
+
+fn test_lscope_match_val() {
+    expect1("matchval.oxl", 0, "value-match arm yielding a bound name bails")
+}

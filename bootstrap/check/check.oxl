@@ -16,6 +16,8 @@ import "oxl/bootstrap/parser"
 
 import "std/collections"
 
+import "std/os"
+
 import "std/strings"
 
 import "std/unicode/utf8"
@@ -7107,8 +7109,14 @@ fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
     if k == k_str() || k == k_slice() || k == k_iface() || k == k_fn() || k == k_shared() || k == k_err() || k == k_var() || k == k_unk() {
         return 1
     }
-    if k == k_cstr() || k == k_chan() || k == k_scope() {
+    if k == k_chan() {
         return 0
+    }
+    // cstr borrows its str's arena bytes; a scope handle pins the
+    // scope record — both can dangle past the iteration, so they
+    // count as arena-capable (fail-closed)
+    if k == k_cstr() || k == k_scope() {
+        return 1
     }
     if k == k_own() || k == k_ref() || k == k_mut() {
         i := ck.tyv[t].i
@@ -7526,7 +7534,7 @@ fn lscope_scalar_builtin(n: str) -> int {
 // (arg is the destination), `box`/`value_of`/`new`/`mkshared`
 // (returned cell holds the arg), `set_*timo` (unknown C side).
 fn lscope_pure_builtin(n: str) -> int {
-    if n == "print" || n == "println" || n == "len" || n == "itoa" || n == "atoi" || n == "atof" || n == "ftoi" || n == "itof" || n == "ftoa" || n == "byteat" || n == "substr" || n == "find" || n == "argc" || n == "argv" || n == "now" || n == "now_ms" || n == "usleep" || n == "msleep" || n == "sleep" || n == "htons" || n == "htonl" || n == "exit" || n == "assert" || n == "readfile" || n == "writefile" || n == "cstr" || n == "str" || n == "type_of" || n == "is_root" || n == "mkbuf" || n == "bufstr" {
+    if n == "print" || n == "println" || n == "len" || n == "itoa" || n == "atoi" || n == "atof" || n == "ftoi" || n == "itof" || n == "ftoa" || n == "byteat" || n == "substr" || n == "find" || n == "argc" || n == "argv" || n == "now" || n == "now_ms" || n == "usleep" || n == "msleep" || n == "sleep" || n == "htons" || n == "htonl" || n == "exit" || n == "assert" || n == "readfile" || n == "writefile" || n == "cstr" || n == "str" || n == "type_of" || n == "is_root" || n == "mkbuf" || n == "bufstr" || n == "mkslice" || n == "mkchan" {
         return 1
     }
     return 0
@@ -7846,7 +7854,7 @@ fn lscope_arg_ty(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
         parser.Node.Call{f, args} => {
             match f {
                 parser.Node.Name{n} => {
-                    if lscope_scalar_builtin(n) == 1 {
+                    if lscope_scalar_builtin(n) == 1 && !callee_shadowed(ck, f) {
                         return -2
                     }
                     t := env_get(ck, env, n)
@@ -7915,7 +7923,11 @@ fn lscope_callarg_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref S
     if sl_has(alias, rn) {
         return 1
     }
-    if sl_has(bound, rn) {
+    // bound-with-unresolvable-type trusts the loop-local root the way
+    // lscope_root_bails does; bound+resolvable falls through to the
+    // container check (a bound slice's backing is only loop-local
+    // when the binder proved it — lscope_alias_hit marks the rest)
+    if sl_has(bound, rn) && env_get(ck, env, rn) < 0 {
         return 0
     }
     ty := lscope_arg_ty(ck, env, e)
@@ -7980,10 +7992,49 @@ fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, 
                 }
                 al = al.next
             }
+            // result provenance: a bound name is loop-local only when
+            // the call's result provably is — scalar-returning callees
+            // and fresh-result builtins pass; an unresolvable callee
+            // (user/extern/method) can hand back storage rooted in
+            // global or caller state, so the name joins the aliases
+            if lscope_arg_ty(ck, env, init) == -1 {
+                match f {
+                    parser.Node.Name{n} => {
+                        if lscope_pure_builtin(n) == 0 || callee_shadowed(ck, f) {
+                            return 1
+                        }
+                    }
+                    _ => {
+                        return 1
+                    }
+                }
+            }
             return 0
         }
         parser.Node.As{e, ty} => {
             return lscope_alias_hit(ck, env, bound, acc, e)
+        }
+        parser.Node.Match{e, arms} => {
+            // a value match can yield outer storage — `match flag {
+            // true => outer }` hands the bound name the outer root,
+            // so each arm body gets the same provenance walk
+            if lscope_alias_hit(ck, env, bound, acc, e) == 1 {
+                return 1
+            }
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        if lscope_alias_hit(ck, env, bound, acc, body) == 1 {
+                            return 1
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return 0
         }
         _ => {
             return 0
@@ -8001,6 +8052,36 @@ fn lscope_outer_write(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLi
         return 1
     }
     return lscope_root_bails(ck, env, bound, alias, rn)
+}
+
+// the value expressions embedded inside an assign target —
+// `d[fill(outer)]` carries a call in its index, `s[lo:hi]` two —
+// each gets the full expression walk so a callee can't receive
+// outer containers through a position the root check never sees
+fn lscope_target_exprs(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, t: ref parser.Node) -> int {
+    if t == nil {
+        return 0
+    }
+    match t {
+        parser.Node.Index{obj, idx} => {
+            if lscope_expr_bails(ck, env, bound, alias, idx) == 1 {
+                return 1
+            }
+            return lscope_target_exprs(ck, env, bound, alias, obj)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_expr_bails(ck, env, bound, alias, lo) == 1 || lscope_expr_bails(ck, env, bound, alias, hi) == 1 {
+                return 1
+            }
+            return lscope_target_exprs(ck, env, bound, alias, obj)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_target_exprs(ck, env, bound, alias, obj)
+        }
+        _ => {
+            return 0
+        }
+    }
 }
 
 // calls can mutate or drain outer storage through `mut`/`own` args
@@ -8025,7 +8106,10 @@ fn lscope_expr_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
                     }
                 }
                 parser.Node.Name{n} => {
-                    if lscope_pure_builtin(n) == 1 {
+                    // only an unshadowed builtin earns the arg
+                    // exemption — a local fn value or import
+                    // spelled `len` gets the full arg walk
+                    if lscope_pure_builtin(n) == 1 && !callee_shadowed(ck, f) {
                         safecall = 1
                     }
                 }
@@ -8126,7 +8210,14 @@ fn lscope_expr_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
             for am != nil {
                 match am.v {
                     parser.Node.MArm{body} => {
-                        if lscope_stmts_bail(ck, env, bound, alias, body) != 0 {
+                        // value-position arms are expressions, not
+                        // stmt lists — dispatch on shape or they pass
+                        // the stmt walk's default arm unchecked
+                        if body != nil && nk(body) == 23 {
+                            if lscope_stmts_bail(ck, env, bound, alias, body) != 0 {
+                                return 1
+                            }
+                        } else if lscope_expr_bails(ck, env, bound, alias, body) == 1 {
                             return 1
                         }
                     }
@@ -8191,6 +8282,20 @@ fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node
                             }
                         }
                         _ => {
+                        }
+                    }
+                    // pair's value half is a call result too — same
+                    // provenance rule as the Let/Bind Call branch
+                    if lscope_arg_ty(ck, env, call) == -1 {
+                        match f {
+                            parser.Node.Name{n} => {
+                                if lscope_pure_builtin(n) == 0 || callee_shadowed(ck, f) {
+                                    hit = 1
+                                }
+                            }
+                            _ => {
+                                hit = 1
+                            }
                         }
                     }
                 }
@@ -8326,7 +8431,7 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
             if lscope_expr_bails(ck, env, bound, alias, val) == 1 {
                 return 1
             }
-            return 0
+            return lscope_target_exprs(ck, env, bound, alias, target)
         }
         parser.Node.ExprStmt{e} => {
             if lscope_expr_bails(ck, env, bound, alias, e) == 1 {
@@ -8404,8 +8509,36 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
         parser.Node.Skip{text} => {
             return 3
         }
-        _ => {
+        parser.Node.Break => {
             return 0
+        }
+        parser.Node.Continue => {
+            return 0
+        }
+        parser.Node.Select{arms} => {
+            // unreachable via for_scope_verdict (lscope_ops_bail gates
+            // select first) — walked here anyway so a direct caller
+            // can't skip arm bodies
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.SArm{body} => {
+                        r := lscope_stmts_bail(ck, env, bound, alias, body)
+                        if r != 0 {
+                            return r
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                al = al.next
+            }
+            return 0
+        }
+        _ => {
+            // fail-closed: any stmt shape the walk doesn't know must
+            // not silently pass — unknown means unverifiable
+            return 1
         }
     }
 }
@@ -8878,6 +9011,8 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 }
             }
             if len(rt_getenv("OXL_LOOP_SCOPES")) > 0 {
+                // stderr — println lands inside `oxl ... codegen > out.c`
+                f := os.stderr()
                 lsb := lscope_binds(body, nil)
                 lsr := lscope_bail_reason(lscope_stmts_bail(ck, env, lsb, lscope_aliases(ck, env, lsb, body, nil), body))
                 if lsv == 1 {
@@ -8885,7 +9020,8 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 } else if lsv == 2 {
                     lsr = "no-alloc"
                 }
-                println("lscope " + ck.cur_file + " " + ck.cur_fn + " @" + itoa(parser.nlo(cond)) + " verdict=" + lscope_verdict_name(lsv) + " " + lsr)
+                [_, we] = f.write(("lscope " + ck.cur_file + " " + ck.cur_fn + " @" + itoa(parser.nlo(cond)) + " verdict=" + lscope_verdict_name(lsv) + " " + lsr + "\n") as []byte)
+                if we != nil {}
             }
         }
         parser.Node.Break => {

@@ -3144,7 +3144,10 @@ fn ls(g: mut G, s: ref parser.Node) {
                     if len(pr2.tag) > 0 {
                         pa := lfpush(g, lfty(g, pr2.vt))
                         pe := lfpush(g, "i64")
-                        lfscope_drain(g, 0)
+                        // the call evaluates while every scope is live
+                        // and parks into _pa/_pe (frame slots) — the
+                        // drains can therefore follow it instead of
+                        // preceding the operand
                         ldefers(g)
                         lfsusp_go(g, vals.v, 3, pa, pe, pr2.vt)
                         vav := lload(g, lfty(g, pr2.vt), lfgep(g, pa))
@@ -3154,11 +3157,11 @@ fn ls(g: mut G, s: ref parser.Node) {
                         ra := linsv(g, rtag, "zeroinitializer", lty(g, g.cret), cv, 0)
                         rb := linsv(g, rtag, ra, "i64", vev, 1)
                         lstore(g, rtag, rb, lfresult_p(g))
+                        lfscope_drain(g, 0)
                         lsusp_ret(g, "0")
                         return
                     }
                 }
-                lfscope_drain(g, 0)
                 ldefers(g)
                 if vals != nil && vals.next != nil {
                     lscan_susp(g, vals.v)
@@ -3192,12 +3195,13 @@ fn ls(g: mut G, s: ref parser.Node) {
                     v = lconv_v(g, vals.v, v, g.cret)
                     lstore(g, lty(g, g.cret), v, lfresult_p(g))
                 }
+                lfscope_drain(g, 0)
                 lsusp_ret(g, "0")
                 return
             }
-            lscope_drain(g, 0)
             ldefers(g)
             if vals == nil {
+                lscope_drain(g, 0)
                 lt(g, "ret void")
             } else if g.retk == 2 && vals.next != nil {
                 v := lx(g, vals.v)
@@ -3207,6 +3211,7 @@ fn ls(g: mut G, s: ref parser.Node) {
                 rtag := "%o_ret_" + cname(g.cur)
                 a := linsv(g, rtag, "zeroinitializer", lty(g, g.cret), v, 0)
                 b := linsv(g, rtag, a, "i64", e2, 1)
+                lscope_drain(g, 0)
                 lt(g, "ret " + rtag + " " + b)
             } else if g.retk == 2 {
                 // `return paircall()` forwards — rewrap when the
@@ -3220,13 +3225,16 @@ fn ls(g: mut G, s: ref parser.Node) {
                     ev := lexv(g, "%" + tag, v, 1)
                     a := linsv(g, "%" + cur, "zeroinitializer", lty(g, g.cret), cv, 0)
                     b := linsv(g, "%" + cur, a, "i64", ev, 1)
+                    lscope_drain(g, 0)
                     lt(g, "ret %" + cur + " " + b)
                 } else {
+                    lscope_drain(g, 0)
                     lt(g, "ret %" + cur + " " + v)
                 }
             } else {
                 v := lx(g, vals.v)
                 v = lconv_v(g, vals.v, v, g.cret)
+                lscope_drain(g, 0)
                 lt(g, "ret " + lty(g, g.cret) + " " + v)
             }
         }
@@ -6012,6 +6020,9 @@ fn lscope_count_stmt(g: mut G, s: ref parser.Node) -> int {
         }
         parser.Node.For{body} => {
             n = lscope_count_body(g, body)
+            if gfor_wrap(g, body) == 1 {
+                n = n + 1
+            }
         }
         parser.Node.Unsafe{body} => {
             n = lscope_count_body(g, body)
@@ -7600,6 +7611,10 @@ fn emit_llvm(r: own check.CkRes, testm: int, abiov: int, only: str) -> str {
     g.lrtd = collections.map_new()
     g.lrtl = mkslice(str, 0)
     g.lscsz = ""
+    g.noisc = 0
+    if len(rt_getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        g.noisc = 1
+    }
     // G1 unit machinery — the .ll lane registers every band artifact
     // as a unit now, so the shared fields need their C-lane inits
     g.units = mkslice(GUnit, 0)

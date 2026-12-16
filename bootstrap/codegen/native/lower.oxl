@@ -5177,14 +5177,13 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                 lsusp_ret(lx, vals)
                 return
             }
-            if len(lx.islots) > 0 {
-                lisl_drain(lx, 0)
-            }
-            // defers drain BEFORE return operands evaluate (b5) —
-            // record where operand lowering begins (aux packs
-            // blk*1048576 + op index; both halves stay far under the
-            // int64 bound) so lfix_defer_returns inserts the deferr
-            // at that boundary, not after the operand ops
+            // operands lower while the iteration scope is still live —
+            // lisl_drain runs after the val loop below so an operand
+            // can't read arena memory the drain just released. Defers
+            // still drain BEFORE operands (b5): aux packs
+            // blk*1048576 + op index marking where operand lowering
+            // begins so lfix_defer_returns inserts the deferr at that
+            // boundary, not after the operand ops
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)
             if lx.cur >= 0 {
@@ -5224,6 +5223,9 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                 }
                 vl = vl.next
                 vi = vi + 1
+            }
+            if len(lx.islots) > 0 {
+                lisl_drain(lx, 0)
             }
             lemit(lx, o4)
             lx.cur = -1

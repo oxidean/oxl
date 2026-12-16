@@ -6,6 +6,8 @@ package main
 // 2 the no-alloc carve-out, and 0 bail. These tests assert the verdicts on the
 // tests/testdata/lscope fixtures — emission itself is unchanged at
 // this stage (lanes consume the carrier in P50.2+).
+import "std/os"
+
 import "std/strings"
 
 import "std/testing"
@@ -246,12 +248,64 @@ fn test_lscope_spawn_owner_verdict() {
 
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
-    testing.expect(strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap: implicit enter emitted")
-    testing.expect(strings.contains(out, "rt_scope_leave(&_sc"), "C wrap: implicit leave emitted")
+    if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        testing.expect(!strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap kill-switch: no implicit enter")
+        testing.expect(!strings.contains(out, "rt_scope_leave(&_sc"), "C wrap kill-switch: no implicit leave")
+    } else {
+        testing.expect(strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap: implicit enter emitted")
+        testing.expect(strings.contains(out, "rt_scope_leave(&_sc"), "C wrap: implicit leave emitted")
+    }
 }
 
 fn test_lscope_c_emit_noalloc() {
     out := codegen.emit(ckfx("noalloc.oxl"), 0, "")
     testing.expect(!strings.contains(out, "rt_scope_enter_iter(&_sc"), "C scalar loop: no implicit enter")
     testing.expect(!strings.contains(out, "rt_scope_leave(&_sc"), "C scalar loop: no implicit leave")
+}
+
+fn test_lscope_c_emit_retcursor() {
+    out := codegen.emit(ckfx("retallocscalar.oxl"), 0, "")
+    if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        testing.expect(!strings.contains(out, "rt_scope_alloc_set(rt_scope_parent"), "C kill-switch: no return allocation redirect")
+    } else {
+        testing.expect(strings.contains(out, "rt_scope_alloc_set(rt_scope_parent"), "C ret: allocation cursor redirected")
+        testing.expect(!strings.contains(out, "rt_scope_set(rt_scope_parent"), "C ret: lexical scope not redirected")
+    }
+}
+
+// #403 — call-arg retention contract, direct-store enforcement:
+// param-derived arena data stored into file-scope storage diags;
+// static/locally-built values and non-arena types stay legal.
+fn expect_retention_diags(path: str, want: int, tag: str) {
+    r := check.check_file("tests/testdata/lscope/" + path, 1)
+    testing.expect(r != nil, "check " + path + ": nil result")
+    if r != nil {
+        n := 0
+        i := 0
+        for i < len(r.ck.diags) {
+            d := r.ck.diags[i]
+            if strings.contains(d.msg, "file-scope storage") {
+                n = n + 1
+            }
+            i = i + 1
+        }
+        testing.expect(n == want, tag + ": " + itoa(n) + " retention diags != " + itoa(want))
+    }
+}
+
+fn test_lscope_retain_direct() {
+    expect_retention_diags("retaindirect.oxl", 1, "direct param store into a global str diags")
+}
+
+fn test_lscope_retain_copy() {
+    expect_retention_diags("retaincopy.oxl", 1, "copy-propagated param store into a global str diags")
+}
+
+fn test_lscope_retain_field() {
+    expect_retention_diags("retainfield.oxl", 1, "param store into a global struct field diags")
+}
+
+fn test_lscope_retain_ok() {
+    r := ckfx("retainok.oxl")
+    testing.expect(len(r.ck.diags) == 0, "static/local stores stay legal")
 }

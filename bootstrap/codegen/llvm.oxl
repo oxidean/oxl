@@ -990,6 +990,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_set" {
         d = "void @rt_scope_set(ptr)"
     }
+    if name == "rt_scope_alloc_set" {
+        d = "void @rt_scope_alloc_set(ptr)"
+    }
     if name == "rt_scope_new" {
         d = "ptr @rt_scope_new()"
     }
@@ -1703,7 +1706,7 @@ fn lret_redirect(g: mut G) {
             a = lfscope_addr(g, g.sopen[0])
         }
         p := lcallrt(g, "ptr", "rt_scope_parent", "ptr " + a)
-        lcallrtv(g, "rt_scope_set", "ptr " + p)
+        lcallrtv(g, "rt_scope_alloc_set", "ptr " + p)
     }
 }
 

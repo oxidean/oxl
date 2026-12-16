@@ -3,7 +3,7 @@ package main
 let saved: str = ""
 
 fn inner(v: str) {
-    saved = v
+    saved = itoa(len(v))
 }
 
 fn outer(v: str) {

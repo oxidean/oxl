@@ -1113,13 +1113,13 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
     // fn-scoped defers drain to the frame mark (k_deferr is carved
     // in the encoder — susp fns emit the drain call directly)
     // defer and operand allocations must land in the parent of the
-    // outermost scope the drain closes — redirect before either
-    // runs. A park mid-operand snapshots the redirected scope into
-    // fr+0, so the redirect survives suspension on its own
+    // outermost scope the drain closes — redirect before either runs.
+    // fr+0 keeps the LIVE scope for cleanup; the runtime carries the
+    // allocation cursor across the park edge as task state
     if len(lx.sopen) > 0 {
         rsa := lfld(lx, lx.sopen[0])
         rsp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), rsa), w64())
-        lrt(lx, "rt_scope_set", push(mkslice(int, 0), rsp), 0)
+        lrt(lx, "rt_scope_alloc_set", push(mkslice(int, 0), rsp), 0)
     }
     dv := push(mkslice(int, 0), lload(lx, lx.frv, 24, w64()))
     lrt(lx, "rt_defer_drain_to", dv, 0)

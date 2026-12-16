@@ -9401,6 +9401,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             vpv := ck.vp
             assignable(ck, tt, vt)
             eff_assign_scan(ck, env, target, idn, tt)
+            eff_retention_diag(ck, env, target, idn, val, tt)
             // `x = y` re-initializes (aliasing walks like `s = s.next`
             // stay legal); `s.f = y`/`s[i] = y` hand the value away
             if len(idn) == 0 {
@@ -10117,6 +10118,37 @@ fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, 
         if eff_param_write_ty(ck, pt) == 1 {
             geff_mark(ck, ck.cur_fn, 2)
         }
+    }
+}
+
+// #403 call-arg retention contract, direct-store enforcement: a store
+// of param-derived data into file-scope storage dangles once the
+// caller's arena scope ends — implicit iteration scopes (ADR-0035)
+// only make it bite sooner. The interprocedural layer (does callee X
+// retain param i through a call chain?) is a later refinement; this
+// catches direct stores with the provenance machinery that already
+// exists. Provably static/own-allocated values carry no param bit in
+// eff_expr_bits, so they stay legal; ambiguous provenance diags.
+fn eff_retention_diag(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, val: ref parser.Node, tt: int) {
+    if len(ck.cur_fn) == 0 || may_hold_arena(ck, tt) == 0 {
+        return
+    }
+    gn := ""
+    if len(idn) > 0 {
+        if scope_of(env, idn) < 0 && eff_global_name(ck, idn) == 1 {
+            gn = idn
+        }
+    } else {
+        rt := taint_root(target)
+        if len(rt) > 0 && scope_of(env, rt) < 0 && eff_global_name(ck, rt) == 1 {
+            gn = rt
+        }
+    }
+    if len(gn) == 0 {
+        return
+    }
+    if (eff_expr_bits(ck, env, val) & 1) != 0 {
+        diag(ck, "check", "assignment to `" + gn + "` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead")
     }
 }
 

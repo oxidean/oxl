@@ -5183,7 +5183,7 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             // lisl_drain runs after the val loop below so an operand
             // can't read arena memory the drain just released. Their
             // allocations must still land in the scope that survives:
-            // redirect tls_scope to the parent of the outermost scope
+            // redirect the allocation cursor to the parent of the outermost scope
             // the drain closes. Defers
             // still drain BEFORE operands (b5): aux packs
             // blk*1048576 + op index marking where operand lowering
@@ -5192,7 +5192,7 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             if len(lx.islots) > 0 {
                 ra := lslotaddr(lx, lx.islots[0])
                 rp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), ra), w64())
-                lrt(lx, "rt_scope_set", push(mkslice(int, 0), rp), 0)
+                lrt(lx, "rt_scope_alloc_set", push(mkslice(int, 0), rp), 0)
             }
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)

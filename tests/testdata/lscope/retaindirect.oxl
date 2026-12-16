@@ -1,0 +1,11 @@
+package main
+
+let saved: str = ""
+
+fn saveit(v: str) {
+    saved = v
+}
+
+fn main() {
+    saveit("x")
+}

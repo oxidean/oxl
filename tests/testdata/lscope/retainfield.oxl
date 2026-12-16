@@ -1,0 +1,13 @@
+package main
+
+struct Box { v: str }
+
+let gb = new(Box)
+
+fn saveit(v: str) {
+    gb.v = v
+}
+
+fn main() {
+    saveit("x")
+}

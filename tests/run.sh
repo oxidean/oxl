@@ -348,7 +348,7 @@ grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
 sect "oxl test: check loop-scope verdicts"
 out=$("$TB/tests__check_lscope_test$EXE")
-for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_global_store test_lscope_global_store_transitive test_lscope_global_container test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_c_emit_wrap test_lscope_c_emit_noalloc; do
+for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_global_store test_lscope_global_store_transitive test_lscope_global_container test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_c_emit_wrap test_lscope_c_emit_noalloc test_lscope_c_emit_retcursor test_lscope_retain_direct test_lscope_retain_copy test_lscope_retain_field test_lscope_retain_ok; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL check-lscope: $out"; exit 1; }
 done
 
@@ -357,7 +357,8 @@ out=$("$RB/tests__lscope_runtime$EXE")
 [ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope runtime: $out"; exit 1; }
 out=$("$RB/tests__lscope_nested$EXE")
 [ "$out" = "$(printf '70\n40\n22')" ] || { echo "FAIL lscope nested runtime: $out"; exit 1; }
-out=$("$RB/tests__lscope_spawn_owner$EXE")
+out=$(with_timeout 20 "$RB/tests__lscope_spawn_owner$EXE") && so_rc=0 || so_rc=$?
+[ "$so_rc" = 0 ] || { echo "FAIL lscope spawn owner runtime rc: $so_rc"; exit 1; }
 [ "$out" = "42" ] || { echo "FAIL lscope spawn owner runtime: $out"; exit 1; }
 OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-noscope$EXE" || { echo "FAIL lscope kill-switch build"; exit 1; }
 out=$("$scratch/lscope-noscope$EXE")
@@ -486,11 +487,21 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/closure_fnfield.oxl:closure-fnfield" \
         "tests/closure_shadow.oxl:closure-shadow" \
         "tests/strcat_alias.oxl:strcat-alias" \
-        "tests/lscope_nested.oxl:lscope-nested" \
-        "tests/testdata/lscope/framesusp.oxl:lscope-framesusp"; do
+        "tests/lscope_nested.oxl:lscope-nested"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
+    # framesusp must not merely parity-match: matching timeouts or wrong
+    # output are failures. Require rc 0 and the exact result on both lanes.
+    "$OXL" build --target c tests/testdata/lscope/framesusp.oxl -o "$scratch/framesusp-c$EXE" || { echo "FAIL framesusp c build"; exit 1; }
+    "$OXL" build --target native tests/testdata/lscope/framesusp.oxl -o "$scratch/framesusp-n$EXE" || { echo "FAIL framesusp native build"; exit 1; }
+    fs_c=$(with_timeout 60 "$scratch/framesusp-c$EXE" 2>&1) && fs_crc=0 || fs_crc=$?
+    fs_n=$(with_timeout 60 "$scratch/framesusp-n$EXE" 2>&1) && fs_nrc=0 || fs_nrc=$?
+    [ "$fs_crc" = 0 ] || { echo "FAIL framesusp c rc: $fs_crc out=$fs_c"; exit 1; }
+    [ "$fs_nrc" = 0 ] || { echo "FAIL framesusp native rc: $fs_nrc out=$fs_n"; exit 1; }
+    [ "$fs_c" = "17" ] || { echo "FAIL framesusp c output: $fs_c"; exit 1; }
+    [ "$fs_n" = "17" ] || { echo "FAIL framesusp native output: $fs_n"; exit 1; }
+    echo "  native-lane parity: lscope-framesusp ok"
     # test parity — `oxl test` output must match the C lane byte-for-
     # byte modulo volatile `ms=N` timing tokens. These files were
     # carved until the generic-ret1 / str-as-slice / binop-width /

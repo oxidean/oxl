@@ -68,6 +68,11 @@ struct sockaddr_un { ADDRESS_FAMILY sun_family; char sun_path[108]; };
 /* ---------------- allocation & checks ---------------- */
 
 _Thread_local RtScope *tls_scope;
+/* allocation cursor: normally tls_scope, but a return in a scope-draining
+ * path redirects it to the surviving parent so result backing outlives
+ * the drain. Keeping it separate from tls_scope preserves the live
+ * lexical chain that cancellation cleanup walks. */
+static _Thread_local RtScope *tls_alloc_scope;
 static _Thread_local RtTask *tls_task;
 
 /* raw-allocation policy: runtime internals abort on OOM like alloc_in —
@@ -200,8 +205,8 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
 
 static void rt_cap_drop(const char *ptr);
 
-void *rt_alloc(int64_t size) { return alloc_in(tls_scope, size, 0); }
-void *rt_alloc_own(int64_t size) { return alloc_in(tls_scope, size, 1); }
+void *rt_alloc(int64_t size) { return alloc_in(tls_alloc_scope, size, 0); }
+void *rt_alloc_own(int64_t size) { return alloc_in(tls_alloc_scope, size, 1); }
 
 void rt_free(void *obj) {
     if (!obj) return;
@@ -248,8 +253,9 @@ int64_t rt_scope_sizeof(void) {
 }
 
 void rt_scope_enter(RtScope *s) {
+    RtScope *old = tls_scope;
     memset(s, 0, sizeof *s);
-    s->parent = tls_scope;
+    s->parent = old;
     oxl_mu_init(&s->mu, NULL);
     oxl_cv_init(&s->cv, NULL);
     /* arena_buf stays NULL — alloc_in mallocs it on first use. */
@@ -277,6 +283,11 @@ void rt_scope_enter(RtScope *s) {
         oxl_mu_unlock(&link_mu);
     }
     tls_scope = s;
+    /* normal execution keeps the allocation cursor glued to the
+     * lexical cursor. When a ret redirect moved it to an ancestor the
+     * two differ, and inner enter/leave pairs inside the operand must
+     * not erase that override. */
+    if (tls_alloc_scope == old) tls_alloc_scope = s;
 }
 
 void rt_scope_enter_iter(RtScope *s) {
@@ -333,6 +344,7 @@ struct RtTask {
     void *(*fn)(void *);  /* thread tasks: plain fn */
     void *arg;
     RtScope *scope;
+    RtScope *alloc_scope; /* frame tasks: allocation cursor saved across parks */
     struct RtTask *next;  /* pool queue / chan wait queue link */
     int is_frame;
     int external;         /* driven by rt_run_root / blocking thread */
@@ -673,7 +685,11 @@ void *rt_scope_new(void) {
      * (released by every teardown path via arena_owner). */
     RtScope *cur = tls_scope;
     if (cur) scope_pending_up(cur);
-    RtScope *s = rt_alloc(sizeof *s);
+    /* scope objects are runtime internals, not return data: allocate
+     * in the lexical scope even while a ret operand redirects user
+     * allocations. The pending hold and arena_owner then describe the
+     * same memory owner. */
+    RtScope *s = alloc_in(cur, (int64_t)sizeof *s, 0);
     rt_scope_enter(s);
     s->arena_owner = cur;
     return s;
@@ -693,11 +709,11 @@ int64_t rt_scope_join_free(void *sv) {
  * own join can never outlive the handle (the hold drops at join_named —
  * a named scope left unjoined hangs the parent's join, loudly). */
 void *rt_scope_named(void) {
-    RtScope *s = rt_alloc(sizeof *s);
     RtScope *cur = tls_scope;
+    RtScope *s = alloc_in(cur, (int64_t)sizeof *s, 0);
     if (cur) scope_pending_up(cur);
     rt_scope_enter(s);
-    tls_scope = cur;
+    rt_scope_set(cur);
     return s;
 }
 
@@ -711,7 +727,7 @@ int64_t rt_scope_join_named(void *sv) {
     RtScope *p = s->parent;   /* unlink inside join_scope clears it */
     RtScope *save = tls_scope;
     int64_t e = join_scope(s);
-    tls_scope = save;
+    rt_scope_set(save);
     if (p) scope_done(p);
     return e;
 }
@@ -725,7 +741,7 @@ int64_t rt_scope_finish_named(void *sv) {
     RtScope *p = s->parent;
     RtScope *save = tls_scope;
     int64_t e = rt_scope_finish(s);
-    tls_scope = save;
+    rt_scope_set(save);
     if (p) scope_done(p);
     return e;
 }
@@ -976,15 +992,29 @@ static void task_release_frame(RtTask *t, int trapped) {
     task_unref(t);
 }
 
+/* drive one poll slice with the task's saved allocation cursor. The
+ * cursor is task state while the task is parked: worker threads are
+ * shared, and a ret-operand redirect must survive the park/resume edge
+ * without becoming the frame's cleanup cursor. */
+static int frame_poll(RtTask *t, RtFrame *fr) {
+    RtScope *outer = tls_alloc_scope;
+    tls_alloc_scope = t->alloc_scope;
+    int r = t->poll(fr, t);
+    t->alloc_scope = tls_alloc_scope;
+    tls_alloc_scope = outer;
+    return r;
+}
+
 static void run_task(RtTask *t) {
     tls_scope = t->scope;
+    tls_alloc_scope = t->scope;
     tls_task = t;
     volatile int trapped = 0;
     if (t->is_frame) {
         t->wstate = WS_ONSTACK;
         t->started = 1;
         if (setjmp(tls_jb) == 0) {
-            if (t->poll(t->frame, t) == RT_PENDING) {
+            if (frame_poll(t, t->frame) == RT_PENDING) {
                 /* leaving the C stack: a waker that already fired
                  * planted WAKE_REQ — self-enqueue instead of parking */
                 if (__sync_lock_test_and_set(&t->wstate, WS_PARKED) == WS_WAKEREQ) {
@@ -1010,6 +1040,7 @@ static void run_task(RtTask *t) {
      * torn-down inner scope: run defers in the task's spawn scope */
     tls_task = t;
     tls_scope = t->scope;
+    tls_alloc_scope = t->scope;
     task_defers_drain(t);
     tls_task = NULL;
     if (t->sel) rt_select_arm(t); /* dropped select wait: reclaim it */
@@ -1033,12 +1064,14 @@ static void run_task(RtTask *t) {
 static void run_inline(RtTask *t) {
     RtTask *pt = tls_task;
     RtScope *ps = tls_scope;
+    RtScope *pa = tls_alloc_scope;
     jmp_buf pj;
     memcpy(pj, tls_jb, sizeof pj);
     run_task(t);
     memcpy(tls_jb, pj, sizeof pj);
     tls_task = pt;
     tls_scope = ps;
+    tls_alloc_scope = pa;
 }
 
 /* oxl_thread_spawn refused. First fallback: hand the task to the work
@@ -1087,6 +1120,7 @@ static void *worker(void *_p) {
              * same post-trap fixup run_task/task_wrap_frame need */
             tls_task = t;
             tls_scope = t->scope;
+            tls_alloc_scope = t->scope;
             task_defers_drain(t);
             tls_task = NULL;
             if (t->sel) rt_select_arm(t);
@@ -1172,6 +1206,7 @@ static void *task_wrap_frame(void *p) {
     wk.ready = 0;
     t->wk = &wk;
     tls_scope = t->scope;
+    tls_alloc_scope = t->scope;
     tls_task = t;
     volatile int trapped = 0;
     if (setjmp(tls_jb) == 0) {
@@ -1182,7 +1217,7 @@ static void *task_wrap_frame(void *p) {
             if (t->scope && t->scope->cancel && t->started) break;
             t->wstate = WS_ONSTACK;
             t->started = 1;
-            if (t->poll(t->frame, t) != RT_PENDING) break;
+            if (frame_poll(t, t->frame) != RT_PENDING) break;
             if (__sync_lock_test_and_set(&t->wstate, WS_PARKED) == WS_WAKEREQ)
                 continue; /* wake already landed */
             oxl_mu_lock(&wk.mu);
@@ -1199,6 +1234,7 @@ static void *task_wrap_frame(void *p) {
      * re-landing here */
     tls_task = t;
     tls_scope = t->scope;
+    tls_alloc_scope = t->scope;
     task_defers_drain(t);
     tls_task = NULL;
     if (t->sel) rt_select_arm(t);
@@ -1265,6 +1301,7 @@ RtFrame *rt_task_new(RtPoll poll, int64_t bytes) {
     task_ref(t); /* run ref — dropped at settle */
     RtScope *os = task_owner_scope(tls_scope);
     t->scope = os;
+    t->alloc_scope = os;
     RtFrame *fr = (RtFrame *)(t + 1);
     fr->cur_scope = os;
     t->frame = fr;
@@ -1318,6 +1355,7 @@ int rt_run_root(RtFrame *fr) {
      * thread, possibly a pool worker) leaves the mark off: gui.run's
      * toolkit thread rule must reject that task. */
     t->is_root = prev == NULL;
+    RtScope *prev_alloc = tls_alloc_scope;
     RtScope *prev_scope = tls_scope; /* a trapping frame task unwinds past
         every scope_leave — the caller's scope must come back or later
         rt_scope_enter/rt_alloc on this thread walk freed scope memory */
@@ -1327,6 +1365,7 @@ int rt_run_root(RtFrame *fr) {
     memcpy(prev_jb, tls_jb, sizeof prev_jb);
     tls_task = t;
     tls_scope = t->scope;
+    tls_alloc_scope = t->scope;
     volatile int trapped = 0;
     if (setjmp(tls_jb) == 0) {
         while (1) {
@@ -1335,7 +1374,7 @@ int rt_run_root(RtFrame *fr) {
             if (t->scope && t->scope->cancel && t->started) break;
             t->wstate = WS_ONSTACK;
             t->started = 1;
-            if (t->poll(fr, t) != RT_PENDING) break;
+            if (frame_poll(t, fr) != RT_PENDING) break;
             if (__sync_lock_test_and_set(&t->wstate, WS_PARKED) == WS_WAKEREQ)
                 continue;
             oxl_mu_lock(&wk.mu);
@@ -1351,10 +1390,12 @@ int rt_run_root(RtFrame *fr) {
      * must run in the task's spawn scope */
     tls_task = t;
     tls_scope = t->scope;
+    tls_alloc_scope = t->scope;
     task_defers_drain(t);
     memcpy(tls_jb, prev_jb, sizeof prev_jb);
     tls_task = prev;
     tls_scope = prev_scope;
+    tls_alloc_scope = prev_alloc;
     if (t->sel) rt_select_arm(t);
     t->wk = NULL;
     oxl_mu_destroy(&wk.mu);
@@ -1387,7 +1428,15 @@ int rt_is_root(void) { return tls_task && tls_task->is_root; }
  * gui.run captures the enclosing scope this way before opening its own
  * inner scopes, then binds mailboxes/chans to it. */
 void *rt_scope_current(void) { return tls_scope; }
-void rt_scope_set(void *s) { tls_scope = s; }
+void rt_scope_set(void *s) {
+    /* context switches move the allocation cursor only in the normal
+     * unredirected state. A ret redirect is an override and survives
+     * poll-driver cursor restores until its scopes drain. */
+    if (tls_alloc_scope == tls_scope) tls_alloc_scope = s;
+    tls_scope = s;
+}
+void *rt_scope_alloc_current(void) { return tls_alloc_scope; }
+void rt_scope_alloc_set(void *s) { tls_alloc_scope = s; }
 /* lexical parent link as entered — stable while the scope lives (only
  * teardown rewrites it, and teardown has not run at the ret sites this
  * serves). Emitters redirect ret-operand allocation here so the result
@@ -1429,6 +1478,7 @@ static int join_scope(RtScope *s) {
         the owner's inline drain can free s's struct inside scope_done */
     s->arena_owner = NULL;
     tls_scope = up;
+    if (tls_alloc_scope == s) tls_alloc_scope = up;
     if (ao) scope_done(ao);
     return err;
 }
@@ -1465,6 +1515,7 @@ int rt_scope_finish(RtScope *s) {
     RtScope *ao = s->arena_owner;
     s->arena_owner = NULL;
     tls_scope = up;
+    if (tls_alloc_scope == s) tls_alloc_scope = up;
     if (ao) scope_done(ao);
     return err;
 }
@@ -2872,7 +2923,7 @@ static void rt_cap_drop(const char *ptr) {
 
 OxlStr rt_strcat(OxlStr a, OxlStr b) {
     if (b.n == 0) return a;   /* appending nothing must not allocate */
-    RtScope *s = tls_scope;
+    RtScope *s = tls_alloc_scope;
     if (s) {
         /* in-place fast path: hit + room → append inside a's headroom.
          * The memcpy stays inside rt_cap_mu on purpose: the same

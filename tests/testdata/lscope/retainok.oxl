@@ -1,0 +1,14 @@
+package main
+
+let saved: str = ""
+let gn: int = 0
+
+fn saveit(v: str) {
+    saved = itoa(len(v))
+    gn = len(v)
+}
+
+fn main() {
+    saveit("x")
+    println(saved)
+}

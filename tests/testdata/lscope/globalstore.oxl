@@ -3,7 +3,7 @@ package main
 let saved: str = ""
 
 fn saveit(v: str) {
-    saved = v
+    saved = itoa(len(v))
 }
 
 fn main() {

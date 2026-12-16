@@ -4661,12 +4661,12 @@ fn gs(g: mut G, s: ref parser.Node) {
         parser.Node.Ret{vals} => {
             // operands evaluate while every scope is still live, but
             // their allocations must land in the parent of the
-            // outermost scope the drain closes — redirect tls_scope
+            // outermost scope the drain closes — redirect the allocation cursor
             // there first so the result backing survives the return
             // defers and operands must both allocate in the
             // surviving scope — redirect before either runs
             if len(g.iscp) > 0 {
-                wln(g, "    rt_scope_set(rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
+                wln(g, "    rt_scope_alloc_set(rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
             }
             gdefers(g)
             if vals == nil {
@@ -5669,7 +5669,7 @@ fn gfscope_drain(g: mut G, from: int) {
 // open frame scope — the drain frees everything nested inside it
 fn gfret_redirect(g: mut G) {
     if len(g.sopen) > 0 {
-        wln(g, "    rt_scope_set(rt_scope_parent(&fr->sc" + itoa(g.sopen[0]) + "));")
+        wln(g, "    rt_scope_alloc_set(rt_scope_parent(&fr->sc" + itoa(g.sopen[0]) + "));")
     }
 }
 

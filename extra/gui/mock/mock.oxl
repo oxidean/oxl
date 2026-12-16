@@ -50,6 +50,11 @@ let g_props: own PE = nil
 
 let g_pstrs: own MS = nil
 
+// recycled MS nodes — `own` handles cannot cross the rt_free FFI
+// boundary in v0, so reset recycles nodes instead of leaking one per
+// interned string on every backend generation
+let g_pstrfree: own MS = nil
+
 let g_alive: own AE = nil
 
 let g_script: own QE = nil
@@ -136,7 +141,12 @@ fn al_del(h: int) {
 
 fn prop_intern(t: str) -> str {
     c := gui.str_own(t)
-    n := new(MS)
+    n := g_pstrfree
+    if n == nil {
+        n = new(MS)
+    } else {
+        g_pstrfree = n.next
+    }
     n.s = c
     n.next = g_pstrs
     g_pstrs = n
@@ -148,7 +158,9 @@ fn free_prop_strs() {
     for l != nil {
         n := l.next
         rt_str_free(l.s)
-        l.next = nil
+        l.s = ""
+        l.next = g_pstrfree
+        g_pstrfree = l
         l = n
     }
     g_pstrs = nil

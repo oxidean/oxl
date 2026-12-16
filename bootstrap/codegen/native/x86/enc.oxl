@@ -751,11 +751,20 @@ fn x_bin(e: mut Enc, name: str, dst: int, a: int, b: int, w: int) {
         hasimm = 1
     }
     if hasimm == 1 {
-        ld_vreg(e, dr, aa)
         slash := alu_slash(name)
         if name == "mul" {
-            imul_imm(e, dr, dr, iv, w)
+            // three-operand imul reads the source where it already
+            // lives — no copy into dst just to satisfy the destructive
+            // two-operand shape every other ALU op has
+            pa := vpreg(e, aa)
+            if pa >= 0 {
+                imul_imm(e, dr, pa, iv, w)
+            } else {
+                ld_vreg(e, dr, aa)
+                imul_imm(e, dr, dr, iv, w)
+            }
         } else if slash >= 0 {
+            ld_vreg(e, dr, aa)
             alu_imm(e, slash, dr, iv, w)
         }
         if w == 8 {

@@ -81,3 +81,29 @@ either hot loop — evidence for it lives in a different bench).
   the honest target; beating it outright is plausible but not assumed.
 - fib: ≤15ms-equivalent. ~30 insns/call vs go's 33 with no defer
   calls — under-go is the design point.
+
+
+## Update — fp call preservation and immediate propagation
+
+Validated on the uncommitted tranche before commit:
+
+- `tests/native_lir_test.oxl`: 16/16 ok
+- `tests/native_x86_test.oxl`: 12/12 ok
+- full `tests/run.sh target/oxl`: `ALL TESTS PASSED` (log
+  `/tmp/runsh-wi0052-p523-fp2.log`, rc 0), including the self-host
+  fixpoint and fmt gate
+
+Local medians after the tranche (7 runs, first dropped; WSL x86_64):
+
+| bench | oxl-c | oxl-native | go | reading |
+|-------|-------|------------|----|---------|
+| loops | 1.65ms | 3.93ms | 2.51ms | improved from ~6.88ms, still behind both |
+| fib | 15.00ms | 13.53ms | 8.30ms | now beats oxl-c, still behind go |
+
+The fp accumulator now stays in an xmm register through the hot loop;
+explicit spill/reload edges appear only around clobbering runtime
+calls. Three-operand `imul` reads a reg-bound source directly. The
+remaining loops gap is dominated by the slot-resident loop bound,
+mutable-update copy chains, and fp copy propagation; those are the
+next P52.3 candidates rather than evidence against the shipped fp
+safety model.

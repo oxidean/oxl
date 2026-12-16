@@ -27,12 +27,16 @@ fn x86_regfile() -> own native.RegFile {
     rf.gp = push(rf.gp, native.RegSpec{id: 14, name: "r14", cls: native.c_gp(), w: native.w64(), callee: 1})
     rf.gp = push(rf.gp, native.RegSpec{id: 15, name: "r15", cls: native.c_gp(), w: native.w64(), callee: 1})
     i := 0
+    // callee=1 is the lane's local contract, not the raw SysV ABI:
+    // alloc inserts spill/reload edges around clobbering ops for every
+    // live fp vreg, so an xmm binding may span a call safely even
+    // though the callee itself is free to clobber all xmm regs.
     // xmm14/15 stay OUT of the file — the encoder reserves them as fp
     // scratch (x_fbin staging) and the marshal-immune indirect-call
     // target stage. An allocatable xmm14 could hold a live fp arg the
     // staging write would clobber before marshalling reads it.
     for i < 14 {
-        rf.fp = push(rf.fp, native.RegSpec{id: i, name: "xmm" + itoa(i), cls: native.c_fp(), w: native.wf64(), callee: 0})
+        rf.fp = push(rf.fp, native.RegSpec{id: i, name: "xmm" + itoa(i), cls: native.c_fp(), w: native.wf64(), callee: 1})
         i = i + 1
     }
     return rf

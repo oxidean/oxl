@@ -513,17 +513,17 @@ fn build_intervals(f: ref LirFn) -> []Interval {
 // longer-lived ordinary victim for them even when the victim ends
 // sooner — the usual furthest-end rule is only a heuristic among
 // spillable values.
-fn spill_pins(f: ref LirFn, nv: int) -> []int {
+fn spill_pins(f: ref LirFn, nv: int, basev: int) -> []int {
     pin := mkslice(int, nv)
     bi := 0
     for bi < len(f.blocks) {
         j := 0
         for j < len(f.blocks[bi].ops) {
             o := f.blocks[bi].ops[j]
-            if o.k == k_reload() && o.dst >= 0 && o.dst < nv {
+            if o.k == k_reload() && o.dst >= basev && o.dst < nv {
                 pin[o.dst] = 1
             }
-            if o.k == k_spill() && o.a >= 0 && o.a < nv {
+            if o.k == k_spill() && o.a >= basev && o.a < nv {
                 pin[o.a] = 1
             }
             j = j + 1
@@ -535,8 +535,8 @@ fn spill_pins(f: ref LirFn, nv: int) -> []int {
 
 // ---------- the scan ----------
 // preg pool per class; intervals sorted by start.
-fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval) {
-    pins := spill_pins(f, len(is))
+fn scan(f: mut LirFn, rf: ref RegFile, is: []Interval, basev: int) {
+    pins := spill_pins(f, len(is), basev)
     sc := new(Scan)
     ngp := len(rf.gp)
     nfp := len(rf.fp)
@@ -939,6 +939,252 @@ fn mark_ever(ever: mut collections.Map, f: ref LirFn, is: []Interval) {
     }
 }
 
+// ---------- immediate-copy propagation ----------
+// A copy of a constant is value-identical to the constant when the
+// copy destination is defined exactly once. Forwarding those uses to
+// the defining k_imm vreg makes the copy dead before interval
+// construction, so loop guards such as `i < 2000000` can fold the
+// bound into cmp instead of spill/reloading a scratch copy. Multi-def
+// mutable vregs are deliberately never forwarded — their later
+// assignment would make the constant capture incorrect.
+fn count_defs(f: ref LirFn) -> []int {
+    dc := mkslice(int, f.nvreg)
+    i := 0
+    for i < len(f.params) {
+        p := f.params[i]
+        if p >= 0 && p < f.nvreg {
+            dc[p] = dc[p] + 1
+        }
+        i = i + 1
+    }
+    bi := 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.dst >= 0 && o.dst < f.nvreg {
+                dc[o.dst] = dc[o.dst] + 1
+            }
+            if (o.k == k_call() || o.k == k_callv()) && o.b >= 0 && o.b < f.nvreg {
+                dc[o.b] = dc[o.b] + 1
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    return dc
+}
+
+fn imm_copy_roots(f: ref LirFn) -> []int {
+    dc := count_defs(f)
+    imm := mkslice(int, f.nvreg)
+    root := mkslice(int, f.nvreg)
+    i := 0
+    for i < f.nvreg {
+        root[i] = -1
+        i = i + 1
+    }
+    bi := 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_imm() && o.dst >= 0 && o.dst < f.nvreg && dc[o.dst] == 1 {
+                imm[o.dst] = 1
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    changed := 1
+    it := 0
+    for changed == 1 && it < 32 {
+        changed = 0
+        bi = 0
+        for bi < len(f.blocks) {
+            j := 0
+            for j < len(f.blocks[bi].ops) {
+                o := f.blocks[bi].ops[j]
+                if o.k == k_mov() && o.dst >= 0 && o.dst < f.nvreg && dc[o.dst] == 1 && root[o.dst] < 0 {
+                    src := o.a
+                    r := -1
+                    if src >= 0 && src < f.nvreg && f.vw[src] == f.vw[o.dst] {
+                        if imm[src] == 1 {
+                            r = src
+                        } else if root[src] >= 0 {
+                            r = root[src]
+                        }
+                    }
+                    if r >= 0 {
+                        root[o.dst] = r
+                        changed = 1
+                    }
+                }
+                j = j + 1
+            }
+            bi = bi + 1
+        }
+        it = it + 1
+    }
+    return root
+}
+
+fn prop_imm_copies(f: mut LirFn) {
+    root := imm_copy_roots(f)
+    bi := 0
+    for bi < len(f.blocks) {
+        out := mkslice(LirOp, 0)
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_mov() && o.dst >= 0 && o.dst < len(root) && root[o.dst] >= 0 {
+                // every use of the copy was forwarded below, so the
+                // copy itself is dead — dropping it also keeps the
+                // source constant single-use for the encoder fold gate
+                j = j + 1
+                continue
+            }
+            if o.a >= 0 && o.a < len(root) && root[o.a] >= 0 {
+                o.a = root[o.a]
+            }
+            if b_operand_use(o.k) == 1 && o.b >= 0 && o.b < len(root) && root[o.b] >= 0 {
+                o.b = root[o.b]
+            }
+            k := 0
+            for k < len(o.v) {
+                vv := o.v[k]
+                if vv >= 0 && vv < len(root) && root[vv] >= 0 {
+                    o.v[k] = root[vv]
+                }
+                k = k + 1
+            }
+            out = push(out, o)
+            j = j + 1
+        }
+        f.blocks[bi].ops = out
+        bi = bi + 1
+    }
+}
+
+// ---------- fp call preservation ----------
+// SysV xmm regs are all caller-saved, but keeping every fp value in a
+// stack slot for its whole live range taxes hot fp loops that contain
+// no calls at all. Instead, spill exactly the fp vregs live across a
+// clobbering op immediately before it and reload them immediately
+// after. The register file may then treat xmm pregs as call-persistent:
+// correctness comes from these explicit edges, not from the ABI.
+fn live_copy_words(src: []int, base: int, nw: int) -> []int {
+    out := mkslice(int, nw)
+    i := 0
+    for i < nw {
+        out[i] = src[base + i]
+        i = i + 1
+    }
+    return out
+}
+
+fn op_defines(o: LirOp, v: int) -> int {
+    if o.dst == v {
+        return 1
+    }
+    if (o.k == k_call() || o.k == k_callv()) && o.b == v {
+        return 1
+    }
+    return 0
+}
+
+fn lv_backstep(live: []int, nv: int, o: LirOp) {
+    if o.dst >= 0 && o.dst < nv {
+        bs_put(live, 0, o.dst, 0)
+    }
+    if (o.k == k_call() || o.k == k_callv()) && o.b >= 0 && o.b < nv {
+        bs_put(live, 0, o.b, 0)
+    }
+    if o.a >= 0 && o.a < nv {
+        bs_put(live, 0, o.a, 1)
+    }
+    if b_operand_use(o.k) == 1 && o.b >= 0 && o.b < nv {
+        bs_put(live, 0, o.b, 1)
+    }
+    k := 0
+    for k < len(o.v) {
+        vv := o.v[k]
+        if vv >= 0 && vv < nv {
+            bs_put(live, 0, vv, 1)
+        }
+        k = k + 1
+    }
+}
+
+fn fp_call_saves(f: mut LirFn) {
+    fpv := mkslice(int, 0)
+    v := 0
+    for v < f.nvreg {
+        if f.vw[v] == wf64() {
+            fpv = push(fpv, v)
+        }
+        v = v + 1
+    }
+    if len(fpv) == 0 {
+        return
+    }
+    lv := build_liveness(f)
+    nw := bs_words(f.nvreg)
+    bi := 0
+    for bi < len(f.blocks) {
+        live := live_copy_words(lv.lout, bi * nw, nw)
+        rev := mkslice(LirOp, 0)
+        j := len(f.blocks[bi].ops) - 1
+        for j >= 0 {
+            o := f.blocks[bi].ops[j]
+            if is_clobber(o.k) == 1 {
+                sv := mkslice(int, 0)
+                fi := 0
+                for fi < len(fpv) {
+                    fv := fpv[fi]
+                    if bs_get(live, 0, fv) == 1 && op_defines(o, fv) == 0 {
+                        sv = push(sv, fv)
+                    }
+                    fi = fi + 1
+                }
+                if len(sv) > 0 {
+                    si := len(sv) - 1
+                    for si >= 0 {
+                        rl := lop(k_reload())
+                        rl.dst = sv[si]
+                        rl.aux = f.nslot + sv[si]
+                        rev = push(rev, rl)
+                        si = si - 1
+                    }
+                    rev = push(rev, o)
+                    si = len(sv) - 1
+                    for si >= 0 {
+                        os := lop(k_spill())
+                        os.a = sv[si]
+                        os.aux = f.nslot + sv[si]
+                        rev = push(rev, os)
+                        si = si - 1
+                    }
+                } else {
+                    rev = push(rev, o)
+                }
+            } else {
+                rev = push(rev, o)
+            }
+            lv_backstep(live, f.nvreg, o)
+            j = j - 1
+        }
+        out := mkslice(LirOp, 0)
+        ri := len(rev) - 1
+        for ri >= 0 {
+            out = push(out, rev[ri])
+            ri = ri - 1
+        }
+        f.blocks[bi].ops = out
+        bi = bi + 1
+    }
+}
+
 // ---------- alloc entry ----------
 // alloc(f, rf) rewrites f in place (split+rescan to fixpoint) and
 // returns the final locations + frame size.
@@ -959,15 +1205,18 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     fb.susp = f.susp
     fb.nslot = f.nslot
     fb.slotw = f.slotw
+    basev := fb.nvreg
+    prop_imm_copies(fb)
+    fp_call_saves(fb)
     is := build_intervals(fb)
-    scan(fb, rf, is)
+    scan(fb, rf, is, basev)
     a.iters = a.iters + 1
     ever := collections.map_new()
     mark_ever(ever, fb, is)
     for a.iters < 32 && nspilled(is) > 0 && nhardspill(is) == 0 {
         split_spills(fb, is)
         is = build_intervals(fb)
-        scan(fb, rf, is)
+        scan(fb, rf, is, basev)
         a.iters = a.iters + 1
         mark_ever(ever, fb, is)
     }

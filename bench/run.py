@@ -72,7 +72,7 @@ def build_cmds(name):
     go_src = os.path.join(CORPUS, name + ".go")
     rs_src = os.path.join(CORPUS, name + ".rs")
     return {
-        "oxl-c": ([OXL, "build", oxl_src, "-o", os.path.join(BINDIR, name + "_oxlc")], None),
+        "oxl-c": ([OXL, "build", oxl_src, "-o", os.path.join(BINDIR, name + "_oxlc"), "--target", "c"], None),
         "oxl-native": ([OXL, "build", oxl_src, "-o", os.path.join(BINDIR, name + "_oxln"), "--target", "native"], None),
         "go": (["go", "build", "-o", os.path.join(BINDIR, name + "_go"), go_src], None),
         "rust": (["rustc", "-O", "-o", os.path.join(BINDIR, name + "_rs"), rs_src], None),

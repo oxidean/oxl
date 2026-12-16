@@ -11,6 +11,12 @@ cd "$(dirname "$0")/.."
 # absolutize — subshell gates (gui pilot) invoke $OXL from other dirs
 case "$OXL" in /*) ;; *) OXL="$PWD/$OXL";; esac
 
+# the suite's unflagged `oxl build` calls mean the C lane — the
+# WI-0053 default flip would silently retarget them to native. Pin
+# the old lane suite-wide; explicit --target flags below still win
+# (native-parity/carve/tripwire legs pass --target native).
+export OXL_TARGET=c
+
 # platform knobs — Git Bash/MSYS (windows-latest legs) spell .exe
 # explicitly, drop -pthread (pthread APIs come from the rt.h Win32
 # veneer, not a lib), link ws2_32 for the socket shims, and resolve
@@ -437,7 +443,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     sect "oxl build --target native: lane gate"
     nat_par() {
         local src="$1" tag="$2" cout nout crc nrc
-        "$OXL" build "$src" -o "$scratch/$tag-nc$EXE" || { echo "FAIL native-lane $tag: c-lane build"; return 1; }
+        "$OXL" build --target c "$src" -o "$scratch/$tag-nc$EXE" || { echo "FAIL native-lane $tag: c-lane build"; return 1; }
         "$OXL" build --target native "$src" -o "$scratch/$tag-nn$EXE" || { echo "FAIL native-lane $tag: native build"; return 1; }
         cout=$(with_timeout 60 "$scratch/$tag-nc$EXE" 2>&1) && crc=0 || crc=$?
         nout=$(with_timeout 60 "$scratch/$tag-nn$EXE" 2>&1) && nrc=0 || nrc=$?
@@ -474,7 +480,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     # C lane doesn't (skipped susp/'no layout' fns not on test paths).
     nat_tpar() {
         local src="$1" tag="$2" cout nout crc nrc
-        cout=$(with_timeout 120 "$OXL" test "$src" 2>/dev/null) && crc=0 || crc=$?
+        cout=$(with_timeout 120 "$OXL" test --target c "$src" 2>/dev/null) && crc=0 || crc=$?
         nout=$(with_timeout 120 "$OXL" test --target native "$src" 2>/dev/null) && nrc=0 || nrc=$?
         { [ "$crc" = 124 ] || [ "$nrc" = 124 ]; } && { echo "FAIL native-test $tag timeout: c=$crc native=$nrc"; return 1; }
         [ "$crc" = "$nrc" ] || { echo "FAIL native-test $tag rc: c=$crc native=$nrc"; return 1; }
@@ -565,6 +571,17 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
     done < tests/native_carve.txt
     par_join "native-lane carve" || exit 1
     echo "  native-lane carve: $(grep -c '^tests/' tests/native_carve.txt) tagged entries refuse"
+    # target selection (WI-0053): the suite pins OXL_TARGET=c so the
+    # implicit default is only exercised by unsetting it. On this host
+    # the implicit default is native — an unflagged carved build must
+    # refuse with the remediation hint; env selects; flag beats env.
+    dsel_carve=$(grep -v '_test\.oxl' tests/native_carve.txt | grep -m1 '^tests/')
+    dsel_out=$(env -u OXL_TARGET "$OXL" build "$dsel_carve" -o "$scratch/dsel-carve$EXE" 2>&1) && { echo "FAIL target-selection: unflagged carved build linked"; exit 1; }
+    grep -q 'retry with --target c' <<<"$dsel_out" || { echo "FAIL target-selection: missing carve hint: $dsel_out"; exit 1; }
+    env OXL_TARGET=native "$OXL" build "$dsel_carve" -o "$scratch/dsel-env$EXE" >/dev/null 2>&1 && { echo "FAIL target-selection: OXL_TARGET=native carved build linked"; exit 1; }
+    env OXL_TARGET=native "$OXL" build --target c "$dsel_carve" -o "$scratch/dsel-flag$EXE" || { echo "FAIL target-selection: --target c did not beat env"; exit 1; }
+    env OXL_TARGET=c "$OXL" build "$dsel_carve" -o "$scratch/dsel-c$EXE" || { echo "FAIL target-selection: OXL_TARGET=c build"; exit 1; }
+    echo "  target-selection: implicit-native hint, env lane, flag-over-env ok"
     # tripwire: unlisted corpus files must build natively — a silent
     # non-zero exit is drift the carve list is supposed to name.
     # *_test files are skipped: they can't `oxl build` (no oxl_main)

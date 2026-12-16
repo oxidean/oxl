@@ -5,9 +5,10 @@ description: Install the oxl toolchain from a release tarball and run your first
 
 import { Aside, Steps } from "@astrojs/starlight/components";
 
-**Requires:** a C compiler (`cc`) and pthreads; `oxl build`/`run` emit C and
-link through it. Programs that use the sqlite3 shims also need sqlite3 dev
-headers. Starting with the next release cut, the release tarball
+**Requires:** a C compiler (`cc`) for the final link and pthreads;
+`oxl build`/`run` emit machine code directly by default (the
+`--target c` lane emits C and compiles it through `cc`). Programs that
+use the sqlite3 shims also need sqlite3 dev headers. Starting with the next release cut, the release tarball
 ships for Linux (x86_64, aarch64), macOS (arm64, x86_64), and Windows
 (x86_64, via MinGW gcc or LLVM clang) — earlier tags ship Linux
 (x86_64) only. Other supported platforms build from source. See the
@@ -54,12 +55,18 @@ ships for Linux (x86_64, aarch64), macOS (arm64, x86_64), and Windows
    ```
 </Steps>
 
-`oxl build` and `oxl run` invoke a C compiler for the final link. The
-driver probes `cc` → `gcc` → `clang` (MSVC's `cl` can't take the emitted
+`oxl build`/`run`/`test` default to `--target native`: the compiler
+emits an x86_64 ELF object directly and links it with `ld` against the
+bundled `liboxlrt.a` runtime archive — typically tens of milliseconds
+on a single file, no cc needed. A source the
+native lane cannot yet emit fails with a `native carve:` diagnostic
+and a `retry with --target c` hint (or set `OXL_TARGET=c` to make the
+C lane the default again). The `--target c` lane emits C and compiles
+it through `cc` → `gcc` → `clang` (MSVC's `cl` can't take the emitted
 C). Set `LANG_CC` to override, `LANG_LDFLAGS` to append link inputs (FFI
 shim objects, libraries), and `LANG_SQLITE_SRC` to point at an
 amalgamation `sqlite3.c` where no dev package exists. `OXL_CC_OPT`
-sets the optimization level for driver compiles (`0`..`3`, `s`, `z`,
+sets the optimization level for C-lane compiles (`0`..`3`, `s`, `z`,
 `g`, `fast` — default `-O2`); `oxl build --test` emits a test-harness
 binary you can exec directly.
 

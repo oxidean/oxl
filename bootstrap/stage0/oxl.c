@@ -277,7 +277,7 @@ struct o_s_PkgSrc {    OxlStr f_dir;    RtSlice f_files;};
 struct o_s_PkgList {    RtSlice f_ps;    int64_t f_mixed;};
 struct o_s_CRes {    OxlStr f_c;    int64_t f_ok;    struct o_s_native_ObjImage* f_img;};
 struct o_vret_io_Reader_read { int64_t val; int64_t err; };
-static int64_t o_g_json_MAX_JDEPTH;static OxlStr o_g_base64_STD;static OxlStr o_g_llvm_cc;static OxlStr o_g_llvm_trip;static int64_t o_g_llvm_done;int64_t rt_err_new(OxlStr msg);
+static int64_t o_g_json_MAX_JDEPTH;static OxlStr o_g_base64_STD;static int64_t o_g_native_ok;static OxlStr o_g_llvm_cc;static OxlStr o_g_llvm_trip;static int64_t o_g_llvm_done;int64_t rt_err_new(OxlStr msg);
 OxlStr rt_err_msg(int64_t code);
 int64_t rt_err_wrap(OxlStr msg, int64_t cause);
 int64_t rt_err_cause(int64_t code);
@@ -1939,6 +1939,7 @@ OxlStr o_f_flag_value(OxlStr name);
 int64_t o_f_has_flag(OxlStr name);
 int64_t o_f_triple_bad(void);
 int64_t o_f_only_tests_bad(void);
+int64_t o_f_native_default_ok(void);
 OxlStr o_f_target_lane(void);
 int64_t o_f_target_is_js(void);
 int64_t o_f_target_is_llvm(void);
@@ -2407,7 +2408,7 @@ int o_poll_main(RtFrame *_f, RtTask *task) {
     s0: ;
     fr->_dmark = rt_defer_mark();
     if (!((rt_argc() < 2LL))) goto L46;
-    o_f_eprintln(rt_str_lit("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm|native] [--html] [--triple t] [--emit-llvm] [--emit-obj] [--emit-only] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm|native]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm|native] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp"));
+    o_f_eprintln(rt_str_lit("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target c|js|llvm|native] [--html] [--triple t] [--emit-llvm] [--emit-obj] [--emit-only] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target c|js|llvm|native]\n  oxl test [<pkg dir>|<file.oxl>...] [--target c|js|llvm|native] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp"));
     rt_exit(2LL);
     goto L47;
     L46: ;
@@ -58610,11 +58611,45 @@ int64_t o_f_only_tests_bad(void) {
     rt_defer_drain_to(_dmark);
 }
 
+int64_t o_f_native_default_ok(void) {
+    RtDefer *_dmark = rt_defer_mark();
+    if ((o_g_native_ok >= 0LL)) {
+    rt_defer_drain_to(_dmark);
+    return o_g_native_ok;
+    }
+    int64_t r = 0LL;
+    if (((rt_is_windows() == 0LL) && (rt_streq(rt_host_arch(), rt_str_lit("x86_64"))))) {
+    RtSlice ua = rt_mkslice(0LL, sizeof(OxlStr));
+    ua = ({ OxlStr _pv = rt_str_lit("-s"); rt_slice_push(ua, sizeof(OxlStr), &_pv); });
+    struct o_s_exec_Cmd un = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("uname"), ua); });
+    struct o_ret_exec_Cmd_output _r3302 = o_f_exec_Cmd_output(un);
+    struct o_s_exec_Out uo = _r3302.val;
+    int64_t ue = _r3302.err;
+    if (((ue == 0) && (rt_streq(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_trim }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_bytes(uo.f_stdout)); }), rt_str_lit("Linux"))))) {
+    r = 1LL;
+    }
+    }
+    o_g_native_ok = r;
+    rt_defer_drain_to(_dmark);
+    return r;
+    rt_defer_drain_to(_dmark);
+}
+
 OxlStr o_f_target_lane(void) {
     RtDefer *_dmark = rt_defer_mark();
     OxlStr t = o_f_flag_value(rt_str_lit("--target"));
-    if ((((((rt_len(t) > 0LL) && (!rt_streq(t, rt_str_lit("js")))) && (!rt_streq(t, rt_str_lit("c")))) && (!rt_streq(t, rt_str_lit("native")))) && (!rt_streq(t, rt_str_lit("llvm"))))) {
-    o_f_eprintln(rt_strcat(rt_strcat(rt_str_lit("unknown --target "), t), rt_str_lit(" (want native, js, or llvm)")));
+    if ((rt_len(t) == 0LL)) {
+    t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_getenv }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_lit("OXL_TARGET")); });
+    }
+    if ((rt_len(t) == 0LL)) {
+    if ((o_f_native_default_ok() == 1LL)) {
+    t = rt_str_lit("native");
+    } else {
+    t = rt_str_lit("c");
+    }
+    }
+    if (((((!rt_streq(t, rt_str_lit("js"))) && (!rt_streq(t, rt_str_lit("c")))) && (!rt_streq(t, rt_str_lit("native")))) && (!rt_streq(t, rt_str_lit("llvm"))))) {
+    o_f_eprintln(rt_strcat(rt_strcat(rt_str_lit("unknown target "), t), rt_str_lit(" (want c, native, js, or llvm — flag or OXL_TARGET)")));
     rt_exit(1LL);
     }
     rt_defer_drain_to(_dmark);
@@ -58886,16 +58921,16 @@ int64_t o_f_write_text(OxlStr path, OxlStr data) {
 
 int64_t o_f_write_bytes(OxlStr path, RtSlice data) {
     RtDefer *_dmark = rt_defer_mark();
-    struct o_ret_os_create _r3302 = o_f_os_create(path);
-    struct o_s_os_File f = _r3302.val;
-    int64_t e = _r3302.err;
+    struct o_ret_os_create _r3303 = o_f_os_create(path);
+    struct o_s_os_File f = _r3303.val;
+    int64_t e = _r3303.err;
     if ((e != 0)) {
     rt_defer_drain_to(_dmark);
     return (-1LL);
     }
-    struct o_ret_os_File_write _r3303 = o_f_os_File_write((&f), data);
-    int64_t n = _r3303.val;
-    int64_t we = _r3303.err;
+    struct o_ret_os_File_write _r3304 = o_f_os_File_write((&f), data);
+    int64_t n = _r3304.val;
+    int64_t we = _r3304.err;
     int64_t ce = o_f_os_File_close((&f));
     if ((((we != 0) || (n != (data).len)) || (ce != 0))) {
     rt_defer_drain_to(_dmark);
@@ -58965,9 +59000,9 @@ OxlStr o_f_pick_cc(void) {
     int64_t i = 0LL;
     while ((i < (cands).len)) {
     struct o_s_exec_Cmd probe = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, (*({ RtSlice _ms = cands; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), ver); });
-    struct o_ret_exec_Cmd_output _r3304 = o_f_exec_Cmd_output(probe);
-    struct o_s_exec_Out o = _r3304.val;
-    int64_t e = _r3304.err;
+    struct o_ret_exec_Cmd_output _r3305 = o_f_exec_Cmd_output(probe);
+    struct o_s_exec_Out o = _r3305.val;
+    int64_t e = _r3305.err;
     if (((e == 0) && (o.f_status == 0LL))) {
     rt_defer_drain_to(_dmark);
     return (*({ RtSlice _ms = cands; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }));
@@ -59027,9 +59062,9 @@ int64_t o_f_is_macos(void) {
     RtSlice ua = rt_mkslice(0LL, sizeof(OxlStr));
     ua = ({ OxlStr _pv = rt_str_lit("-s"); rt_slice_push(ua, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd un = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("uname"), ua); });
-    struct o_ret_exec_Cmd_output _r3305 = o_f_exec_Cmd_output(un);
-    struct o_s_exec_Out o = _r3305.val;
-    int64_t e = _r3305.err;
+    struct o_ret_exec_Cmd_output _r3306 = o_f_exec_Cmd_output(un);
+    struct o_s_exec_Out o = _r3306.val;
+    int64_t e = _r3306.err;
     if ((e != 0)) {
     rt_defer_drain_to(_dmark);
     return 0LL;
@@ -59187,9 +59222,9 @@ int64_t o_f_emit_and_cc(OxlStr csrc, OxlStr out, OxlStr entry) {
     }
     }
     struct o_s_exec_Cmd ccp = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, cc, args); });
-    struct o_ret_exec_Cmd_run _r3306 = o_f_exec_Cmd_run(ccp);
-    int64_t st = _r3306.val;
-    int64_t e = _r3306.err;
+    struct o_ret_exec_Cmd_run _r3307 = o_f_exec_Cmd_run(ccp);
+    int64_t st = _r3307.val;
+    int64_t e = _r3307.err;
     if (((e == 0) && (st == 0LL))) {
     ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_remove_all }; ((int64_t (*)(void*, OxlStr))_fv.fp)(_fv.env, dir); });
     rt_defer_drain_to(_dmark);
@@ -59214,9 +59249,9 @@ OxlStr o_f_pick_clang(void) {
     int64_t i = 0LL;
     while ((i < (cands).len)) {
     struct o_s_exec_Cmd probe = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, (*({ RtSlice _ms = cands; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; })), ver); });
-    struct o_ret_exec_Cmd_output _r3307 = o_f_exec_Cmd_output(probe);
-    struct o_s_exec_Out o = _r3307.val;
-    int64_t e = _r3307.err;
+    struct o_ret_exec_Cmd_output _r3308 = o_f_exec_Cmd_output(probe);
+    struct o_s_exec_Out o = _r3308.val;
+    int64_t e = _r3308.err;
     if ((e != 0)) {
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     continue;
@@ -59278,9 +59313,9 @@ OxlStr o_f_clang_triple(OxlStr clang, OxlStr t) {
     }
     args = ({ OxlStr _pv = rt_str_lit("-print-target-triple"); rt_slice_push(args, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd p = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, clang, args); });
-    struct o_ret_exec_Cmd_output _r3308 = o_f_exec_Cmd_output(p);
-    struct o_s_exec_Out o = _r3308.val;
-    int64_t e = _r3308.err;
+    struct o_ret_exec_Cmd_output _r3309 = o_f_exec_Cmd_output(p);
+    struct o_s_exec_Out o = _r3309.val;
+    int64_t e = _r3309.err;
     if (((e != 0) || (o.f_status != 0LL))) {
     rt_defer_drain_to(_dmark);
     return t;
@@ -59529,9 +59564,9 @@ int64_t o_f_emit_and_llvm(OxlStr llsrc, OxlStr out, OxlStr entry) {
     }
     }
     struct o_s_exec_Cmd ccp = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, clang, args); });
-    struct o_ret_exec_Cmd_run _r3309 = o_f_exec_Cmd_run(ccp);
-    int64_t st = _r3309.val;
-    int64_t e = _r3309.err;
+    struct o_ret_exec_Cmd_run _r3310 = o_f_exec_Cmd_run(ccp);
+    int64_t st = _r3310.val;
+    int64_t e = _r3310.err;
     if (((e == 0) && (st == 0LL))) {
     if ((o_f_has_flag(rt_str_lit("--emit-llvm")) == 1LL)) {
     OxlStr lout = rt_strcat(out, rt_str_lit(".ll"));
@@ -59563,6 +59598,7 @@ int64_t o_f_emit_native_only(struct o_s_native_ObjImage* img, OxlStr epath) {
     o_f_eprintln(rt_strcat(rt_str_lit("native: "), (*({ RtSlice _ms = img->f_diags; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
+    o_f_eprintln(rt_str_lit("native: retry with --target c (or set OXL_TARGET=c)"));
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
@@ -59593,6 +59629,7 @@ int64_t o_f_emit_and_native(struct o_s_native_ObjImage* img, OxlStr out, OxlStr 
     o_f_eprintln(rt_strcat(rt_str_lit("native: "), (*({ RtSlice _ms = img->f_diags; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
+    o_f_eprintln(rt_str_lit("native: retry with --target c (or set OXL_TARGET=c)"));
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
@@ -59626,6 +59663,7 @@ int64_t o_f_emit_and_native(struct o_s_native_ObjImage* img, OxlStr out, OxlStr 
     OxlStr rtroot = o_f_runtime_dir(entry, rt_str_lit("/target/liboxlrt.a"));
     if ((rt_len(rtroot) == 0LL)) {
     o_f_eprintln(rt_str_lit("liboxlrt.a missing — run scripts/stage0.sh rt"));
+    o_f_eprintln(rt_str_lit("native: retry with --target c (or set OXL_TARGET=c)"));
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
@@ -59637,6 +59675,7 @@ int64_t o_f_emit_and_native(struct o_s_native_ObjImage* img, OxlStr out, OxlStr 
     OxlStr d = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_link_obj }; ((OxlStr (*)(void*, struct o_s_native_ObjImage*, OxlStr, OxlStr, OxlStr, OxlStr, OxlStr))_fv.fp)(_fv.env, img, obj, out, rt_strcat(rtroot, rt_str_lit("/target/liboxlrt.a")), rtsrc, dir); });
     if ((rt_len(d) > 0LL)) {
     o_f_eprintln(rt_strcat(rt_str_lit("native link: "), d));
+    o_f_eprintln(rt_str_lit("native: retry with --target c (or set OXL_TARGET=c)"));
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
@@ -59911,9 +59950,9 @@ void o_f_cmd_run(void) {
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("node"), nc); });
-    struct o_ret_exec_Cmd_run _r3310 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3310.val;
-    int64_t e = _r3310.err;
+    struct o_ret_exec_Cmd_run _r3311 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3311.val;
+    int64_t e = _r3311.err;
     if ((e != 0)) {
     o_f_eprintln(rt_strcat(rt_str_lit("node exec failed: "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_errors_msg }; ((OxlStr (*)(void*, int64_t))_fv.fp)(_fv.env, e); })));
     }
@@ -59921,9 +59960,9 @@ void o_f_cmd_run(void) {
     rt_exit(o_f_child_code(st, e));
     }
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, out, cargs); });
-    struct o_ret_exec_Cmd_run _r3311 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3311.val;
-    int64_t e = _r3311.err;
+    struct o_ret_exec_Cmd_run _r3312 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3312.val;
+    int64_t e = _r3312.err;
     if ((e != 0)) {
     o_f_eprintln(rt_strcat(rt_str_lit("exec failed: "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_errors_msg }; ((OxlStr (*)(void*, int64_t))_fv.fp)(_fv.env, e); })));
     }
@@ -60122,9 +60161,9 @@ int64_t o_f_test_exec(OxlStr out) {
     RtSlice nargs = rt_mkslice(0LL, sizeof(OxlStr));
     nargs = ({ OxlStr _pv = out; rt_slice_push(nargs, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("node"), nargs); });
-    struct o_ret_exec_Cmd_run _r3312 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3312.val;
-    int64_t e = _r3312.err;
+    struct o_ret_exec_Cmd_run _r3313 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3313.val;
+    int64_t e = _r3313.err;
     if ((e != 0)) {
     o_f_eprintln(rt_strcat(rt_str_lit("node exec failed: "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_errors_msg }; ((OxlStr (*)(void*, int64_t))_fv.fp)(_fv.env, e); })));
     }
@@ -60132,9 +60171,9 @@ int64_t o_f_test_exec(OxlStr out) {
     return o_f_child_code(st, e);
     }
     struct o_s_exec_Cmd child = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, out, rt_mkslice(0LL, sizeof(OxlStr))); });
-    struct o_ret_exec_Cmd_run _r3313 = o_f_exec_Cmd_run(child);
-    int64_t st = _r3313.val;
-    int64_t e = _r3313.err;
+    struct o_ret_exec_Cmd_run _r3314 = o_f_exec_Cmd_run(child);
+    int64_t st = _r3314.val;
+    int64_t e = _r3314.err;
     rt_defer_drain_to(_dmark);
     return o_f_child_code(st, e);
     rt_defer_drain_to(_dmark);
@@ -60169,7 +60208,7 @@ void o_f_cmd_list(void) {
     o_f_eprintln(rt_strcat(rt_str_lit("error [check] not a module — no oxl.mod found above "), ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_check_native_path }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, cwd); })));
     rt_exit(1LL);
     }
-    ({ struct o_s_check_Ck* _ba3314 = ck; rt_borrow_read(_ba3314); o_f_print_build_list(_ba3314); rt_unborrow(_ba3314); });
+    ({ struct o_s_check_Ck* _ba3315 = ck; rt_borrow_read(_ba3315); o_f_print_build_list(_ba3315); rt_unborrow(_ba3315); });
     rt_defer_drain_to(_dmark);
 }
 
@@ -60256,5 +60295,5 @@ void o_f_sort_sifto__str(RtSlice v, int64_t r, int64_t n) {
 }
 
 void oxl_main(void) {
-    o_g_json_MAX_JDEPTH = 256LL;    o_g_base64_STD = rt_str_lit("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");    o_g_llvm_cc = rt_str_lit("");    o_g_llvm_trip = rt_str_lit("");    o_g_llvm_done = 0LL;        struct o_frm_main *_rt = (struct o_frm_main *)rt_task_new(o_poll_main, (int64_t)sizeof(struct o_frm_main));
+    o_g_json_MAX_JDEPTH = 256LL;    o_g_base64_STD = rt_str_lit("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");    o_g_native_ok = (-1LL);    o_g_llvm_cc = rt_str_lit("");    o_g_llvm_trip = rt_str_lit("");    o_g_llvm_done = 0LL;        struct o_frm_main *_rt = (struct o_frm_main *)rt_task_new(o_poll_main, (int64_t)sizeof(struct o_frm_main));
     rt_run_root((RtFrame *)_rt); }

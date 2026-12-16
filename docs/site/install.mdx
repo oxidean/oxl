@@ -5,11 +5,13 @@ description: Install the oxl toolchain with the version manager, pin releases pe
 
 import { Aside, Steps } from "@astrojs/starlight/components";
 
-**Requires:** a C compiler (`cc`) and pthreads; `oxl build`/`run` emit C and
-link through it. Starting with the next release cut, prebuilt
-tarballs ship for Linux (x86_64, aarch64), macOS (arm64, x86_64),
-and Windows (x86_64, via MinGW gcc or LLVM clang under git-bash/MSYS);
-earlier tags ship Linux (x86_64) only.
+**Requires:** on Linux x86_64, `oxl build`/`run` emit native objects and
+link with `ld` — no C compiler needed. Everywhere else the default is
+the C lane: a C compiler (`cc`) and pthreads. Pass `--target c` or set
+`OXL_TARGET=c` to pick the C lane explicitly. Starting with the next
+release cut, prebuilt tarballs ship for Linux (x86_64, aarch64), macOS
+(arm64, x86_64), and Windows (x86_64, via MinGW gcc or LLVM clang
+under git-bash/MSYS); earlier tags ship Linux (x86_64) only.
 
 <Steps>
 1. Run the installer:

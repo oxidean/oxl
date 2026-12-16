@@ -82,10 +82,14 @@ bash scripts/stage0.sh   # compiles bootstrap/stage0/oxl.c -> target/oxl
 export PATH="$PWD/target:$PATH"
 ```
 
-`oxl build`/`run` invoke a C compiler for the final link; set
-`LANG_CC` to override (e.g. `LANG_CC=clang-18`), else the driver
-probes `cc` → `gcc` → `clang` (MSVC's `cl` can't take the emitted C —
-`_Thread_local`, `__sync` builtins). `LANG_LDFLAGS` appends extra link
+`oxl build`/`run`/`test` default to `--target native` — the compiler
+emits an x86_64 ELF object directly and links it through the cc
+driver. A source the native lane can't yet emit fails with a
+`native carve:` diagnostic + `retry with --target c` hint;
+`--target c`/`OXL_TARGET=c` restore the emit-C path (probe order
+`cc` → `gcc` → `clang`; MSVC's `cl` can't take the emitted C —
+`_Thread_local`, `__sync` builtins). Set `LANG_CC` to override (e.g.
+`LANG_CC=clang-18`). `LANG_LDFLAGS` appends extra link
 inputs (FFI shim objects, libraries — see `examples/gui-todo/build.sh`).
 Programs that touch SQLite link `-lsqlite3`; where no dev package
 exists (stock Windows) `LANG_SQLITE_SRC` points at an amalgamation

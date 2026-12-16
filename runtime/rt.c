@@ -97,6 +97,32 @@ static void *xrealloc(void *p, size_t n) {
 
 static ObjHdr *hdr_of(void *obj) { return ((ObjHdr *)obj) - 1; }
 
+/* alloc counters for the WI-0052 own-alloc audit (compile with
+ * -DOXL_RT_STATS): per-class totals dumped at exit — the "alloc
+ * counters on `oxl build` self-emit" gate. Zero cost when off. */
+#ifdef OXL_RT_STATS
+static int64_t rt_stats_own_n, rt_stats_own_b;     /* own=1 mallocs */
+static int64_t rt_stats_arena_n, rt_stats_arena_b; /* arena bumps */
+static int64_t rt_stats_heap_n, rt_stats_heap_b;   /* arena-miss, scope-tracked */
+static int64_t rt_stats_unscoped_n;                /* non-own, no scope */
+static int64_t rt_stats_free_n;                    /* explicit rt_free, heap blocks */
+static int64_t rt_stats_bulk_n;                    /* scope_heap_free drains */
+static void rt_stats_dump(void) {
+    fprintf(stderr,
+        "rt_stats: own=%lld (%lldB) arena=%lld (%lldB) heapmiss=%lld (%lldB)"
+        " unscoped=%lld rt_free=%lld bulkfree=%lld\n",
+        (long long)rt_stats_own_n, (long long)rt_stats_own_b,
+        (long long)rt_stats_arena_n, (long long)rt_stats_arena_b,
+        (long long)rt_stats_heap_n, (long long)rt_stats_heap_b,
+        (long long)rt_stats_unscoped_n,
+        (long long)rt_stats_free_n, (long long)rt_stats_bulk_n);
+}
+static void rt_stats_arm(void) {
+    static int armed;
+    if (__sync_bool_compare_and_swap(&armed, 0, 1)) atexit(rt_stats_dump);
+}
+#endif
+
 static void *alloc_in(RtScope *s, int64_t size, int own) {
     size = (size + 15) & ~15LL;
     int64_t total = size + sizeof(ObjHdr);
@@ -110,6 +136,10 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
         h = (ObjHdr *)(s->arena_buf + off);
         h->arena = 1;
         h->hscope = NULL;
+#ifdef OXL_RT_STATS
+        __sync_fetch_and_add(&rt_stats_arena_n, 1);
+        __sync_fetch_and_add(&rt_stats_arena_b, total);
+#endif
     } else {
         h = malloc(total);
         if (!h) { fprintf(stderr, "oxl: out of memory (%lld bytes)\n", (long long)total); abort(); }
@@ -124,6 +154,18 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
             s->heap = h;
             oxl_mu_unlock(&s->mu);
         }
+#ifdef OXL_RT_STATS
+        rt_stats_arm();
+        if (own) {
+            __sync_fetch_and_add(&rt_stats_own_n, 1);
+            __sync_fetch_and_add(&rt_stats_own_b, total);
+        } else if (s) {
+            __sync_fetch_and_add(&rt_stats_heap_n, 1);
+            __sync_fetch_and_add(&rt_stats_heap_b, total);
+        } else {
+            __sync_fetch_and_add(&rt_stats_unscoped_n, 1);
+        }
+#endif
     }
     static uint32_t gen = 1;
     h->gen = __sync_fetch_and_add(&gen, 1);
@@ -156,6 +198,9 @@ void rt_free(void *obj) {
          * in-place writes into whatever reuses this address */
         rt_cap_drop((const char *)obj);
         free(h);
+#ifdef OXL_RT_STATS
+        __sync_fetch_and_add(&rt_stats_free_n, 1);
+#endif
     }
     /* arena blocks free with their scope */
 }
@@ -1314,6 +1359,9 @@ static void scope_heap_free(RtScope *s) {
     while (h) {
         ObjHdr *n = h->hnext;
         free(h);
+#ifdef OXL_RT_STATS
+        __sync_fetch_and_add(&rt_stats_bulk_n, 1);
+#endif
         h = n;
     }
     s->heap = NULL;

@@ -627,6 +627,11 @@ jobs:
       # binary is the product driver on this platform, not a bad emit
       - name: self-build driver + fixpoint gate
         shell: bash
+        env:
+          # the shipped driver's default lane is native on linux-x86_64;
+          # this gate exercises the product driver regardless of host —
+          # pin C so unflagged calls can't carve under a new default
+          OXL_TARGET: "c"
         run: |
           set -eu
           EXE=""; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) EXE=.exe ;; esac
@@ -873,6 +878,9 @@ jobs:
       - name: build stage-0 seed
         run: bash scripts/stage0.sh
       - name: extras gate (test every package)
+        env:
+          # extra/* dirs include native-lane carve entries — pin C
+          OXL_TARGET: "c"
         run: |
           set -eu
           for d in $(find extra -name '*.oxl' -exec dirname {} \; | sort -u); do

@@ -22,7 +22,7 @@ doc, LSP) is a separate Phase-2 milestone — **toolchain-in-oxl**
   `std/collections` tables, registration + checking passes over the
   parser's AST (fns, structs, enums, globals, imports, bodies,
   patterns/match exhaustiveness, suspension analysis). **It checks
-  itself clean** — `oxl run bootstrap/cmd/check -- file.oxl` prints
+  itself clean** — `oxl run --target c bootstrap/cmd/check -- file.oxl` prints
   diagnostics or `ok`. The parser produces the full v0.2 surface —
   generics (`fn f[T any]`), `interface` decls, and `fn (r T) m`
   receivers — and the checker consumes them: ty-param registration,
@@ -31,7 +31,7 @@ doc, LSP) is a separate Phase-2 milestone — **toolchain-in-oxl**
   distinctions beyond literals.
 - `bootstrap/cmd/codegen` — the C emitter, written in
   `.oxl`, consuming the checker's tables over the parser's AST:
-  `oxl run bootstrap/cmd/codegen -- file.oxl > out.c`, then
+  `oxl run --target c bootstrap/cmd/codegen -- file.oxl > out.c`, then
   `cc -O2 -pthread -Iruntime out.c runtime/rt.c -o out`. When `out.c`
   references `rt_sqlite_*` (sqlite stdlib in use), add `-DOXL_SQLITE`
   before the sources and `-lsqlite3` after them — `emit_and_cc`

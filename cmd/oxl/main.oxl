@@ -246,9 +246,31 @@ fn only_tests_bad() -> int {
     return 0
 }
 
+// the implicit default is native only where the emitted
+// x86_64-linux-gnu object can actually link + run; every other host
+// keeps the C lane so unflagged builds stay correct (ADR-0038).
+// Spelled --target/--triple native requests elsewhere are unaffected
+// — they fail loudly at emit/link with the remediation hint.
+fn native_default_ok() -> int {
+    if rt_is_windows() != 0 || rt_host_arch() != "x86_64" {
+        return 0
+    }
+    ua := mkslice(str, 0)
+    ua = push(ua, "-s")
+    un := exec.cmd("uname", ua)
+    [uo, ue] = un.output()
+    if ue != nil {
+        return 0
+    }
+    if strings.trim(uo.stdout as str) == "Linux" {
+        return 1
+    }
+    return 0
+}
+
 // the validated --target value: "js"/"llvm"/"native" select their
 // lanes; an absent flag falls back to $OXL_TARGET, then to the
-// native default (ADR-0038) — "c" escapes back to the old lane.
+// host-gated default (ADR-0038) — "c" escapes back to the old lane.
 // An unknown value dies here so every lane check below can read it
 // freely.
 fn target_lane() -> str {
@@ -257,10 +279,14 @@ fn target_lane() -> str {
         t = os.getenv("OXL_TARGET")
     }
     if len(t) == 0 {
-        t = "native"
+        if native_default_ok() == 1 {
+            t = "native"
+        } else {
+            t = "c"
+        }
     }
     if t != "js" && t != "c" && t != "native" && t != "llvm" {
-        eprintln("unknown --target " + t + " (want native, js, or llvm)")
+        eprintln("unknown target " + t + " (want c, native, js, or llvm — flag or OXL_TARGET)")
         exit(1)
     }
     return t
@@ -1262,9 +1288,7 @@ fn emit_native_only(img: own native.ObjImage, epath: str) -> int {
             eprintln("native: " + img.diags[i])
             i = i + 1
         }
-        if target_lane() == "native" && len(flag_value("--target")) == 0 {
-            eprintln("native: retry with --target c (or set OXL_TARGET=c)")
-        }
+        eprintln("native: retry with --target c (or set OXL_TARGET=c)")
         return 0
     }
     od := check.dir_of(epath)
@@ -1292,9 +1316,7 @@ fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
             eprintln("native: " + img.diags[i])
             i = i + 1
         }
-        if target_lane() == "native" && len(flag_value("--target")) == 0 {
-            eprintln("native: retry with --target c (or set OXL_TARGET=c)")
-        }
+        eprintln("native: retry with --target c (or set OXL_TARGET=c)")
         return 0
     }
     dir := mk_scratch_dir("oxl-build")
@@ -1323,6 +1345,7 @@ fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
     rtroot := runtime_dir(entry, "/target/liboxlrt.a")
     if len(rtroot) == 0 {
         eprintln("liboxlrt.a missing — run scripts/stage0.sh rt")
+        eprintln("native: retry with --target c (or set OXL_TARGET=c)")
         return 0
     }
     rtsrc := ""
@@ -1333,6 +1356,7 @@ fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
     d := native.link_obj(img, obj, out, rtroot + "/target/liboxlrt.a", rtsrc, dir)
     if len(d) > 0 {
         eprintln("native link: " + d)
+        eprintln("native: retry with --target c (or set OXL_TARGET=c)")
         return 0
     }
     os.remove_all(dir)
@@ -1876,7 +1900,7 @@ fn cmd_list() {
 
 fn main() {
     if argc() < 2 {
-        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target js|llvm|native] [--html] [--triple t] [--emit-llvm] [--emit-obj] [--emit-only] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target js|llvm|native]\n  oxl test [<pkg dir>|<file.oxl>...] [--target js|llvm|native] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
+        eprintln("oxl — one toolchain binary\n\n  oxl build [<pkg dir>|<file.oxl>...] [-o out] [--target c|js|llvm|native] [--html] [--triple t] [--emit-llvm] [--emit-obj] [--emit-only] [--test]\n  oxl run [<pkg dir>|<file.oxl>...] [--target c|js|llvm|native]\n  oxl test [<pkg dir>|<file.oxl>...] [--target c|js|llvm|native] [--only-tests pkg] [--emit-only [-o src]]\n  oxl fmt <file.oxl>...\n  oxl doc <file.oxl>\n  oxl get <path>@<query>\n  oxl publish v<semver>\n  oxl mod <init|tidy|verify|list> ...\n  oxl list -m all\n  oxl version\n  oxl lsp")
         exit(2)
     }
     c := argv(1)

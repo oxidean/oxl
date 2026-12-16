@@ -121,12 +121,21 @@ fn test_x86_spill() {
 }
 
 fn test_x86_ctrl_flow() {
-    // fib lowers bra/brc — jmp E9 rel32 and jcc 0F 8x rel32 forms
+    // fib's dead fallthrough jump is elided; the fused compare branches
+    // straight to the recursive arm as jge 0F 8D rel32.
     p := native.lower(ckfx("ctrl.oxl"), 0, "fib")
     img := x86.encode_prog(p, x86.x86_regfile())
-    testing.expect(findb(img.text, bb(mkslice(byte, 0), 233)) >= 0, "fib: jmp rel32")
-    jcc := bb(bb(mkslice(byte, 0), 15), 133)
-    testing.expect(findb(img.text, jcc) >= 0, "fib: jnz rel32")
+    // dead fallthrough is specifically jmp rel32=0 (e9 00 00 00 00);
+    // a bare e9 scan false-positives on modrm bytes such as sub rcx,imm's
+    // 83 e9 encoding.
+    j0 := bb(bb(bb(bb(bb(mkslice(byte, 0), 233), 0), 0), 0), 0)
+    testing.expect(findb(img.text, j0) < 0, "fib: dead fallthrough jmp elided")
+    jge := bb(bb(mkslice(byte, 0), 15), 141)
+    testing.expect(findb(img.text, jge) >= 0, "fib: jge rel32")
+    // sum's loop back-edge is a real non-fallthrough jmp E9 rel32.
+    ps := native.lower(ckfx("ctrl.oxl"), 0, "sum")
+    imgs := x86.encode_prog(ps, x86.x86_regfile())
+    testing.expect(findb(imgs.text, bb(mkslice(byte, 0), 233)) >= 0, "sum: loop jmp rel32")
 }
 
 fn test_x86_elf() {

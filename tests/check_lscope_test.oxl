@@ -240,6 +240,10 @@ fn test_lscope_globalsliceparamaliasprobe() {
     expect1("globalsliceparamaliasprobe.oxl", 0, "param-rooted slice alias propagates through callees")
 }
 
+fn test_lscope_spawn_owner_verdict() {
+    expect1("spawnowner.oxl", 1, "no-arg callee spawn still wraps")
+}
+
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
     testing.expect(strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap: implicit enter emitted")

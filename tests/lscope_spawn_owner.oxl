@@ -4,19 +4,21 @@ package main
 // to the first enclosing explicit/task scope, not to the per-iteration
 // arena scope. If ownership stays on the iteration scope the join at
 // the end of iteration zero waits forever for this rendezvous send.
-fn worker(c: chan) {
+let c: chan
+
+fn worker() {
     send(c, 41)
 }
 
-fn spawner(c: chan) {
-    spawn worker(c)
+fn spawner() {
+    spawn worker()
 }
 
 fn main() {
-    c := mkchan()
+    c = mkchan()
     i := 0
     for i < 1 {
-        spawner(c)
+        spawner()
         i = i + 1
     }
     v := recv(c)

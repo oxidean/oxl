@@ -1,0 +1,17 @@
+package main
+
+fn inner() -> str {
+    scope {
+        return "hit " + itoa(7)
+    }
+}
+
+fn outer() -> str {
+    scope {
+        return inner()
+    }
+}
+
+fn main() {
+    println(outer())
+}

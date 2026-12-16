@@ -357,6 +357,8 @@ out=$("$RB/tests__lscope_runtime$EXE")
 [ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope runtime: $out"; exit 1; }
 out=$("$RB/tests__lscope_nested$EXE")
 [ "$out" = "$(printf '70\n40\n22')" ] || { echo "FAIL lscope nested runtime: $out"; exit 1; }
+out=$("$RB/tests__lscope_retredirect$EXE")
+[ "$out" = "hit 7" ] || { echo "FAIL lscope nested return redirect: $out"; exit 1; }
 out=$(with_timeout 20 "$RB/tests__lscope_spawn_owner$EXE") && so_rc=0 || so_rc=$?
 [ "$so_rc" = 0 ] || { echo "FAIL lscope spawn owner runtime rc: $so_rc"; exit 1; }
 [ "$out" = "42" ] || { echo "FAIL lscope spawn owner runtime: $out"; exit 1; }
@@ -487,7 +489,8 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/closure_fnfield.oxl:closure-fnfield" \
         "tests/closure_shadow.oxl:closure-shadow" \
         "tests/strcat_alias.oxl:strcat-alias" \
-        "tests/lscope_nested.oxl:lscope-nested"; do
+        "tests/lscope_nested.oxl:lscope-nested" \
+        "tests/lscope_retredirect.oxl:lscope-retredirect"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1

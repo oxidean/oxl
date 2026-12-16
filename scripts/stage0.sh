@@ -38,7 +38,7 @@ emit() {
     # rename only on success so a failed regen never truncates the
     # checked-in snapshot
     tmp="$SNAP.tmp.$$"
-    if ! "$oxl" run bootstrap/cmd/codegen -- cmd/oxl > "$tmp"; then
+    if ! OXL_TARGET=c "$oxl" run bootstrap/cmd/codegen -- cmd/oxl > "$tmp"; then
         rm -f "$tmp"
         exit 1
     fi

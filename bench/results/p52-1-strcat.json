@@ -1,0 +1,33 @@
+{
+  "stage": "P52.1",
+  "change": "rt_strcat capacity amortization (scope-bound ptr->cap registry)",
+  "host": "wsl-x86_64",
+  "measured": "2026-12-16",
+  "benches": {
+    "concat": {
+      "before_ms": 870,
+      "after_ms": 2,
+      "before_rss_mb": 2048,
+      "after_rss_mb": 12,
+      "go_ms": 192,
+      "rust_ms": 0.72,
+      "note": "median-of-3 wall on built binary; RSS via getrusage"
+    },
+    "lines_build_loop_only": {
+      "before_ms": 2400,
+      "after_ms": 2,
+      "before_rss_mb": 6200,
+      "after_rss_mb": 80,
+      "note": "build phase isolated \u2014 residual lines cost is strings.split, a separate quadratic (P52.2 audit class)"
+    },
+    "lines_full": {
+      "before_ms": 2600,
+      "after_ms": 1266,
+      "before_rss_mb": 6200,
+      "after_rss_mb": 3031,
+      "note": "split-dominated residual \u2014 strcat phase now ~free"
+    }
+  },
+  "correctness": "tests/strcat_alias.oxl \u2014 alias pinning, stale-n alias non-clobber (the len-commit rule), 200x scope recycling, growth content; byte-parity C vs native; self-build `oxl build cmd/oxl` clean (the original corruption repro)",
+  "gate": "concat strcat phase 870ms->2ms, RSS 2GB->12MB; lines residual = strings.split (separate gap)"
+}

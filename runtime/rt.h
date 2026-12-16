@@ -202,6 +202,10 @@ struct RtScope {
     char *arena_buf;
     int64_t arena_off, arena_cap;
     ObjHdr *heap;      /* non-own blocks that missed the arena (freed at join) */
+    struct RtCapEntry *caps; /* strcat capacity entries registered to
+                              * this scope — unlinked from the global
+                              * table at teardown so a stale entry can
+                              * never alias recycled arena memory */
 };
 
 /* the calling thread's innermost scope — frame drivers save/restore it

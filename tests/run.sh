@@ -15,7 +15,7 @@ case "$OXL" in /*) ;; *) OXL="$PWD/$OXL";; esac
 # WI-0053 default flip would silently retarget them to native. Pin
 # the old lane suite-wide; explicit --target flags below still win
 # (native-parity/carve/tripwire legs pass --target native).
-export OXL_TARGET="${OXL_TARGET:-c}"
+export OXL_TARGET=c
 
 # platform knobs — Git Bash/MSYS (windows-latest legs) spell .exe
 # explicitly, drop -pthread (pthread APIs come from the rt.h Win32

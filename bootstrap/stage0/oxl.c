@@ -277,7 +277,7 @@ struct o_s_PkgSrc {    OxlStr f_dir;    RtSlice f_files;};
 struct o_s_PkgList {    RtSlice f_ps;    int64_t f_mixed;};
 struct o_s_CRes {    OxlStr f_c;    int64_t f_ok;    struct o_s_native_ObjImage* f_img;};
 struct o_vret_io_Reader_read { int64_t val; int64_t err; };
-static int64_t o_g_json_MAX_JDEPTH;static OxlStr o_g_base64_STD;static OxlStr o_g_llvm_cc;static OxlStr o_g_llvm_trip;static int64_t o_g_llvm_done;int64_t rt_err_new(OxlStr msg);
+static int64_t o_g_json_MAX_JDEPTH;static OxlStr o_g_base64_STD;static int64_t o_g_native_ok;static OxlStr o_g_llvm_cc;static OxlStr o_g_llvm_trip;static int64_t o_g_llvm_done;int64_t rt_err_new(OxlStr msg);
 OxlStr rt_err_msg(int64_t code);
 int64_t rt_err_wrap(OxlStr msg, int64_t cause);
 int64_t rt_err_cause(int64_t code);
@@ -58613,26 +58613,25 @@ int64_t o_f_only_tests_bad(void) {
 
 int64_t o_f_native_default_ok(void) {
     RtDefer *_dmark = rt_defer_mark();
-    if (((rt_is_windows() != 0LL) || (!rt_streq(rt_host_arch(), rt_str_lit("x86_64"))))) {
+    if ((o_g_native_ok >= 0LL)) {
     rt_defer_drain_to(_dmark);
-    return 0LL;
+    return o_g_native_ok;
     }
+    int64_t r = 0LL;
+    if (((rt_is_windows() == 0LL) && (rt_streq(rt_host_arch(), rt_str_lit("x86_64"))))) {
     RtSlice ua = rt_mkslice(0LL, sizeof(OxlStr));
     ua = ({ OxlStr _pv = rt_str_lit("-s"); rt_slice_push(ua, sizeof(OxlStr), &_pv); });
     struct o_s_exec_Cmd un = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_exec_cmd }; ((struct o_s_exec_Cmd (*)(void*, OxlStr, RtSlice))_fv.fp)(_fv.env, rt_str_lit("uname"), ua); });
     struct o_ret_exec_Cmd_output _r3302 = o_f_exec_Cmd_output(un);
     struct o_s_exec_Out uo = _r3302.val;
     int64_t ue = _r3302.err;
-    if ((ue != 0)) {
-    rt_defer_drain_to(_dmark);
-    return 0LL;
+    if (((ue == 0) && (rt_streq(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_trim }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_bytes(uo.f_stdout)); }), rt_str_lit("Linux"))))) {
+    r = 1LL;
     }
-    if ((rt_streq(({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_strings_trim }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_bytes(uo.f_stdout)); }), rt_str_lit("Linux")))) {
-    rt_defer_drain_to(_dmark);
-    return 1LL;
     }
+    o_g_native_ok = r;
     rt_defer_drain_to(_dmark);
-    return 0LL;
+    return r;
     rt_defer_drain_to(_dmark);
 }
 
@@ -60296,5 +60295,5 @@ void o_f_sort_sifto__str(RtSlice v, int64_t r, int64_t n) {
 }
 
 void oxl_main(void) {
-    o_g_json_MAX_JDEPTH = 256LL;    o_g_base64_STD = rt_str_lit("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");    o_g_llvm_cc = rt_str_lit("");    o_g_llvm_trip = rt_str_lit("");    o_g_llvm_done = 0LL;        struct o_frm_main *_rt = (struct o_frm_main *)rt_task_new(o_poll_main, (int64_t)sizeof(struct o_frm_main));
+    o_g_json_MAX_JDEPTH = 256LL;    o_g_base64_STD = rt_str_lit("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");    o_g_native_ok = (-1LL);    o_g_llvm_cc = rt_str_lit("");    o_g_llvm_trip = rt_str_lit("");    o_g_llvm_done = 0LL;        struct o_frm_main *_rt = (struct o_frm_main *)rt_task_new(o_poll_main, (int64_t)sizeof(struct o_frm_main));
     rt_run_root((RtFrame *)_rt); }

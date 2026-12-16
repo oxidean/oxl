@@ -56,8 +56,9 @@ ships for Linux (x86_64, aarch64), macOS (arm64, x86_64), and Windows
 </Steps>
 
 `oxl build`/`run`/`test` default to `--target native`: the compiler
-emits an x86_64 ELF object directly and links it through the cc
-driver — typically tens of milliseconds on a single file. A source the
+emits an x86_64 ELF object directly and links it with `ld` against the
+bundled `liboxlrt.a` runtime archive — typically tens of milliseconds
+on a single file, no cc needed. A source the
 native lane cannot yet emit fails with a `native carve:` diagnostic
 and a `retry with --target c` hint (or set `OXL_TARGET=c` to make the
 C lane the default again). The `--target c` lane emits C and compiles

@@ -6,13 +6,15 @@ product:
   tag_pattern: "v*"
 version: "0.37.1"
 pages:
-  - label: oxl
-    link: /
-  - label: Install
-    link: /install/
-  - label: Getting started
-    link: /getting-started/
-  - label: Language
-    link: /language/
+- label: oxl
+  link: /
+- label: Install
+  link: /install/
+- label: Getting started
+  link: /getting-started/
+- label: Language
+  link: /language/
+- label: Performance
+  link: /performance/
 assets:
-  - "examples/*.oxl"
+- examples/*.oxl

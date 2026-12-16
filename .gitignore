@@ -20,3 +20,8 @@ oxl-ostest-*.txt
 # editor extension build output
 editors/vscode/node_modules/
 editors/vscode/dist/
+
+# bench artifacts — run outputs and built binaries; the committed
+# record is .ox-agent/.../WI-0051/artifacts/baseline.md
+bench/bin/
+bench/results/

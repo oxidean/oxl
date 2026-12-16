@@ -1,0 +1,19 @@
+package main
+
+// Slice push/regrow churn — allocator + regrow copy path.
+fn main() {
+    n := 500000
+    v := mkslice(int, 0)
+    i := 0
+    for i < n {
+        v = push(v, i * 7)
+        i = i + 1
+    }
+    sum := 0
+    i = 0
+    for i < len(v) {
+        sum = sum + v[i]
+        i = i + 1
+    }
+    println("n=" + itoa(len(v)) + " sum=" + itoa(sum))
+}

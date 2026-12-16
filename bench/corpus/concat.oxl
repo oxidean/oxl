@@ -1,0 +1,19 @@
+package main
+
+// String += churn — the known rt_strcat quadratic class.
+fn main() {
+    n := 20000
+    s := ""
+    i := 0
+    for i < n {
+        s = s + itoa(i) + ";"
+        i = i + 1
+    }
+    checksum := 0
+    i = 0
+    for i < len(s) {
+        checksum = checksum + byteat(s, i)
+        i = i + 1
+    }
+    println("len=" + itoa(len(s)) + " checksum=" + itoa(checksum))
+}

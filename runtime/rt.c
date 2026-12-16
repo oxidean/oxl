@@ -105,7 +105,8 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
      * atomic claim or two allocs can land on the same offset */
     int64_t off = -1;
     if (!own && s) {
-        if (!__atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE)) {
+        char *abuf = __atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE);
+        if (!abuf) {
             /* lazy arena: rt_scope_enter leaves arena_buf NULL so a
              * scope that never allocates costs no ARENA_CAP malloc —
              * implicit per-iteration wraps (WI-0050) can run ~10^6
@@ -114,17 +115,23 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
              * already takes; join waits on pending, so teardown can't
              * free the struct while an alloc is inside this scope. */
             oxl_mu_lock(&s->mu);
-            if (!s->arena_buf) {
-                s->arena_buf = xmalloc(ARENA_CAP);
+            abuf = s->arena_buf;
+            if (!abuf) {
+                abuf = xmalloc(ARENA_CAP);
                 s->arena_cap = ARENA_CAP;
+                /* release-publish after cap is initialized: readers use
+                 * acquire loads and never take s->mu */
+                __atomic_store_n(&s->arena_buf, abuf, __ATOMIC_RELEASE);
             }
             oxl_mu_unlock(&s->mu);
         }
-        if (s->arena_off + total <= s->arena_cap)
+        int64_t acap = __atomic_load_n(&s->arena_cap, __ATOMIC_ACQUIRE);
+        int64_t aoff = __atomic_load_n(&s->arena_off, __ATOMIC_RELAXED);
+        if (aoff + total <= acap)
             off = __sync_fetch_and_add(&s->arena_off, total);
     }
-    if (off >= 0 && off + total <= s->arena_cap) {
-        h = (ObjHdr *)(s->arena_buf + off);
+    if (off >= 0 && off + total <= __atomic_load_n(&s->arena_cap, __ATOMIC_ACQUIRE)) {
+        h = (ObjHdr *)(__atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE) + off);
         h->arena = 1;
         h->hscope = NULL;
     } else {

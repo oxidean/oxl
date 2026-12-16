@@ -6,9 +6,13 @@ package main
 // is bail or no-alloc. These tests assert the verdicts on the
 // tests/testdata/lscope fixtures — emission itself is unchanged at
 // this stage (lanes consume the carrier in P50.2+).
+import "std/strings"
+
 import "std/testing"
 
 import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/codegen"
 
 import "oxl/bootstrap/parser"
 
@@ -174,4 +178,16 @@ fn test_lscope_call_alias() {
 
 fn test_lscope_match_val() {
     expect1("matchval.oxl", 0, "value-match arm yielding a bound name bails")
+}
+
+fn test_lscope_c_emit_wrap() {
+    out := codegen.emit(ckfx("wrap.oxl"), 0, "")
+    testing.expect(strings.contains(out, "rt_scope_enter(&_sc"), "C wrap: implicit enter emitted")
+    testing.expect(strings.contains(out, "rt_scope_leave(&_sc"), "C wrap: implicit leave emitted")
+}
+
+fn test_lscope_c_emit_noalloc() {
+    out := codegen.emit(ckfx("noalloc.oxl"), 0, "")
+    testing.expect(!strings.contains(out, "rt_scope_enter(&_sc"), "C scalar loop: no implicit enter")
+    testing.expect(!strings.contains(out, "rt_scope_leave(&_sc"), "C scalar loop: no implicit leave")
 }

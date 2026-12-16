@@ -437,6 +437,7 @@ struct Scope {
     ds: own collections.Map,
     borr: own SList, // "name|idx" — bindings holding borrow-carrying values (iface boxes of mut/ref receivers)
     vpr: own SList, // "name|prov" — ref/mut/Value provenance: 1 derives from a param (R1)
+    epr: own SList, // "name|bits" — writable-storage effect provenance: 1 param, 2 global
     gen: int, // scope-instance id — alias edges key on it so a popped+repushed scope can't resurrect stale members
 }
 
@@ -541,13 +542,13 @@ struct DeclEnt { sig: str, file: str, lo: int, hi: int, name: str, kind: int }
 fn env_new() -> own Env {
     e := Env{scopes: mkslice(Scope, 0), ngen: 0}
     e.ngen = e.ngen + 1
-    e.scopes = push(e.scopes, Scope{m: collections.map_new(), moved: nil, ds: collections.map_new(), borr: nil, vpr: nil, gen: e.ngen})
+    e.scopes = push(e.scopes, Scope{m: collections.map_new(), moved: nil, ds: collections.map_new(), borr: nil, vpr: nil, epr: nil, gen: e.ngen})
     return new(e)
 }
 
 fn env_push(e: mut Env) {
     e.ngen = e.ngen + 1
-    e.scopes = push(e.scopes, Scope{m: collections.map_new(), moved: nil, ds: collections.map_new(), borr: nil, vpr: nil, gen: e.ngen})
+    e.scopes = push(e.scopes, Scope{m: collections.map_new(), moved: nil, ds: collections.map_new(), borr: nil, vpr: nil, epr: nil, gen: e.ngen})
 }
 
 fn borr_entry_idx(e: str) -> int {
@@ -601,6 +602,7 @@ fn env_set(e: mut Env, n: str, t: int, lo: int, hi: int) {
     e.scopes[i].moved = sl_del(e.scopes[i].moved, n)
     e.scopes[i].borr = borr_del(e.scopes[i].borr, n)
     e.scopes[i].vpr = borr_del(e.scopes[i].vpr, n)
+    e.scopes[i].epr = borr_del(e.scopes[i].epr, n)
     // binding-site span for hover/goto on locals (E1 port)
     collections.map_set(e.scopes[i].ds, n, lo * 4294967296 + hi)
 }
@@ -967,6 +969,34 @@ fn env_vprov_set(e: mut Env, n: str, p: int) {
     }
     e.scopes[i].vpr = borr_del(e.scopes[i].vpr, n)
     e.scopes[i].vpr = scons(n + "|" + itoa(p), e.scopes[i].vpr)
+}
+
+// writable-storage effect provenance uses the same "name|bits" shape:
+// bit 1 the binding may denote storage derived from a caller parameter,
+// bit 2 storage rooted in a file-scope global. Unlike vpr this is a
+// may-analysis for the callee-effect lattice — unknown/mixed joins stay
+// set because either side can carry the writable backing.
+fn env_effprov(e: ref Env, n: str) -> int {
+    i := scope_of(e, n)
+    if i < 0 {
+        return 0
+    }
+    p := borr_get(e.scopes[i].epr, n)
+    if p < 0 {
+        return 0
+    }
+    return p
+}
+
+fn env_effprov_set(e: mut Env, n: str, p: int) {
+    i := scope_of(e, n)
+    if i < 0 {
+        return
+    }
+    e.scopes[i].epr = borr_del(e.scopes[i].epr, n)
+    if p != 0 {
+        e.scopes[i].epr = scons(n + "|" + itoa(p), e.scopes[i].epr)
+    }
 }
 
 // record a resolved R1 intrinsic call site for the --target js gate —
@@ -5783,6 +5813,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
                     match pat {
                         parser.Node.PatBind{name} => {
                             env_set(env, name, st, lo, hi)
+                            eff_bind_scan(ck, env, name, scrut)
                             if staint >= 0 && taint_may(ck, st) == 1 {
                                 env_taint_set(env, name, staint)
                             }
@@ -9289,6 +9320,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 t = want
             }
             env_set(env, name, t, lo, hi)
+            eff_bind_scan(ck, env, name, init)
             if ty_vbound(ck, t) || t >= 0 && (ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
                 env_vprov_set(env, name, ck.vp)
             }
@@ -9422,6 +9454,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 if ty_vbound(ck, tt) || tt >= 0 && (ck.tyv[tt].k == k_ref() || ck.tyv[tt].k == k_mut()) {
                     env_vprov_set(env, idn, vpv)
                 }
+                eff_bind_scan(ck, env, idn, val)
                 sal_bind(ck, env, idn, tt, val)
             }
         }
@@ -9771,6 +9804,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             bs := ck.et
             // decl span is the name token itself — `lo` is its offset
             env_set(env, name, t, lo, lo + len(name))
+            eff_bind_scan(ck, env, name, init)
             if ty_vbound(ck, t) || t >= 0 && (ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
                 env_vprov_set(env, name, ck.vp)
             }
@@ -9947,6 +9981,114 @@ fn eff_param_write_ty(ck: ref Ck, t: int) -> int {
     return 0
 }
 
+// effect provenance of one root binding. Direct params and globals
+// seed the bits; locals pick them up through the copy edges recorded by
+// eff_bind_scan (`q := b` copies a slice/header/handle, not the pointee).
+// vpr's ref/mut provenance is folded in as well so branch joins that
+// only say "maybe param-derived" stay fail-closed.
+fn eff_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
+    if len(n) == 0 {
+        return 0
+    }
+    bits := env_effprov(env, n)
+    if is_param_binding(ck, env, n) == 1 || env_vprov(env, n) != 0 {
+        bits = bits | 1
+    }
+    if scope_of(env, n) < 0 && eff_global_name(ck, n) == 1 {
+        bits = bits | 2
+    }
+    return bits
+}
+
+fn eff_expr_bits_list(ck: ref Ck, env: ref Env, l: ref parser.NList) -> int {
+    bits := 0
+    for l != nil {
+        bits = bits | eff_expr_bits(ck, env, l.v)
+        l = l.next
+    }
+    return bits
+}
+
+// copy provenance of an initializer/assignment value. Name/field/index/
+// slice/cast chains share their root's writable backing; aggregate
+// literals and value matches can carry that backing inside a copied
+// field, so they union their parts. Function results are intentionally
+// not claimed here — call-arg/return retention is the separate #403
+// contract — but push propagates its input backing because growth can
+// reuse the same allocation.
+fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
+    if e == nil {
+        return 0
+    }
+    rn := lscope_taint_root(e)
+    if len(rn) > 0 {
+        return eff_name_bits(ck, env, rn)
+    }
+    match e {
+        parser.Node.Lit{fields} => {
+            return eff_expr_bits_list(ck, env, fields)
+        }
+        parser.Node.NamedField{val} => {
+            return eff_expr_bits(ck, env, val)
+        }
+        parser.Node.As{e} => {
+            return eff_expr_bits(ck, env, e)
+        }
+        parser.Node.Match{e, arms} => {
+            bits := eff_expr_bits(ck, env, e)
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        bits = bits | eff_expr_bits(ck, env, body)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return bits
+        }
+        parser.Node.Call{f, args} => {
+            if callee_name(f) == "push" && args != nil {
+                return eff_expr_bits(ck, env, args.v)
+            }
+            return 0
+        }
+        parser.Node.List{items} => {
+            return eff_expr_bits_list(ck, env, items)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+fn eff_bind_scan(ck: ref Ck, env: mut Env, name: str, init: ref parser.Node) {
+    if len(name) == 0 || name == "_" {
+        return
+    }
+    // Merge rather than replace: branch snapshots do not restore epr,
+    // so clearing on one arm would forget the other arm's writable
+    // backing. The bits are a may-analysis — once a binding can denote
+    // caller/global storage it stays conservative until shadowed.
+    env_effprov_set(env, name, env_effprov(env, name) | eff_expr_bits(ck, env, init))
+}
+
+fn eff_param_rooted(ck: ref Ck, env: ref Env, n: str) -> int {
+    if (eff_name_bits(ck, env, n) & 1) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn eff_global_rooted(ck: ref Ck, env: ref Env, n: str) -> int {
+    if (eff_name_bits(ck, env, n) & 2) != 0 {
+        return 1
+    }
+    return 0
+}
+
 // assignment seed scan. `tt` is the target element/field type; writes
 // into a global root are bit-1 writes when that type can retain arena
 // memory, and writes through param-rooted writable storage are bit 2.
@@ -9955,6 +10097,9 @@ fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, 
         return
     }
     if len(idn) > 0 {
+        // a simple assignment rebinds the variable itself: only a direct
+        // file-scope target is a global write. Local handle aliases matter
+        // for field/index writes below, not for rebinding the handle.
         if scope_of(env, idn) < 0 && eff_global_name(ck, idn) == 1 && may_hold_arena(ck, tt) == 1 {
             geff_mark(ck, ck.cur_fn, 1)
         }
@@ -9964,10 +10109,10 @@ fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, 
     if len(rt) == 0 {
         return
     }
-    if scope_of(env, rt) < 0 && eff_global_name(ck, rt) == 1 && may_hold_arena(ck, tt) == 1 {
+    if eff_global_rooted(ck, env, rt) == 1 && may_hold_arena(ck, tt) == 1 {
         geff_mark(ck, ck.cur_fn, 1)
     }
-    if is_param_binding(ck, env, rt) == 1 {
+    if eff_param_rooted(ck, env, rt) == 1 {
         pt := env_get(ck, env, rt)
         if eff_param_write_ty(ck, pt) == 1 {
             geff_mark(ck, ck.cur_fn, 2)
@@ -9985,16 +10130,15 @@ fn eff_arg_class(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> int {
     if len(rt) == 0 {
         return 0
     }
-    if scope_of(env, rt) >= 0 {
-        if is_param_binding(ck, env, rt) == 1 {
-            return 2
-        }
-        return 0
+    bits := eff_name_bits(ck, env, rt)
+    out := 0
+    if (bits & 1) != 0 {
+        out = out | 2
     }
-    if eff_global_name(ck, rt) == 1 {
-        return 1
+    if (bits & 2) != 0 {
+        out = out | 1
     }
-    return 0
+    return out
 }
 
 // propagate the seed bits over static call sites. Iterating the

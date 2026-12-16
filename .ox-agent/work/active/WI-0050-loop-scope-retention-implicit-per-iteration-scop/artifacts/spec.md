@@ -200,7 +200,10 @@ leaving them as permanent gaps:
 - Exact static callees contribute to a monotone global-write effect
   lattice. Direct file-scope writes of arena-capable data and writes
   through writable parameter storage propagate transitively; opaque,
-  dynamic, extern, or unresolved callees fail closed. Loop verdicts are
+  dynamic, extern, or unresolved callees fail closed. Writable-storage
+  provenance is a may-analysis through local handle copies, including
+  rebound slice/reference aliases, so `q := p` or `q = p` cannot launder
+  a callee's write to caller or file-scope storage. Loop verdicts are
   rechecked after the fixpoint and cleared when an effect is possible.
   `curscope`/`mkscope` observations propagate through the same lattice
   because an implicit boundary would otherwise change source-visible

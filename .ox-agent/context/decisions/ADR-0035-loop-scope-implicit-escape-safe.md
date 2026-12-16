@@ -97,3 +97,11 @@ implementation:
   the pre-WI-0050 ownership shape. An explicit `scope {}` nested in
   the iteration still owns tasks exactly as before; `goin` ownership is
   unchanged.
+
+## Amendment — alias-propagated callee effects
+
+Writable-storage effect provenance is a may-analysis through local
+handle copies: param/global bits propagate across reference and
+slice-header aliases (`q := p`, `q = p`) and remain set across branch
+joins until the binding is shadowed. This keeps transitive callee
+writes fail-closed without relying on exact flow precision.

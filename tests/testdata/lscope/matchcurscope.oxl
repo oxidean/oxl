@@ -1,0 +1,17 @@
+package main
+
+fn main() {
+    saved := curscope()
+    match 1 {
+        1 => {
+            n := 0
+            for n < 1 {
+                println(itoa(7))
+                println(curscope() == saved)
+                n = n + 1
+            }
+        }
+        _ => {
+        }
+    }
+}

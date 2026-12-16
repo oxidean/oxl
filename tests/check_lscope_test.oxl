@@ -97,6 +97,12 @@ fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
             }
             return acc
         }
+        parser.Node.ExprStmt{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Closure{body} => {
+            return for_verdicts(body, acc)
+        }
         _ => {
             return acc
         }
@@ -266,6 +272,14 @@ fn test_lscope_loopcarriedprobe() {
 
 fn test_lscope_matchpayloadprobe() {
     expect1("matchpayloadprobe.oxl", 0, "enum payload binds carry scrutinee backing")
+}
+
+fn test_lscope_fieldpropprobe() {
+    expect1("fieldpropprobe.oxl", 0, "aggregate field assignment carries writable backing")
+}
+
+fn test_lscope_matchcurscope() {
+    expect1("matchcurscope.oxl", 0, "expression-wrapped match arms reach the final curscope veto")
 }
 
 fn test_lscope_indirectprobe() {

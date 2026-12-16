@@ -9551,7 +9551,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             vpv := ck.vp
             assignable(ck, tt, vt)
             eff_assign_scan(ck, env, target, idn, tt)
-            eff_field_prop_scan(ck, env, target, val)
+            eff_field_prop_scan(ck, env, target, val, vt)
             eff_retention_diag(ck, env, target, idn, val, tt)
             // `x = y` re-initializes (aliasing walks like `s = s.next`
             // stay legal); `s.f = y`/`s[i] = y` hand the value away
@@ -10349,7 +10349,92 @@ fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, 
 // field writes copy the stored value's backing into the aggregate root as
 // well: after `h.items = garr`, passing `h.items` (or a copy of `h`) can
 // expose global storage even when no assignment ever names `garr` directly.
-fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: ref parser.Node) {
+// whether copying a value of type `t` shares writable backing the
+// callee-effect lattice must track. Immutable scalars, strings, and
+// function values can carry retention provenance, but they do not make
+// the destination aggregate a write-through alias of their root — in
+// particular a scalar global constant assigned into one field must not
+// reclassify every later field write as a file-scope write.
+fn eff_writeback_ty_d(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> int {
+    if t < 0 || t >= len(ck.tyv) {
+        return 1
+    }
+    if d > 32 {
+        return 1
+    }
+    mk := itoa(t) + "|" + itoa(d)
+    if collections.map_has(memo, mk) {
+        [mv, me] = collections.map_get(memo, mk)
+        if me == nil {
+            return mv
+        }
+    }
+    r := eff_writeback_ty_r(ck, t, d, memo)
+    collections.map_set(memo, mk, r)
+    return r
+}
+
+fn eff_writeback_ty_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> int {
+    k := ck.tyv[t].k
+    if k == k_int() || k == k_bool() || k == k_float() || k == k_byte() || k == k_str() || k == k_cstr() || k == k_fn() || k == k_void() || k == k_err() {
+        return 0
+    }
+    if k == k_mut() || k == k_ref() || k == k_slice() || k == k_chan() || k == k_shared() || k == k_iface() || k == k_own() || k == k_var() || k == k_unk() {
+        return 1
+    }
+    if k == k_struct() {
+        i := ck.tyv[t].i
+        if i < 0 && len(ck.tyv[t].name) > 0 && collections.map_has(ck.structs, ck.tyv[t].name) {
+            [si, serr] = collections.map_get(ck.structs, ck.tyv[t].name)
+            if serr == nil {
+                i = si
+            }
+        }
+        if i < 0 {
+            return 1
+        }
+        fl := ck.structsv[i].fields
+        for fl != nil {
+            if eff_writeback_ty_d(ck, fl.v.t, d + 1, memo) == 1 {
+                return 1
+            }
+            fl = fl.next
+        }
+        return 0
+    }
+    if k == k_enum() {
+        i := ck.tyv[t].i
+        if i < 0 && len(ck.tyv[t].name) > 0 && collections.map_has(ck.enums, ck.tyv[t].name) {
+            [ei, eerr] = collections.map_get(ck.enums, ck.tyv[t].name)
+            if eerr == nil {
+                i = ei
+            }
+        }
+        if i < 0 {
+            return 1
+        }
+        vl := ck.enumsv[i].vars
+        for vl != nil {
+            fl := vl.v.fields
+            for fl != nil {
+                if eff_writeback_ty_d(ck, fl.v.t, d + 1, memo) == 1 {
+                    return 1
+                }
+                fl = fl.next
+            }
+            vl = vl.next
+        }
+        return 0
+    }
+    return 1
+}
+
+fn eff_writeback_ty(ck: ref Ck, t: int) -> int {
+    memo := collections.map_new()
+    return eff_writeback_ty_d(ck, t, 0, memo)
+}
+
+fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: ref parser.Node, vt: int) {
     if target == nil {
         return
     }
@@ -10357,7 +10442,15 @@ fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: r
         parser.Node.Field{obj} => {
             rn := lscope_taint_root(obj)
             if len(rn) > 0 && scope_of(env, rn) >= 0 {
-                env_effprov_set(env, rn, env_effprov(env, rn) | eff_expr_bits(ck, env, val))
+                bits := eff_expr_bits(ck, env, val)
+                out := 0
+                if (bits & 1) != 0 && may_hold_arena(ck, vt) == 1 {
+                    out = out | 1
+                }
+                if (bits & 2) != 0 && eff_writeback_ty(ck, vt) == 1 {
+                    out = out | 2
+                }
+                env_effprov_set(env, rn, env_effprov(env, rn) | out)
             }
         }
         _ => {
@@ -10723,6 +10816,29 @@ fn callee_shadowed(ck: ref Ck, f: ref parser.Node) -> bool {
         }
     }
     return false
+}
+
+// like callee_shadowed, but only for bindings whose value semantics
+// replace the named function: locals/params and module-level lets. A
+// selective import is a package-function alias, so suspension analysis
+// must still inspect the resolved callee even though builtin exemption
+// probes treat it as shadowing the builtin spelling.
+fn callee_value_shadowed(ck: ref Ck, f: ref parser.Node) -> bool {
+    n := match f {
+        parser.Node.Name{n} => n
+        _ => ""
+    }
+    if len(n) == 0 {
+        return false
+    }
+    if wbound_at(ck, n, parser.nlo(f)) {
+        return true
+    }
+    gn := qname(ck.cur_mod, n)
+    if gn != n && collections.map_has(ck.globals, gn) {
+        return true
+    }
+    return collections.map_has(ck.globals, n)
 }
 
 // is `n` bound by a local whose scope covers `pos`? Regions carry the
@@ -11418,7 +11534,7 @@ fn wb_scan_items(ck: mut Ck, its: []It) {
 
 fn call_seeds(ck: ref Ck, f: ref parser.Node, args: ref parser.NList) -> bool {
     n := callee_name(f)
-    if !callee_shadowed(ck, f) && is_susp_builtin(resolve_named(ck, n)) {
+    if !callee_value_shadowed(ck, f) && is_susp_builtin(resolve_named(ck, n)) {
         return true
     }
     // the callee itself can't suspend: fn values may not be susp (B4),
@@ -11679,7 +11795,7 @@ fn cl_scan_expr(ck: mut Ck, e: ref parser.Node, cc: mut ClChk) {
                 qn := resolve_named(ck, bn)
                 // a binding in scope at the call shadows the decl —
                 // the call is a fnv invocation, not a susp callee/seed
-                if !callee_shadowed(ck, f) {
+                if !callee_value_shadowed(ck, f) {
                     cc.callees = scons(qn, cc.callees)
                     if is_susp_builtin(qn) {
                         cc.seeded = 1
@@ -12240,7 +12356,7 @@ fn match_has_susp(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList) ->
 fn call_has_susp(ck: mut Ck, f: ref parser.Node, args: ref parser.NList) -> bool {
     n := callee_name(f)
     qn := resolve_named(ck, n)
-    if !callee_shadowed(ck, f) && (is_susp_builtin(qn) || len(n) > 0 && sl_has(ck.susp, qn)) {
+    if !callee_value_shadowed(ck, f) && (is_susp_builtin(qn) || len(n) > 0 && sl_has(ck.susp, qn)) {
         return true
     }
     // callee can't suspend (B4/D3) — scan its object instead
@@ -12367,7 +12483,7 @@ fn scan_arm(ck: mut Ck, body: ref parser.Node, stmt_pos: bool) {
             match body {
                 parser.Node.Call{f, args} => {
                     bn := callee_name(f)
-                    if !callee_shadowed(ck, f) && (is_susp_builtin(resolve_named(ck, bn)) || len(bn) > 0 && sl_has(ck.susp, resolve_named(ck, bn))) {
+                    if !callee_value_shadowed(ck, f) && (is_susp_builtin(resolve_named(ck, bn)) || len(bn) > 0 && sl_has(ck.susp, resolve_named(ck, bn))) {
                         top = true
                     }
                 }
@@ -12506,7 +12622,7 @@ fn walk_block(ck: mut Ck, items: ref parser.NList) {
                     match e {
                         parser.Node.Call{f} => {
                             n := resolve_named(ck, callee_name(f))
-                            shadowed = callee_shadowed(ck, f)
+                            shadowed = callee_value_shadowed(ck, f)
                             ok = len(n) > 0 && sl_has(ck.susp, n) && !shadowed
                             // the vtab spawn gate keys on (file, lo) —
                             // a bare lo would suppress a legit goin diag

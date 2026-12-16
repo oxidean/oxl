@@ -1,0 +1,15 @@
+package main
+
+struct Session { ver: int, c_hs: []byte }
+
+struct Conn { s: own Session }
+
+let V13 = 772
+
+fn f(c: mut Conn, p: []byte) {
+    s := c.s
+    s.ver = V13
+    s.c_hs = p
+}
+
+fn main() {}

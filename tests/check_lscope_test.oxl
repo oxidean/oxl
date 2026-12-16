@@ -341,6 +341,11 @@ fn test_lscope_retain_scalarlit() {
     testing.expect(len(r.ck.diags) == 0, "scalar literal fields do not poison aggregate retention")
 }
 
+fn test_lscope_retain_heapbox() {
+    r := ckfx("retainheapbox.oxl")
+    testing.expect(len(r.ck.diags) == 0, "scalar global constants do not reclassify heap-box fields as file scope")
+}
+
 fn test_lscope_retain_alias() {
     expect_retention_diags("retainalias.oxl", 1, "param store through a global alias diags")
 }

@@ -4749,7 +4749,7 @@ fn gs(g: mut G, s: ref parser.Node) {
             if gfor_wrap(g, body) == 1 {
                 iid = g.scopen
                 g.scopen = g.scopen + 1
-                wln(g, "    { RtScope _sc" + itoa(iid) + "; rt_scope_enter(&_sc" + itoa(iid) + ");")
+                wln(g, "    { RtScope _sc" + itoa(iid) + "; rt_scope_enter_iter(&_sc" + itoa(iid) + ");")
                 g.iscp = push(g.iscp, iid)
             }
             g.iloop = push(g.iloop, iid)
@@ -5551,7 +5551,7 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
             if gfor_wrap(g, body) == 1 {
                 i = len(g.sdecls)
                 g.sdecls = push(g.sdecls, "RtScope sc" + itoa(i) + ";")
-                wln(g, "    rt_scope_enter(&fr->sc" + itoa(i) + ");")
+                wln(g, "    rt_scope_enter_iter(&fr->sc" + itoa(i) + ");")
                 g.sopen = push(g.sopen, i)
             }
             check.env_push(g.env)

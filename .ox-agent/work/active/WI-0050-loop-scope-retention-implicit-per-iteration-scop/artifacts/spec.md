@@ -191,3 +191,24 @@ wrap. Users must discover and hand-place `scope {}` today.
   compiler itself — the driver's own loops get implicitly scoped;
   stage0 fixpoint + full suite is the gate. A driver-loop
   miscompile shows as a fixpoint break, not a silent skew.
+
+## Implementation amendment — callee effects and spawn ownership (#411)
+
+The v1 implementation closes the two review-deferred holes rather than
+leaving them as permanent gaps:
+
+- Exact static callees contribute to a monotone global-write effect
+  lattice. Direct file-scope writes of arena-capable data and writes
+  through writable parameter storage propagate transitively; opaque,
+  dynamic, extern, or unresolved callees fail closed. Loop verdicts are
+  rechecked after the fixpoint and cleared when an effect is possible.
+- Implicit iteration scopes are runtime-marked through
+  `rt_scope_enter_iter`. Task creation walks past only those implicit
+  scopes when no explicit owner was requested, preserving the
+  pre-WI-0050 ownership shape without changing explicit `scope {}` or
+  `goin` semantics.
+
+The broader call-arg retention contract remains: passing writable
+caller-owned memory to opaque code is not proof of non-retention, so
+opaque callees bail. This amendment supersedes the earlier “no rt.c
+changes required” binding for the task-ownership marker only.

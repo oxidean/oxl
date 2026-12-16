@@ -348,7 +348,7 @@ grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
 sect "oxl test: check loop-scope verdicts"
 out=$("$TB/tests__check_lscope_test$EXE")
-for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_c_emit_wrap test_lscope_c_emit_noalloc; do
+for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_global_store test_lscope_global_store_transitive test_lscope_global_container test_lscope_c_emit_wrap test_lscope_c_emit_noalloc; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL check-lscope: $out"; exit 1; }
 done
 
@@ -357,6 +357,8 @@ out=$("$RB/tests__lscope_runtime$EXE")
 [ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope runtime: $out"; exit 1; }
 out=$("$RB/tests__lscope_nested$EXE")
 [ "$out" = "$(printf '70\n40\n22')" ] || { echo "FAIL lscope nested runtime: $out"; exit 1; }
+out=$("$RB/tests__lscope_spawn_owner$EXE")
+[ "$out" = "42" ] || { echo "FAIL lscope spawn owner runtime: $out"; exit 1; }
 OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-noscope$EXE" || { echo "FAIL lscope kill-switch build"; exit 1; }
 out=$("$scratch/lscope-noscope$EXE")
 [ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope kill-switch output: $out"; exit 1; }

@@ -279,6 +279,20 @@ void rt_scope_enter(RtScope *s) {
     tls_scope = s;
 }
 
+void rt_scope_enter_iter(RtScope *s) {
+    rt_scope_enter(s);
+    s->implicit = 1;
+}
+
+/* async ownership boundary: implicit iteration scopes are reclamation
+ * details, not task owners. Walking past them preserves the pre-WI-0050
+ * ownership shape — the task joins the first explicit/task scope — while
+ * an explicit scope nested inside the iteration still claims the task. */
+static RtScope *task_owner_scope(RtScope *s) {
+    while (s && s->implicit) s = s->parent;
+    return s;
+}
+
 /* ---- executor: frame-task work pool + blocking pool ----
  * Work pool: N=nproc workers on a shared queue driving frame tasks —
  * each poll() runs a suspendable fn's state machine until it returns
@@ -1207,7 +1221,7 @@ static void scope_pending_up(RtScope *s) {
 }
 
 void rt_spawn(void *(*fn)(void *), void *arg) {
-    RtScope *s = tls_scope;
+    RtScope *s = task_owner_scope(tls_scope);
     scope_pending_up(s);
     if (!s) { /* outside scope: dedicated thread, nothing to join */
         RtTask *t = xmalloc(sizeof *t);
@@ -1229,7 +1243,7 @@ void rt_spawn(void *(*fn)(void *), void *arg) {
 /* blocking pool: tasks that may block in FFI run on dedicated threads --
  * a blocked worker can never starve the work pool */
 void rt_spawnb(void *(*fn)(void *), void *arg) {
-    RtScope *s = tls_scope;
+    RtScope *s = task_owner_scope(tls_scope);
     scope_pending_up(s);
     RtTask *t = xmalloc(sizeof *t);
     memset(t, 0, sizeof *t);
@@ -1249,9 +1263,10 @@ RtFrame *rt_task_new(RtPoll poll, int64_t bytes) {
     t->poll = poll;
     t->is_frame = 1;
     task_ref(t); /* run ref — dropped at settle */
-    t->scope = tls_scope;
+    RtScope *os = task_owner_scope(tls_scope);
+    t->scope = os;
     RtFrame *fr = (RtFrame *)(t + 1);
-    fr->cur_scope = tls_scope;
+    fr->cur_scope = os;
     t->frame = fr;
     return fr;
 }

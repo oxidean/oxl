@@ -969,6 +969,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_enter" {
         d = "void @rt_scope_enter(ptr)"
     }
+    if name == "rt_scope_enter_iter" {
+        d = "void @rt_scope_enter_iter(ptr)"
+    }
     if name == "rt_scope_leave" {
         d = "void @rt_scope_leave(ptr)"
     }
@@ -3324,12 +3327,12 @@ fn ls(g: mut G, s: ref parser.Node) {
                     iw = len(g.sdecls)
                     g.sdecls = push(g.sdecls, "sc" + itoa(iw))
                     iwa := lfscope_addr(g, iw)
-                    lcallrtv(g, "rt_scope_enter", "ptr " + iwa)
+                    lcallrtv(g, "rt_scope_enter_iter", "ptr " + iwa)
                 } else {
                     iw = g.scopen
                     g.scopen = g.scopen + 1
                     iwsp = lscope_alloc(g, iw)
-                    lcallrtv(g, "rt_scope_enter", "ptr " + iwsp)
+                    lcallrtv(g, "rt_scope_enter_iter", "ptr " + iwsp)
                 }
                 g.sopen = push(g.sopen, iw)
             }

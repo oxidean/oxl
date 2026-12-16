@@ -5138,7 +5138,7 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
         }
         parser.Node.Scope{body} => {
             if lx.f.susp == 1 {
-                soff := lscope_open(lx)
+                soff := lscope_open(lx, 0)
                 lpush(lx)
                 lstmt(lx, body)
                 lpop(lx)
@@ -5458,7 +5458,7 @@ fn lfor_wrap(lx: mut L, body: ref parser.Node) -> int {
 fn lisl_open(lx: mut L) -> int {
     s := lnewslot(lx, rt_scope_max())
     a := lslotaddr(lx, s)
-    lrt(lx, "rt_scope_enter", push(mkslice(int, 0), a), 0)
+    lrt(lx, "rt_scope_enter_iter", push(mkslice(int, 0), a), 0)
     lx.islots = push(lx.islots, s)
     return s
 }
@@ -5521,7 +5521,7 @@ fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
     iwo := -1
     if lfor_wrap(lx, body) == 1 {
         if lx.f.susp == 1 {
-            iwo = lscope_open(lx)
+            iwo = lscope_open(lx, 1)
         } else {
             iws = lisl_open(lx)
         }

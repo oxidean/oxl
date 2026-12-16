@@ -72,3 +72,25 @@ Two sub-decisions recorded while specifying:
   remedy for field breakage is the kill-switch flag plus explicit
   `scope {}`-free idioms; interprocedural retention summaries are
   the declared breadth follow-up, not a v1 gate.
+
+## Amendment (WI-0050 / #411 implementation, 2026-12-16)
+
+The two review-deferred correctness holes are closed in the shipped
+implementation:
+
+- **Callee global-write effects are analyzed.** The checker records a
+  monotone per-function effect lattice: direct writes of arena-capable
+  data into file-scope storage, writes through writable parameter
+  storage, and exact static call edges. Unknown, dynamic, extern, or
+  otherwise unresolvable callees are opaque and fail closed. After the
+  fixpoint, loop verdicts whose callees may retain iteration data in
+  file-scope storage are cleared. This narrows the earlier blanket
+  call-arg assumption without weakening it: unanalyzable effects still
+  bail rather than trust the callee.
+- **Spawn ownership is explicit-scope based.** Implicit iteration
+  scopes enter through `rt_scope_enter_iter` and carry an implicit
+  marker. Task creation walks past only those transient scopes, so a
+  task spawned inside a callee joins the first explicit/task scope —
+  the pre-WI-0050 ownership shape. An explicit `scope {}` nested in
+  the iteration still owns tasks exactly as before; `goin` ownership is
+  unchanged.

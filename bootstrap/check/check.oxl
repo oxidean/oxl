@@ -407,6 +407,13 @@ fn sl_has(ll: ref SList, ss: str) -> bool {
 
 struct Edge { a: str, b: str, next: own Edge }
 
+// one checked call site's effect facts for the loop-scope escape
+// postpass. kind: 0 non-user/builtin (usually omitted), 1 opaque
+// (fn value, vtable dispatch, extern, unresolved), 2 static user fn.
+// args: bit 1 a global-rooted writable container rides the call,
+// bit 2 a param-rooted writable container does.
+struct CEff { caller: str, qn: str, kind: int, args: int }
+
 struct DBox { kind: str, msg: str, file: str, off: int }
 
 // an open editor buffer standing in for its on-disk path — the LSP
@@ -455,6 +462,9 @@ struct Ck {
     file_aliases: []FileAlias, // per-file alias + selective tables
     diags: []DBox,
     edges: own Edge, // caller -> callee call graph
+    geff: own collections.Map, // fn qname -> global-write effect bits: 1 writes/unknown, 2 writes through params
+    ceffv: []CEff, // checked call sites in discovery order
+    ceffm: own collections.Map, // caller|file|lo -> ceffv idx
     susp: own SList, // suspend-capable fn names
     loaded: own SList, // resolved package dirs
     loaded_names: own ModEnt, // resolved dir -> package clause cache
@@ -6109,6 +6119,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
         if lt >= 0 && ck.tyv[lt].k == k_fn() {
             ms := member_span(f)
             rec_local(ck, ms.lo, ms.hi, name, lt, env)
+            ceff_add(ck, f, "", 1, 0)
             return call_fnvalue(ck, ck.tyv[lt].args, ck.tyv[lt].r, args, env)
         }
         qn := resolve_named(ck, name)
@@ -6118,6 +6129,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
         // a fn retries as a method on args[0]'s ty
         let recv: ref parser.Node = nil
         let srecv: ref parser.Node = nil
+        aw := 0
         if !collections.map_has(ck.fns, qn) {
             if nk(f) == 9 {
                 match f {
@@ -6130,6 +6142,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                         ft := field_ty(ck, ot, name)
                         if ft >= 0 {
                             if ck.tyv[ft].k == k_fn() {
+                                ceff_add(ck, f, "", 1, 0)
                                 return call_fnvalue(ck, ck.tyv[ft].args, ck.tyv[ft].r, args, env)
                             }
                             bn := ty_base(ck, ot)
@@ -6154,6 +6167,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                                 diag(ck, "check", "`spawn`/`goin` on a vtable susp call isn't supported yet — wrap the call in a susp fn and spawn that")
                                 ck.vtab_spawn = push(ck.vtab_spawn, ck.cur_file + "|" + itoa(parser.nlo(f)))
                             }
+                            ceff_add(ck, f, "", 1, 0)
                             rt := call_iface(ck, mt.ps, mt.rk, mt.r1, args, env)
                             // a vtable call on a borrow-carrying receiver
                             // hands the same borrow onward
@@ -6795,6 +6809,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
         // ---------- declared fns ----------
         if !collections.map_has(ck.fns, qn) {
             diag(ck, "check", "undefined `" + name + "`")
+            ceff_add(ck, f, "", 1, 0)
             return t_unk(ck)
         }
         [fi, err] = collections.map_get(ck.fns, qn)
@@ -6897,6 +6912,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
             got = recv_adapt_ty(ck, want, got)
             assignable(ck, want, got)
             move_for(ck, recv, want, env)
+            aw = aw | eff_arg_class(ck, env, recv, got)
             if sp != 0 {
                 if wk2 == k_slice() || wk2 == k_ref() || wk2 == k_mut() {
                     diag(ck, "check", "`spawn` arg of `[]T`/`ref`/`mut` escapes into the task — the backing dies with the scope; pass `own` or a value")
@@ -6934,6 +6950,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                 atain = taint_merge(ck, atain, at)
             }
             move_for(ck, al.v, want, env)
+            aw = aw | eff_arg_class(ck, env, al.v, gt)
             if sp != 0 {
                 wk3 := ck.tyv[want].k
                 if wk3 == k_slice() || wk3 == k_ref() || wk3 == k_mut() {
@@ -6983,6 +7000,11 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                 ck.ptaint = rtain
             }
         }
+        cek := 2
+        if sig.is_extern == 1 {
+            cek = 1
+        }
+        ceff_add(ck, f, qn, cek, aw)
         if sig.retk == 0 {
             return t_void(ck)
         }
@@ -7014,6 +7036,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
     // non-name callee — indirect call through a fn value
     ft := expr(ck, f, env)
     if ck.tyv[ft].k == k_fn() {
+        ceff_add(ck, f, "", 1, 0)
         return call_fnvalue(ck, ck.tyv[ft].args, ck.tyv[ft].r, args, env)
     }
     if ck.tyv[ft].k != k_unk() {
@@ -8776,6 +8799,367 @@ fn lscope_verdict_name(v: int) -> str {
     return "bail"
 }
 
+// exact call-site effect lookup for the postpass. Missing entries are
+// builtins/enum constructors, which need no user-callee summary; an
+// explicit opaque entry or a dangerous static callee fails closed.
+fn lscope_ceff_bad(ck: ref Ck, caller: str, file: str, f: ref parser.Node) -> int {
+    if f == nil {
+        return 1
+    }
+    named := 0
+    match f {
+        parser.Node.Name{n} => {
+            named = 1
+        }
+        parser.Node.Field{obj, name} => {
+            named = 1
+        }
+        _ => {
+        }
+    }
+    if named == 0 {
+        return 1
+    }
+    key := ceff_key(caller, file, f)
+    if !collections.map_has(ck.ceffm, key) {
+        return 0
+    }
+    [ci, cerr] = collections.map_get(ck.ceffm, key)
+    if cerr != nil || ci < 0 || ci >= len(ck.ceffv) {
+        return 1
+    }
+    ce := ck.ceffv[ci]
+    if ce.kind == 1 {
+        return 1
+    }
+    bits := geff_bits(ck, ce.qn)
+    if (bits & 1) != 0 {
+        return 1
+    }
+    if (bits & 2) != 0 && (ce.args & 1) != 0 {
+        return 1
+    }
+    return 0
+}
+
+fn lscope_eff_list(ck: ref Ck, caller: str, file: str, items: ref parser.NList) -> int {
+    l := items
+    for l != nil {
+        if lscope_eff_walk(ck, caller, file, l.v) == 1 {
+            return 1
+        }
+        l = l.next
+    }
+    return 0
+}
+
+// find calls in a loop body whose transitive callee effect cannot
+// rule out file-scope retention. Unknown shapes fail closed, but the
+// ordinary leaf nodes are explicit so scalar code doesn't.
+fn lscope_eff_walk(ck: ref Ck, caller: str, file: str, n: ref parser.Node) -> int {
+    if n == nil {
+        return 0
+    }
+    match n {
+        parser.Node.JInt(_) => {
+            return 0
+        }
+        parser.Node.JFloat(_) => {
+            return 0
+        }
+        parser.Node.JStr(_) => {
+            return 0
+        }
+        parser.Node.Name{n} => {
+            return 0
+        }
+        parser.Node.Ty{f0} => {
+            return 0
+        }
+        parser.Node.Break => {
+            return 0
+        }
+        parser.Node.Continue => {
+            return 0
+        }
+        parser.Node.PatWild => {
+            return 0
+        }
+        parser.Node.PatBind{name} => {
+            return 0
+        }
+        parser.Node.Skip{text} => {
+            return 0
+        }
+        parser.Node.Package{name} => {
+            return 0
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_eff_walk(ck, caller, file, val)
+        }
+        parser.Node.Param{ty} => {
+            return lscope_eff_walk(ck, caller, file, ty)
+        }
+        parser.Node.FieldDef{ty} => {
+            return lscope_eff_walk(ck, caller, file, ty)
+        }
+        parser.Node.Lit{obj, fields} => {
+            if lscope_eff_walk(ck, caller, file, obj) == 1 {
+                return 1
+            }
+            return lscope_eff_list(ck, caller, file, fields)
+        }
+        parser.Node.Call{f, args} => {
+            if lscope_ceff_bad(ck, caller, file, f) == 1 {
+                return 1
+            }
+            if lscope_eff_walk(ck, caller, file, f) == 1 {
+                return 1
+            }
+            return lscope_eff_list(ck, caller, file, args)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_eff_walk(ck, caller, file, obj)
+        }
+        parser.Node.Un{e} => {
+            return lscope_eff_walk(ck, caller, file, e)
+        }
+        parser.Node.Bin{l, r} => {
+            if lscope_eff_walk(ck, caller, file, l) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, r)
+        }
+        parser.Node.Let{ty, init} => {
+            if lscope_eff_walk(ck, caller, file, ty) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, init)
+        }
+        parser.Node.Ret{vals} => {
+            return lscope_eff_list(ck, caller, file, vals)
+        }
+        parser.Node.Scope{body} => {
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        parser.Node.Spawn{e} => {
+            return lscope_eff_walk(ck, caller, file, e)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            return lscope_eff_walk(ck, caller, file, e)
+        }
+        parser.Node.Go{e} => {
+            return lscope_eff_walk(ck, caller, file, e)
+        }
+        parser.Node.GoIn{sc, e} => {
+            if lscope_eff_walk(ck, caller, file, sc) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, e)
+        }
+        parser.Node.Let2{call} => {
+            return lscope_eff_walk(ck, caller, file, call)
+        }
+        parser.Node.Bind{init} => {
+            return lscope_eff_walk(ck, caller, file, init)
+        }
+        parser.Node.ExprStmt{e} => {
+            return lscope_eff_walk(ck, caller, file, e)
+        }
+        parser.Node.If{cond, then, els} => {
+            if lscope_eff_walk(ck, caller, file, cond) == 1 {
+                return 1
+            }
+            if lscope_eff_walk(ck, caller, file, then) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, els)
+        }
+        parser.Node.For{cond, body} => {
+            if lscope_eff_walk(ck, caller, file, cond) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        parser.Node.List{items} => {
+            return lscope_eff_list(ck, caller, file, items)
+        }
+        parser.Node.Fn{body} => {
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        parser.Node.TyParam{name, constraint} => {
+            return 0
+        }
+        parser.Node.Import{names} => {
+            return lscope_eff_list(ck, caller, file, names)
+        }
+        parser.Node.Struct{fields} => {
+            return lscope_eff_list(ck, caller, file, fields)
+        }
+        parser.Node.Interface{ops, methods} => {
+            if lscope_eff_list(ck, caller, file, ops) == 1 {
+                return 1
+            }
+            return lscope_eff_list(ck, caller, file, methods)
+        }
+        parser.Node.Method{params, ret} => {
+            if lscope_eff_list(ck, caller, file, params) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, ret)
+        }
+        parser.Node.Root{items} => {
+            return lscope_eff_list(ck, caller, file, items)
+        }
+        parser.Node.Enum{vars} => {
+            return lscope_eff_list(ck, caller, file, vars)
+        }
+        parser.Node.Variant{args} => {
+            return lscope_eff_list(ck, caller, file, args)
+        }
+        parser.Node.As{e, ty} => {
+            if lscope_eff_walk(ck, caller, file, e) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, ty)
+        }
+        parser.Node.Match{e, arms} => {
+            if lscope_eff_walk(ck, caller, file, e) == 1 {
+                return 1
+            }
+            return lscope_eff_list(ck, caller, file, arms)
+        }
+        parser.Node.MArm{pat, body} => {
+            if lscope_eff_walk(ck, caller, file, pat) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        parser.Node.Pat{binds} => {
+            return lscope_eff_list(ck, caller, file, binds)
+        }
+        parser.Node.PatLit{v} => {
+            return lscope_eff_walk(ck, caller, file, v)
+        }
+        parser.Node.Assign{target, val} => {
+            if lscope_eff_walk(ck, caller, file, target) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, val)
+        }
+        parser.Node.Select{arms} => {
+            return lscope_eff_list(ck, caller, file, arms)
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            if lscope_eff_walk(ck, caller, file, ch) == 1 {
+                return 1
+            }
+            if lscope_eff_walk(ck, caller, file, ms) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        parser.Node.Closure{params, body} => {
+            if lscope_eff_list(ck, caller, file, params) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_eff_walk(ck, caller, file, obj) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_eff_walk(ck, caller, file, obj) == 1 {
+                return 1
+            }
+            if lscope_eff_walk(ck, caller, file, lo) == 1 {
+                return 1
+            }
+            return lscope_eff_walk(ck, caller, file, hi)
+        }
+        parser.Node.Defer{call} => {
+            return lscope_eff_walk(ck, caller, file, call)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_eff_walk(ck, caller, file, body)
+        }
+        _ => {
+            return 1
+        }
+    }
+}
+
+// clear wrap verdicts whose body calls a callee with a transitive
+// file-scope write. Like the susp sweep, this runs only after the
+// effect fixpoint and clearing is always safe.
+fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
+    if n == nil {
+        return
+    }
+    match n {
+        parser.Node.For{cond, body} => {
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil && items.lsc == 1 && lscope_eff_walk(ck, caller, file, body) == 1 {
+                        items.lsc = 0
+                    }
+                }
+                _ => {
+                }
+            }
+            lscope_recheck_eff(ck, caller, file, body)
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                lscope_recheck_eff(ck, caller, file, l.v)
+                l = l.next
+            }
+        }
+        parser.Node.If{then, els} => {
+            lscope_recheck_eff(ck, caller, file, then)
+            lscope_recheck_eff(ck, caller, file, els)
+        }
+        parser.Node.Scope{body} => {
+            lscope_recheck_eff(ck, caller, file, body)
+        }
+        parser.Node.Unsafe{body} => {
+            lscope_recheck_eff(ck, caller, file, body)
+        }
+        parser.Node.Match{arms} => {
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        lscope_recheck_eff(ck, caller, file, body)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+        }
+        parser.Node.Select{arms} => {
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.SArm{body} => {
+                        lscope_recheck_eff(ck, caller, file, body)
+                    }
+                    _ => {
+                    }
+                }
+                al = al.next
+            }
+        }
+        _ => {
+        }
+    }
+}
+
 // post-fixpoint sweep: the verdict runs during check_items, before
 // susp_seeds/susp_fixpoint close ck.susp — a loop whose only
 // suspension is a call to a transitively-suspending fn can be marked
@@ -8973,6 +9357,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             vtaint := ck.et
             vpv := ck.vp
             assignable(ck, tt, vt)
+            eff_assign_scan(ck, env, target, idn, tt)
             // `x = y` re-initializes (aliasing walks like `s = s.next`
             // stay legal); `s.f = y`/`s[i] = y` hand the value away
             if len(idn) == 0 {
@@ -9478,6 +9863,161 @@ fn add_edge(ck: mut Ck, callee: str) {
     e.b = callee
     e.next = ck.edges
     ck.edges = e
+}
+
+// ---------- callee global-write effects (WI-0050/#411) ----------
+// bit 1: the fn may write arena-capable data into file-scope storage,
+// or has an opaque effect the analysis cannot rule out. bit 2: the fn
+// may write through writable storage reached from one of its params.
+// Seeds come from assignment checking; the postpass propagates them
+// over the exact static call edges recorded below.
+fn geff_bits(ck: ref Ck, qn: str) -> int {
+    if !collections.map_has(ck.geff, qn) {
+        return 0
+    }
+    [v, e] = collections.map_get(ck.geff, qn)
+    if e != nil {
+        return 0
+    }
+    return v
+}
+
+fn geff_mark(ck: mut Ck, qn: str, bits: int) {
+    if len(qn) == 0 || bits == 0 {
+        return
+    }
+    collections.map_set(ck.geff, qn, geff_bits(ck, qn) | bits)
+}
+
+fn ceff_key(caller: str, file: str, f: ref parser.Node) -> str {
+    return caller + "|" + file + "|" + itoa(parser.nlo(f))
+}
+
+fn ceff_add(ck: mut Ck, f: ref parser.Node, qn: str, kind: int, args: int) {
+    if len(ck.cur_fn) == 0 || parser.nlo(f) < 0 {
+        return
+    }
+    key := ceff_key(ck.cur_fn, ck.cur_file, f)
+    if collections.map_has(ck.ceffm, key) {
+        return
+    }
+    idx := len(ck.ceffv)
+    ck.ceffv = push(ck.ceffv, CEff{caller: ck.cur_fn, qn: qn, kind: kind, args: args})
+    collections.map_set(ck.ceffm, key, idx)
+    if kind == 1 {
+        // opaque callees fail closed: the callee may write a global or
+        // retain writable memory somewhere the walk cannot see
+        geff_mark(ck, ck.cur_fn, 1)
+    }
+}
+
+fn eff_global_name(ck: ref Ck, n: str) -> int {
+    if len(n) == 0 {
+        return 0
+    }
+    gn := resolve_named(ck, n)
+    if collections.map_has(ck.globals, gn) || collections.map_has(ck.globals, n) {
+        return 1
+    }
+    return 0
+}
+
+// storage kinds a callee can mutate through a parameter so the write
+// is visible after return. Value structs/enums are copies; str/cstr
+// and scalars are read-through here.
+fn eff_param_write_ty(ck: ref Ck, t: int) -> int {
+    if t < 0 || t >= len(ck.tyv) {
+        return 1
+    }
+    k := ck.tyv[t].k
+    if k == k_mut() || k == k_ref() || k == k_slice() || k == k_chan() || k == k_shared() || k == k_iface() || k == k_own() {
+        return 1
+    }
+    return 0
+}
+
+// assignment seed scan. `tt` is the target element/field type; writes
+// into a global root are bit-1 writes when that type can retain arena
+// memory, and writes through param-rooted writable storage are bit 2.
+fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, tt: int) {
+    if len(ck.cur_fn) == 0 || target == nil {
+        return
+    }
+    if len(idn) > 0 {
+        if scope_of(env, idn) < 0 && eff_global_name(ck, idn) == 1 && may_hold_arena(ck, tt) == 1 {
+            geff_mark(ck, ck.cur_fn, 1)
+        }
+        return
+    }
+    rt := taint_root(target)
+    if len(rt) == 0 {
+        return
+    }
+    if scope_of(env, rt) < 0 && eff_global_name(ck, rt) == 1 && may_hold_arena(ck, tt) == 1 {
+        geff_mark(ck, ck.cur_fn, 1)
+    }
+    if is_param_binding(ck, env, rt) == 1 {
+        pt := env_get(ck, env, rt)
+        if eff_param_write_ty(ck, pt) == 1 {
+            geff_mark(ck, ck.cur_fn, 2)
+        }
+    }
+}
+
+// classify a call actual for effect propagation. Only writable
+// containers matter; scalar/str reads cannot mutate their root.
+fn eff_arg_class(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> int {
+    if e == nil || lscope_container_ty(ck, t) == 0 {
+        return 0
+    }
+    rt := lscope_taint_root(e)
+    if len(rt) == 0 {
+        return 0
+    }
+    if scope_of(env, rt) >= 0 {
+        if is_param_binding(ck, env, rt) == 1 {
+            return 2
+        }
+        return 0
+    }
+    if eff_global_name(ck, rt) == 1 {
+        return 1
+    }
+    return 0
+}
+
+// propagate the seed bits over static call sites. Iterating the
+// monotone bit union is cycle-safe: recursion stops when no bit grows.
+fn geff_fixpoint(ck: mut Ck) {
+    grew := true
+    for grew {
+        grew = false
+        i := 0
+        for i < len(ck.ceffv) {
+            ce := ck.ceffv[i]
+            if ce.kind == 2 {
+                bits := geff_bits(ck, ce.qn)
+                add := 0
+                if (bits & 1) != 0 {
+                    add = add | 1
+                }
+                if (bits & 2) != 0 {
+                    if (ce.args & 1) != 0 {
+                        add = add | 1
+                    }
+                    if (ce.args & 2) != 0 {
+                        add = add | 2
+                    }
+                }
+                have := geff_bits(ck, ce.caller)
+                if (add & have) != add {
+                    collections.map_set(ck.geff, ce.caller, have | add)
+                    grew = true
+                }
+            }
+            i = i + 1
+        }
+    }
 }
 
 // ---------- suspend analysis ----------
@@ -13732,6 +14272,9 @@ fn ck_new() -> own Ck {
     ck.file_aliases = mkslice(FileAlias, 0)
     ck.diags = mkslice(DBox, 0)
     ck.edges = nil
+    ck.geff = collections.map_new()
+    ck.ceffv = mkslice(CEff, 0)
+    ck.ceffm = collections.map_new()
     ck.susp = nil
     ck.loaded = nil
     ck.loaded_names = nil
@@ -13797,6 +14340,7 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
     check_items(ck, ld.items)
     susp_seeds(ck, ld.items)
     susp_fixpoint(ck)
+    geff_fixpoint(ck)
     // verdicts recorded pre-fixpoint can mis-wrap transitively
     // suspending loop bodies — clear them now that ck.susp is final
     si := 0
@@ -13805,6 +14349,25 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
             parser.Node.Fn{ex, body} => {
                 if !ex {
                     lscope_recheck_susp(ck, body)
+                }
+            }
+            _ => {
+            }
+        }
+        si = si + 1
+    }
+    // callee global-write effects are likewise final only after the
+    // fixpoint — clear wraps whose callees can retain iteration data in
+    // file-scope storage (#411)
+    si = 0
+    for si < len(ld.items) {
+        ck.cur_mod = ld.items[si].mod
+        ck.cur_file = ld.items[si].file
+        match ld.items[si].node {
+            parser.Node.Fn{ex, name, recv, body} => {
+                if !ex {
+                    effqn := fn_qname(ck, ld.items[si].mod, recv, name)
+                    lscope_recheck_eff(ck, effqn, ld.items[si].file, body)
                 }
             }
             _ => {

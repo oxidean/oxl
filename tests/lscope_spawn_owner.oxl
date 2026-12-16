@@ -1,0 +1,24 @@
+package main
+
+// A callee-hidden spawn inside an implicit iteration scope must belong
+// to the first enclosing explicit/task scope, not to the per-iteration
+// arena scope. If ownership stays on the iteration scope the join at
+// the end of iteration zero waits forever for this rendezvous send.
+fn worker(c: chan) {
+    send(c, 41)
+}
+
+fn spawner(c: chan) {
+    spawn worker(c)
+}
+
+fn main() {
+    c := mkchan()
+    i := 0
+    for i < 1 {
+        spawner(c)
+        i = i + 1
+    }
+    v := recv(c)
+    println(itoa(v + 1))
+}

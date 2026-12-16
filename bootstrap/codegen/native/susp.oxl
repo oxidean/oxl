@@ -358,11 +358,15 @@ fn lsusp_leaf(lx: mut L, name: str, args: ref parser.NList) -> int {
 // `scope { }` inside a susp fn: the RtScope is a frame field
 // (RT_SCOPE_MAX bytes — rt.h contract). Enter binds tls implicitly;
 // close = join_poll suspend point + finish + trap propagate.
-fn lscope_open(lx: mut L) -> int {
+fn lscope_open(lx: mut L, implicit: int) -> int {
     s := lnewslot(lx, rt_scope_max())
     off := lfoff_frame(lx, s)
     a := lfld(lx, off)
-    lrt(lx, "rt_scope_enter", push(mkslice(int, 0), a), 0)
+    if implicit == 1 {
+        lrt(lx, "rt_scope_enter_iter", push(mkslice(int, 0), a), 0)
+    } else {
+        lrt(lx, "rt_scope_enter", push(mkslice(int, 0), a), 0)
+    }
     lx.sopen = push(lx.sopen, off)
     return off
 }

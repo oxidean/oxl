@@ -1,0 +1,20 @@
+package main
+
+let saved: str = ""
+
+fn inner(v: str) {
+    saved = v
+}
+
+fn outer(v: str) {
+    inner(v)
+}
+
+fn main() {
+    i := 0
+    for i < 3 {
+        outer("x" + itoa(i))
+        i = i + 1
+    }
+    println(saved)
+}

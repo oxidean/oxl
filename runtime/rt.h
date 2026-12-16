@@ -192,6 +192,11 @@ struct RtScope {
      * frame's, kept by the task's own holds). */
     struct RtScope *arena_owner;
     volatile int dead;
+    /* implicit per-iteration scope (WI-0050): task creation walks
+     * past these markers so an async task is owned by the first
+     * explicit/task scope instead of deadlocking the iteration-end
+     * join. Explicit `scope {}` blocks keep the bit clear. */
+    volatile int implicit;
     /* scope-owned channels: `chan own T` registers here via
      * rt_mkchan_scoped; teardown marks each closed, wakes its waiters,
      * and drops every buffered payload through the chan's drop_elem.
@@ -216,6 +221,7 @@ extern _Thread_local RtScope *tls_scope;
  * lane allocates scope storage as raw bytes in the entry block) */
 int64_t rt_scope_sizeof(void);
 void rt_scope_enter(RtScope *s);
+void rt_scope_enter_iter(RtScope *s); /* implicit per-iteration scope */
 void rt_scope_leave(RtScope *s);
 int rt_scope_try(RtScope *s); /* join; return trap code without propagating */
 int rt_scope_join_poll(RtScope *s, RtTask *t); /* frame join: READY/PENDING */

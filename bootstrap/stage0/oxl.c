@@ -58613,7 +58613,13 @@ int64_t o_f_only_tests_bad(void) {
 OxlStr o_f_target_lane(void) {
     RtDefer *_dmark = rt_defer_mark();
     OxlStr t = o_f_flag_value(rt_str_lit("--target"));
-    if ((((((rt_len(t) > 0LL) && (!rt_streq(t, rt_str_lit("js")))) && (!rt_streq(t, rt_str_lit("c")))) && (!rt_streq(t, rt_str_lit("native")))) && (!rt_streq(t, rt_str_lit("llvm"))))) {
+    if ((rt_len(t) == 0LL)) {
+    t = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_os_getenv }; ((OxlStr (*)(void*, OxlStr))_fv.fp)(_fv.env, rt_str_lit("OXL_TARGET")); });
+    }
+    if ((rt_len(t) == 0LL)) {
+    t = rt_str_lit("native");
+    }
+    if (((((!rt_streq(t, rt_str_lit("js"))) && (!rt_streq(t, rt_str_lit("c")))) && (!rt_streq(t, rt_str_lit("native")))) && (!rt_streq(t, rt_str_lit("llvm"))))) {
     o_f_eprintln(rt_strcat(rt_strcat(rt_str_lit("unknown --target "), t), rt_str_lit(" (want native, js, or llvm)")));
     rt_exit(1LL);
     }
@@ -59563,6 +59569,9 @@ int64_t o_f_emit_native_only(struct o_s_native_ObjImage* img, OxlStr epath) {
     o_f_eprintln(rt_strcat(rt_str_lit("native: "), (*({ RtSlice _ms = img->f_diags; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
     }
+    if (((rt_streq(o_f_target_lane(), rt_str_lit("native"))) && (rt_len(o_f_flag_value(rt_str_lit("--target"))) == 0LL))) {
+    o_f_eprintln(rt_str_lit("native: retry with --target c (or set OXL_TARGET=c)"));
+    }
     rt_defer_drain_to(_dmark);
     return 0LL;
     }
@@ -59592,6 +59601,9 @@ int64_t o_f_emit_and_native(struct o_s_native_ObjImage* img, OxlStr out, OxlStr 
     while ((i < (img->f_diags).len)) {
     o_f_eprintln(rt_strcat(rt_str_lit("native: "), (*({ RtSlice _ms = img->f_diags; int64_t _mi = i; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (OxlStr*)_ms.ptr + _mi; }))));
     i = ((int64_t)((uint64_t)(i) + (uint64_t)(1LL)));
+    }
+    if (((rt_streq(o_f_target_lane(), rt_str_lit("native"))) && (rt_len(o_f_flag_value(rt_str_lit("--target"))) == 0LL))) {
+    o_f_eprintln(rt_str_lit("native: retry with --target c (or set OXL_TARGET=c)"));
     }
     rt_defer_drain_to(_dmark);
     return 0LL;

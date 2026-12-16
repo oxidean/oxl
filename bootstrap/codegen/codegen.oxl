@@ -4659,9 +4659,15 @@ fn gs(g: mut G, s: ref parser.Node) {
             gdefer(g, call)
         }
         parser.Node.Ret{vals} => {
-            // operands evaluate while the iteration scope is still
-            // live — b5 keeps defers first, operands second, the
-            // implicit-scope drain last, then the return
+            // operands evaluate while every scope is still live, but
+            // their allocations must land in the parent of the
+            // outermost scope the drain closes — redirect tls_scope
+            // there first so the result backing survives the return
+            // defers and operands must both allocate in the
+            // surviving scope — redirect before either runs
+            if len(g.iscp) > 0 {
+                wln(g, "    rt_scope_set(rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
+            }
             gdefers(g)
             if vals == nil {
                 gisc_drain(g)
@@ -4689,20 +4695,31 @@ fn gs(g: mut G, s: ref parser.Node) {
                     gisc_drain(g)
                     wln(g, "    return (struct " + cur + "){ " + cv + ", " + fwn + ".err };")
                 } else {
+                    // same-tag forward: the operand is already the
+                    // pair struct — carry it whole, not as the scalar
+                    // value type
                     rvn2 := "_rv" + itoa(g.tmpn)
                     g.tmpn = g.tmpn + 1
-                    wln(g, "    " + gcty(g, g.cret) + " " + rvn2 + " = " + v + ";")
+                    wln(g, "    struct " + cur + " " + rvn2 + " = " + v + ";")
                     gisc_drain(g)
                     wln(g, "    return " + rvn2 + ";")
                 }
             } else {
                 v := gx(g, vals.v)
-                v = gconv_v(g, vals.v, v, g.cret)
-                rvn3 := "_rv" + itoa(g.tmpn)
-                g.tmpn = g.tmpn + 1
-                wln(g, "    " + gcty(g, g.cret) + " " + rvn3 + " = " + v + ";")
-                gisc_drain(g)
-                wln(g, "    return " + rvn3 + ";")
+                if tyk(g, xty(g, vals.v)) == check.k_void() {
+                    // void operand (`return side()` in a void fn):
+                    // evaluate for effect — no temporary can bind it
+                    wln(g, "    " + v + ";")
+                    gisc_drain(g)
+                    wln(g, "    return;")
+                } else {
+                    v = gconv_v(g, vals.v, v, g.cret)
+                    rvn3 := "_rv" + itoa(g.tmpn)
+                    g.tmpn = g.tmpn + 1
+                    wln(g, "    " + gcty(g, g.cret) + " " + rvn3 + " = " + v + ";")
+                    gisc_drain(g)
+                    wln(g, "    return " + rvn3 + ";")
+                }
             }
         }
         parser.Node.If{cond, then, els} => {
@@ -4757,9 +4774,14 @@ fn gs(g: mut G, s: ref parser.Node) {
             id := g.scopen
             g.scopen = g.scopen + 1
             wln(g, "    { RtScope _sc" + itoa(id) + "; rt_scope_enter(&_sc" + itoa(id) + ");")
+            // explicit scopes join the same open-scope stack as
+            // implicit iteration scopes — a return inside drains and
+            // redirects across both kinds in nesting order
+            g.iscp = push(g.iscp, id)
             check.env_push(g.env)
             gblk(g, body)
             check.env_pop(g.env)
+            g.iscp = g.iscp[0:len(g.iscp) - 1]
             wln(g, "      rt_scope_leave(&_sc" + itoa(id) + "); }")
         }
         parser.Node.Spawn{e} => {
@@ -5443,8 +5465,12 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     // call args evaluate while every scope is still
                     // live; the result lands in frame slots (park-safe)
                     // so the drains can follow it
+                    gfret_redirect(g)
                     gdefers(g)
                     gfsusp_call(g, vals.v, sn, 3, pa, pe, pr2.vt)
+                    // a park forgets tls_scope — re-redirect for the
+                    // post-resume conversions
+                    gfret_redirect(g)
                     cv2 := gconv_v(g, vals.v, "fr->" + pa, g.cret)
                     wln(g, "    fr->result = (struct o_ret_" + cname(g.cur) + "){ " + cv2 + ", fr->" + pe + " };")
                     gfscope_drain(g, 0)
@@ -5452,6 +5478,7 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     return
                 }
             }
+            gfret_redirect(g)
             gdefers(g)
             if vals != nil {
                 if g.retk == 2 && vals.next != nil {
@@ -5471,8 +5498,14 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     }
                 } else {
                     v := gx(g, vals.v)
-                    v = gconv_v(g, vals.v, v, g.cret)
-                    wln(g, "    fr->result = " + v + ";")
+                    if tyk(g, xty(g, vals.v)) == check.k_void() {
+                        // void operand: evaluate for effect — frame
+                        // fns without a result can't bind it
+                        wln(g, "    " + v + ";")
+                    } else {
+                        v = gconv_v(g, vals.v, v, g.cret)
+                        wln(g, "    fr->result = " + v + ";")
+                    }
                 }
             }
             gfscope_drain(g, 0)
@@ -5629,6 +5662,14 @@ fn gfscope_drain(g: mut G, from: int) {
     for j >= from {
         gfscope_close(g, g.sopen[j])
         j = j - 1
+    }
+}
+
+// ret-operand allocation must land in the parent of the outermost
+// open frame scope — the drain frees everything nested inside it
+fn gfret_redirect(g: mut G) {
+    if len(g.sopen) > 0 {
+        wln(g, "    rt_scope_set(rt_scope_parent(&fr->sc" + itoa(g.sopen[0]) + "));")
     }
 }
 

@@ -981,6 +981,12 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_current" {
         d = "ptr @rt_scope_current()"
     }
+    if name == "rt_scope_parent" {
+        d = "ptr @rt_scope_parent(ptr)"
+    }
+    if name == "rt_scope_set" {
+        d = "void @rt_scope_set(ptr)"
+    }
     if name == "rt_scope_new" {
         d = "ptr @rt_scope_new()"
     }
@@ -1685,6 +1691,19 @@ fn lpop_sopen(g: mut G) {
 // scope's tail, and a skipped rt_scope_leave leaves the runtime
 // treating the (entry-hoisted) slot as current: `continue` would
 // re-enter a scope it never left (seed gfscope_drain)
+// ret-operand allocation must land in the parent of the outermost
+// open scope — the drain frees everything nested inside it
+fn lret_redirect(g: mut G) {
+    if len(g.sopen) > 0 {
+        a := "%sc" + itoa(g.sopen[0])
+        if g.inframe == 1 {
+            a = lfscope_addr(g, g.sopen[0])
+        }
+        p := lcallrt(g, "ptr", "rt_scope_parent", "ptr " + a)
+        lcallrtv(g, "rt_scope_set", "ptr " + p)
+    }
+}
+
 fn lscope_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {
@@ -3148,8 +3167,12 @@ fn ls(g: mut G, s: ref parser.Node) {
                         // and parks into _pa/_pe (frame slots) — the
                         // drains can therefore follow it instead of
                         // preceding the operand
+                        lret_redirect(g)
                         ldefers(g)
                         lfsusp_go(g, vals.v, 3, pa, pe, pr2.vt)
+                        // a park forgets tls_scope — re-redirect for
+                        // the post-resume conversions
+                        lret_redirect(g)
                         vav := lload(g, lfty(g, pr2.vt), lfgep(g, pa))
                         cv := lconv_v(g, vals.v, vav, g.cret)
                         vev := lload(g, "i64", lfgep(g, pe))
@@ -3162,6 +3185,7 @@ fn ls(g: mut G, s: ref parser.Node) {
                         return
                     }
                 }
+                lret_redirect(g)
                 ldefers(g)
                 if vals != nil && vals.next != nil {
                     lscan_susp(g, vals.v)
@@ -3192,13 +3216,21 @@ fn ls(g: mut G, s: ref parser.Node) {
                 } else if vals != nil {
                     lscan_susp(g, vals.v)
                     v := lx(g, vals.v)
-                    v = lconv_v(g, vals.v, v, g.cret)
-                    lstore(g, lty(g, g.cret), v, lfresult_p(g))
+                    if tyk(g, xty(g, vals.v)) == check.k_void() {
+                        // void operand: evaluate for effect — no
+                        // result slot exists to store it into
+                    } else {
+                        v = lconv_v(g, vals.v, v, g.cret)
+                        lstore(g, lty(g, g.cret), v, lfresult_p(g))
+                    }
                 }
                 lfscope_drain(g, 0)
                 lsusp_ret(g, "0")
                 return
             }
+            // defers and operands both allocate in the surviving
+            // scope — redirect before either runs
+            lret_redirect(g)
             ldefers(g)
             if vals == nil {
                 lscope_drain(g, 0)
@@ -3233,9 +3265,16 @@ fn ls(g: mut G, s: ref parser.Node) {
                 }
             } else {
                 v := lx(g, vals.v)
-                v = lconv_v(g, vals.v, v, g.cret)
-                lscope_drain(g, 0)
-                lt(g, "ret " + lty(g, g.cret) + " " + v)
+                if tyk(g, xty(g, vals.v)) == check.k_void() {
+                    // void operand (`return side()` in a void fn):
+                    // evaluate for effect — nothing to ret with
+                    lscope_drain(g, 0)
+                    lt(g, "ret void")
+                } else {
+                    v = lconv_v(g, vals.v, v, g.cret)
+                    lscope_drain(g, 0)
+                    lt(g, "ret " + lty(g, g.cret) + " " + v)
+                }
             }
         }
         parser.Node.If{cond, then, els} => {

@@ -5181,11 +5181,19 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             }
             // operands lower while the iteration scope is still live —
             // lisl_drain runs after the val loop below so an operand
-            // can't read arena memory the drain just released. Defers
+            // can't read arena memory the drain just released. Their
+            // allocations must still land in the scope that survives:
+            // redirect tls_scope to the parent of the outermost scope
+            // the drain closes. Defers
             // still drain BEFORE operands (b5): aux packs
             // blk*1048576 + op index marking where operand lowering
             // begins so lfix_defer_returns inserts the deferr at that
             // boundary, not after the operand ops
+            if len(lx.islots) > 0 {
+                ra := lslotaddr(lx, lx.islots[0])
+                rp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), ra), w64())
+                lrt(lx, "rt_scope_set", push(mkslice(int, 0), rp), 0)
+            }
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)
             if lx.cur >= 0 {
@@ -5194,7 +5202,15 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             vl := vals
             vi := 0
             for vl != nil {
+                vt0 := lty(lx, vl.v)
                 v := lexpr(lx, vl.v)
+                if vt0 >= 0 && vt0 < len(lx.ck.tyv) && lx.ck.tyv[vt0].k == check.k_void() {
+                    // void operand (`return side()` in a void fn) —
+                    // evaluate for effect; nothing rides the ret
+                    vl = vl.next
+                    vi = vi + 1
+                    continue
+                }
                 bv := -1
                 if vi == 0 && lx.f.retk == 2 && vl.next == nil {
                     // single pair-typed expr (a call): its second half

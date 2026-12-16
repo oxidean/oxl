@@ -625,4 +625,5 @@ void oxl_main(void);
  * load/store). Frame-inline RtScope storage needs a compile-time bound
  * — rt_scope_sizeof() is runtime; emitted code sizes sc fields by this. */
 void rt_scope_set(void *s);
+void *rt_scope_parent(void *s);      /* entered parent link — ret-operand redirect target */
 #define RT_SCOPE_MAX 512

@@ -1373,6 +1373,11 @@ int rt_is_root(void) { return tls_task && tls_task->is_root; }
  * inner scopes, then binds mailboxes/chans to it. */
 void *rt_scope_current(void) { return tls_scope; }
 void rt_scope_set(void *s) { tls_scope = s; }
+/* lexical parent link as entered — stable while the scope lives (only
+ * teardown rewrites it, and teardown has not run at the ret sites this
+ * serves). Emitters redirect ret-operand allocation here so the result
+ * backing outlives the scopes the return drains. */
+void *rt_scope_parent(void *sv) { RtScope *s = sv; return s ? s->parent : NULL; }
 _Static_assert(sizeof(RtScope) <= RT_SCOPE_MAX, "RtScope exceeds emitted frame-scope bound");
 
 int64_t rt_task_data(RtTask *t) { return t->chan_res; }

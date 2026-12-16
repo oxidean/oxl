@@ -7129,13 +7129,30 @@ fn block_node(ck: mut Ck, body: ref parser.Node, env: mut Env) {
 // them; negative: scalars, cstr, chan/scope handles. own/ref/mut
 // recurse — an own box or borrowed struct holding a str field
 // dangles the same way when stored out.
-fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
+fn may_hold_arena_d(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> int {
     if t < 0 || t >= len(ck.tyv) {
         return 1
     }
     if d > 32 {
         return 1
     }
+    // the walk re-visits shared type DAGs once per path — without a
+    // per-query cache a wide aggregate (4 own fields of the previous
+    // type, 15 deep) is exponential in depth. Keyed by (type,
+    // remaining depth) since the depth cap shapes the answer.
+    mk := itoa(t) + "|" + itoa(d)
+    if collections.map_has(memo, mk) {
+        [mv, me] = collections.map_get(memo, mk)
+        if me == nil {
+            return mv
+        }
+    }
+    r := may_hold_arena_r(ck, t, d, memo)
+    collections.map_set(memo, mk, r)
+    return r
+}
+
+fn may_hold_arena_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> int {
     k := ck.tyv[t].k
     if k == k_str() || k == k_slice() || k == k_iface() || k == k_fn() || k == k_shared() || k == k_err() || k == k_var() || k == k_unk() {
         return 1
@@ -7154,7 +7171,7 @@ fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
         if i < 0 {
             return 0
         }
-        return may_hold_arena_d(ck, i, d + 1)
+        return may_hold_arena_d(ck, i, d + 1, memo)
     }
     if k == k_struct() {
         i := ck.tyv[t].i
@@ -7169,7 +7186,7 @@ fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
         }
         fl := ck.structsv[i].fields
         for fl != nil {
-            if may_hold_arena_d(ck, fl.v.t, d + 1) == 1 {
+            if may_hold_arena_d(ck, fl.v.t, d + 1, memo) == 1 {
                 return 1
             }
             fl = fl.next
@@ -7191,7 +7208,7 @@ fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
         for vl != nil {
             fl := vl.v.fields
             for fl != nil {
-                if may_hold_arena_d(ck, fl.v.t, d + 1) == 1 {
+                if may_hold_arena_d(ck, fl.v.t, d + 1, memo) == 1 {
                     return 1
                 }
                 fl = fl.next
@@ -7204,11 +7221,46 @@ fn may_hold_arena_d(ck: ref Ck, t: int, d: int) -> int {
 }
 
 fn may_hold_arena(ck: ref Ck, t: int) -> int {
-    return may_hold_arena_d(ck, t, 0)
+    memo := collections.map_new()
+    return may_hold_arena_d(ck, t, 0, memo)
 }
 
 // names bound anywhere inside `n` (closure bodies excluded — they
 // scope their own bindings) — the loop-local set of the verdict walk.
+// payload binds in a match pattern: the parser builds `E.V(x)` binds
+// as Node.Name entries in Pat.binds and a bare-ident arm pattern as a
+// top-level PatBind — collect both shapes
+fn lscope_pat_binds(pat: ref parser.Node, acc: own SList) -> own SList {
+    if pat == nil {
+        return acc
+    }
+    match pat {
+        parser.Node.PatBind{name} => {
+            return scons(name, acc)
+        }
+        parser.Node.Pat{binds} => {
+            bl := binds
+            for bl != nil {
+                match bl.v {
+                    parser.Node.Name{n} => {
+                        acc = scons(n, acc)
+                    }
+                    parser.Node.PatBind{name} => {
+                        acc = scons(name, acc)
+                    }
+                    _ => {
+                    }
+                }
+                bl = bl.next
+            }
+            return acc
+        }
+        _ => {
+            return acc
+        }
+    }
+}
+
 fn lscope_binds(n: ref parser.Node, acc: own SList) -> own SList {
     if n == nil {
         return acc
@@ -7255,23 +7307,7 @@ fn lscope_binds(n: ref parser.Node, acc: own SList) -> own SList {
             for am != nil {
                 match am.v {
                     parser.Node.MArm{pat, body} => {
-                        match pat {
-                            parser.Node.Pat{binds} => {
-                                bl := binds
-                                for bl != nil {
-                                    match bl.v {
-                                        parser.Node.PatBind{name} => {
-                                            acc = scons(name, acc)
-                                        }
-                                        _ => {
-                                        }
-                                    }
-                                    bl = bl.next
-                                }
-                            }
-                            _ => {
-                            }
-                        }
+                        acc = lscope_pat_binds(pat, acc)
                         acc = lscope_binds(body, acc)
                     }
                     _ => {
@@ -7660,7 +7696,10 @@ fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
             }
             match f {
                 parser.Node.Name{n} => {
-                    if lscope_scalar_builtin(n) == 1 && !callee_shadowed(ck, f) {
+                    // atoi/atof sit on the scalar list for RESULT
+                    // shape but allocate `s.n + 1` through rt_cstr —
+                    // they are not allocation-free
+                    if lscope_scalar_builtin(n) == 1 && n != "atoi" && n != "atof" && !callee_shadowed(ck, f) {
                         return 0
                     }
                 }
@@ -7722,7 +7761,18 @@ fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
             }
             return lscope_may_alloc(ck, env, hi)
         }
-        parser.Node.As{e} => {
+        parser.Node.As{e, ty} => {
+            // copying conversions — `str as []byte`/`[]byte as str`
+            // run rt_bytes_str/rt_str_bytes: fresh arena memory per
+            // iteration. Numeric/variant rewrites don't allocate, but
+            // the type expression only carries text here — fail
+            // closed on anything slice/str-shaped
+            if ty != nil {
+                tt := ty_str(ty)
+                if tt == "str" || find(tt, "[") >= 0 {
+                    return 1
+                }
+            }
             return lscope_may_alloc(ck, env, e)
         }
         parser.Node.NamedField{val} => {
@@ -8158,20 +8208,31 @@ fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, 
             // the call's result provably is — scalar-returning callees
             // and fresh-result builtins pass; an unresolvable callee
             // (user/extern/method) can hand back storage rooted in
-            // global or caller state, so the name joins the aliases
-            if lscope_arg_ty(ck, env, init) == -1 {
-                match f {
-                    parser.Node.Name{n} => {
-                        if lscope_pure_builtin(n) == 0 || callee_shadowed(ck, f) {
-                            return 1
-                        }
-                    }
-                    _ => {
-                        return 1
+            // global or caller state, so the name joins the aliases.
+            // A RESOLVED result type proves nothing either: `get()`
+            // returning `[]str` can hand back a global backing — only
+            // non-arena types and fresh-result builtins pass.
+            at := lscope_arg_ty(ck, env, init)
+            if at == -2 {
+                return 0
+            }
+            fresh := 0
+            match f {
+                parser.Node.Name{n} => {
+                    if lscope_pure_builtin(n) == 1 && !callee_shadowed(ck, f) {
+                        fresh = 1
                     }
                 }
+                _ => {
+                }
             }
-            return 0
+            if fresh == 1 {
+                return 0
+            }
+            if at >= 0 && may_hold_arena(ck, at) == 0 {
+                return 0
+            }
+            return 1
         }
         parser.Node.As{e, ty} => {
             return lscope_alias_hit(ck, env, bound, acc, e)
@@ -8505,23 +8566,7 @@ fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node
                 match am.v {
                     parser.Node.MArm{pat, body} => {
                         if subj_alias == 1 {
-                            match pat {
-                                parser.Node.Pat{binds} => {
-                                    bl := binds
-                                    for bl != nil {
-                                        match bl.v {
-                                            parser.Node.PatBind{name} => {
-                                                acc = scons(name, acc)
-                                            }
-                                            _ => {
-                                            }
-                                        }
-                                        bl = bl.next
-                                    }
-                                }
-                                _ => {
-                                }
-                            }
+                            acc = lscope_pat_binds(pat, acc)
                         }
                         acc = lscope_aliases(ck, env, bound, body, acc)
                     }
@@ -8729,6 +8774,79 @@ fn lscope_verdict_name(v: int) -> str {
         return "no-alloc"
     }
     return "bail"
+}
+
+// post-fixpoint sweep: the verdict runs during check_items, before
+// susp_seeds/susp_fixpoint close ck.susp — a loop whose only
+// suspension is a call to a transitively-suspending fn can be marked
+// wrap there. Re-check every For once the set is final and clear the
+// verdict on any body that suspends (fail-closed: clearing is always
+// safe — the lane just emits no boundary).
+fn lscope_recheck_susp(ck: mut Ck, n: ref parser.Node) {
+    if n == nil {
+        return
+    }
+    match n {
+        parser.Node.For{cond, body} => {
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil && items.lsc > 0 {
+                        if blk_susp_node(ck, body) {
+                            items.lsc = 0
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            lscope_recheck_susp(ck, body)
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                lscope_recheck_susp(ck, l.v)
+                l = l.next
+            }
+        }
+        parser.Node.If{then, els} => {
+            lscope_recheck_susp(ck, then)
+            lscope_recheck_susp(ck, els)
+        }
+        parser.Node.Scope{body} => {
+            lscope_recheck_susp(ck, body)
+        }
+        parser.Node.Unsafe{body} => {
+            lscope_recheck_susp(ck, body)
+        }
+        parser.Node.Match{arms} => {
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        lscope_recheck_susp(ck, body)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+        }
+        parser.Node.Select{arms} => {
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.SArm{body} => {
+                        lscope_recheck_susp(ck, body)
+                    }
+                    _ => {
+                    }
+                }
+                al = al.next
+            }
+        }
+        _ => {
+        }
+    }
 }
 
 // the verdict: 0 bail / 1 wrap / 2 no-alloc. Order: runtime-lifetime
@@ -9195,12 +9313,23 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             if len(rt_getenv("OXL_LOOP_SCOPES")) > 0 {
                 // stderr — println lands inside `oxl ... codegen > out.c`
                 f := os.stderr()
-                lsb := lscope_binds(body, nil)
-                lsr := lscope_bail_reason(lscope_stmts_bail(ck, env, lsb, lscope_aliases(ck, env, lsb, body, nil), body))
+                // report the gate that actually fired, in verdict
+                // order — re-running only the escape walk mislabels
+                // defer/spawn/susp/closure bails as escape failures
+                lsr := "bail"
                 if lsv == 1 {
                     lsr = "wrap"
                 } else if lsv == 2 {
                     lsr = "no-alloc"
+                } else if lscope_ops_bail(ck, body) == 1 {
+                    lsr = "defer/spawn/go/select in body"
+                } else if blk_susp_node(ck, body) {
+                    lsr = "suspending body"
+                } else if lscope_has_closure(body) == 1 {
+                    lsr = "closure in body"
+                } else {
+                    lsb := lscope_binds(body, nil)
+                    lsr = lscope_bail_reason(lscope_stmts_bail(ck, env, lsb, lscope_aliases(ck, env, lsb, body, nil), body))
                 }
                 [_, we] = f.write(("lscope " + ck.cur_file + " " + ck.cur_fn + " @" + itoa(parser.nlo(cond)) + " verdict=" + lscope_verdict_name(lsv) + " " + lsr + "\n") as []byte)
                 if we != nil {}
@@ -9467,7 +9596,24 @@ fn callee_shadowed(ck: ref Ck, f: ref parser.Node) -> bool {
     if gn != n && collections.map_has(ck.globals, gn) {
         return true
     }
-    return collections.map_has(ck.globals, n)
+    if collections.map_has(ck.globals, n) {
+        return true
+    }
+    // a selective import binds the bare name to a package symbol —
+    // `use pkg { len }` means `len(...)` is that fn, never the
+    // builtin. Pure scan of the alias table: selective_name() marks
+    // the binding used, which resolution here must not do
+    fi := file_alias_idx(ck, ck.cur_file)
+    if fi >= 0 {
+        l := ck.file_aliases[fi].names
+        for l != nil {
+            if l.alias == n {
+                return true
+            }
+            l = l.next
+        }
+    }
+    return false
 }
 
 // is `n` bound by a local whose scope covers `pos`? Regions carry the
@@ -13651,6 +13797,21 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
     check_items(ck, ld.items)
     susp_seeds(ck, ld.items)
     susp_fixpoint(ck)
+    // verdicts recorded pre-fixpoint can mis-wrap transitively
+    // suspending loop bodies — clear them now that ck.susp is final
+    si := 0
+    for si < len(ld.items) {
+        match ld.items[si].node {
+            parser.Node.Fn{ex, body} => {
+                if !ex {
+                    lscope_recheck_susp(ck, body)
+                }
+            }
+            _ => {
+            }
+        }
+        si = si + 1
+    }
     // D3: a suspendable method is unsafe only when vtable-reachable
     // through a NON-susp slot — its receiver satisfies an interface
     // declaring that method name without the `susp` mark (the vtab slot

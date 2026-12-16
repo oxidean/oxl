@@ -71,9 +71,12 @@ fixed for the common plain-fn case.
 - Emission: plain-ctx `Node.For` wraps on `body`'s `NList.lsc == 1`:
   `{ RtScope _scN; rt_scope_enter(&_scN); <body>;
   rt_scope_leave(&_scN); }`. `g.iscp` tracks open implicit scope
-  ids; `Ret` drains all open ids innermost-first (before `gdefers`,
-  so the iteration arena dies before fn-level defers run and before
-  the return expr evaluates), `Break`/`Continue` leave the top only.
+  ids; `Ret` first redirects `tls_scope` to the parent of the
+  outermost scope the drain closes, then runs `gdefers`, evaluates
+  and stores the return operands, drains all open ids
+  innermost-first, and returns — defer and operand allocations land
+  in the surviving scope, so neither dies with the iteration arena.
+  `Break`/`Continue` leave the top only.
 - Escape-walk refinement found by the first self-host gate (the
   snapshot compiler segfaulted at 237 wrapped loops): the original
   walk only covered `Assign` targets — calls mutating outer storage

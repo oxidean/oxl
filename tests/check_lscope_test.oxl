@@ -188,6 +188,11 @@ fn test_lscope_match_callarg() {
     expect1("matchargbail.oxl", 0, "direct value-match call arg forwarding outer backing bails")
 }
 
+
+fn test_lscope_as_match_callarg() {
+    expect1("asmatchargbail.oxl", 0, "as-wrapped value-match call arg forwarding outer backing bails")
+}
+
 fn test_lscope_ret_outer() {
     expect1("retouterbail.oxl", 0, "callee result rooted in outer storage is not loop-local")
 }

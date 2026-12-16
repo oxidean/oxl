@@ -118,11 +118,14 @@ fixed for the common plain-fn case.
   args now keep outer backing visible to the provenance walk
   (`lscope_taint_root` + the existing match provenance walk); the
   verdict carrier records the exact verdict (`2` for no-alloc) even
-  though only `1` activates lane emission. Native dead `break` /
-  `continue` blocks no longer materialize orphan LIR blocks just to
-  drain scopes. Runtime coverage gained nested wrapped/unwrapped
-  edge-exit parity plus the susp-frame fixture in the native lane
-  gate.
+  though only `1` activates lane emission. Nested value matches under
+  `as`/index/slice/field/literal wrappers in call args get the same
+  provenance walk as bare matches, and `as`-wrapped assignment
+  targets continue into their embedded index/slice expressions.
+  Native dead `break`/`continue` blocks no longer materialize orphan
+  LIR blocks just to drain scopes. Runtime coverage gained nested
+  wrapped/unwrapped edge-exit parity plus the susp-frame fixture in
+  the native lane gate.
 
 ## P50.3 — frame-ctx C lane + LLVM + native lanes
 

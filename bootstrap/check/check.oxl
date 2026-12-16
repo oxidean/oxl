@@ -7954,6 +7954,114 @@ fn lscope_taint_root(nd: ref parser.Node) -> str {
     return r
 }
 
+// value matches can sit under postfix casts, indexing, literals, or
+// other expression wrappers in an argument position. A bare-Name arm
+// then re-hides outer backing behind the same "unrooted temporary"
+// shape this walk is meant to reject, so search the expression tree
+// for every Match and run the init-provenance walker over it before
+// classifying the outer expression by its root.
+fn lscope_nested_match_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, x: ref parser.Node) -> int {
+    if x == nil {
+        return 0
+    }
+    match x {
+        parser.Node.Match{e, arms} => {
+            if lscope_alias_hit(ck, env, bound, alias, x) == 1 {
+                return 1
+            }
+            if lscope_nested_match_bails(ck, env, bound, alias, e) == 1 {
+                return 1
+            }
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        if lscope_nested_match_bails(ck, env, bound, alias, body) == 1 {
+                            return 1
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return 0
+        }
+        parser.Node.Call{f, args} => {
+            if lscope_nested_match_bails(ck, env, bound, alias, f) == 1 {
+                return 1
+            }
+            al := args
+            for al != nil {
+                if lscope_nested_match_bails(ck, env, bound, alias, al.v) == 1 {
+                    return 1
+                }
+                al = al.next
+            }
+            return 0
+        }
+        parser.Node.Bin{l, r} => {
+            if lscope_nested_match_bails(ck, env, bound, alias, l) == 1 {
+                return 1
+            }
+            return lscope_nested_match_bails(ck, env, bound, alias, r)
+        }
+        parser.Node.Un{e} => {
+            return lscope_nested_match_bails(ck, env, bound, alias, e)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_nested_match_bails(ck, env, bound, alias, obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_nested_match_bails(ck, env, bound, alias, obj) == 1 {
+                return 1
+            }
+            return lscope_nested_match_bails(ck, env, bound, alias, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_nested_match_bails(ck, env, bound, alias, obj) == 1 {
+                return 1
+            }
+            if lscope_nested_match_bails(ck, env, bound, alias, lo) == 1 {
+                return 1
+            }
+            return lscope_nested_match_bails(ck, env, bound, alias, hi)
+        }
+        parser.Node.As{e} => {
+            return lscope_nested_match_bails(ck, env, bound, alias, e)
+        }
+        parser.Node.Lit{obj, fields} => {
+            if lscope_nested_match_bails(ck, env, bound, alias, obj) == 1 {
+                return 1
+            }
+            fl := fields
+            for fl != nil {
+                if lscope_nested_match_bails(ck, env, bound, alias, fl.v) == 1 {
+                    return 1
+                }
+                fl = fl.next
+            }
+            return 0
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_nested_match_bails(ck, env, bound, alias, val)
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                if lscope_nested_match_bails(ck, env, bound, alias, l.v) == 1 {
+                    return 1
+                }
+                l = l.next
+            }
+            return 0
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
 // the call-arg contract (spec.md): an arena value passed as an
 // argument is assumed non-retained past the call, so data args —
 // scalar, `str`, loop-locals, unrooted temporaries — never bail.
@@ -7964,18 +8072,11 @@ fn lscope_taint_root(nd: ref parser.Node) -> str {
 // not a contract assumption.
 fn lscope_callarg_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
     // a value match can forward outer storage directly into the arg
-    // position — it has no single root for taint_root, so reuse the
-    // init-provenance walk over the scrutinee and every arm before
-    // the unrooted-temporary rule below can wave it through
-    match e {
-        parser.Node.Match{arms} => {
-            if lscope_alias_hit(ck, env, bound, alias, e) == 1 {
-                return 1
-            }
-            return 0
-        }
-        _ => {
-        }
+    // position, including under `as`, indexing, slicing, field, or
+    // literal wrappers — run the provenance walker over every nested
+    // match before the unrooted-temporary rule can wave it through
+    if lscope_nested_match_bails(ck, env, bound, alias, e) == 1 {
+        return 1
     }
     rn := lscope_taint_root(e)
     if len(rn) == 0 {
@@ -8138,6 +8239,9 @@ fn lscope_target_exprs(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SL
         }
         parser.Node.Field{obj} => {
             return lscope_target_exprs(ck, env, bound, alias, obj)
+        }
+        parser.Node.As{e} => {
+            return lscope_target_exprs(ck, env, bound, alias, e)
         }
         _ => {
             return 0

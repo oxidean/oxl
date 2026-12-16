@@ -20,6 +20,12 @@ scope {
   spawned on (GUI/main-thread work). Not yet parsed in v0 (the call
   resolves as an ordinary undefined ident); executor support later.
 
+- Return operands that evacuate a draining scope observe the surviving
+  parent scope: `curscope()` there names the scope that remains live
+  after the return, and a `mkscope()` handle handed off through that
+  return is parented to the surviving owner rather than deadlocking or
+  dangling on the scope being drained.
+
 ## Suspendability
 
 A call is **suspend-capable** if its call graph transitively reaches

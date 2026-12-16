@@ -721,10 +721,30 @@ int64_t rt_scope_join_free(void *sv) {
  * a named scope left unjoined hangs the parent's join, loudly). */
 void *rt_scope_named(void) {
     RtScope *cur = tls_scope;
-    RtScope *s = alloc_in(cur, (int64_t)sizeof *s, 0);
-    if (cur) scope_pending_up(cur);
-    rt_scope_enter(s);
-    rt_scope_set(cur);
+    RtScope *asave = tls_alloc_scope;
+    /* A mkscope evaluated as part of a return operand is a handoff
+     * candidate: binding it under the scope that operand is about to
+     * drain makes the drain wait for a handle the caller cannot receive
+     * yet. The allocation cursor already names the surviving owner in
+     * that case; normal execution keeps the two cursors equal, so this
+     * only re-parents scope handles created on a redirected return
+     * path. */
+    RtScope *owner = cur;
+    if (asave && asave != cur) owner = asave;
+    RtScope *s = alloc_in(owner, (int64_t)sizeof *s, 0);
+    if (owner) scope_pending_up(owner);
+    if (owner != cur) {
+        /* rt_scope_enter derives the parent link from tls_scope. Route
+         * creation through the surviving owner, then restore both cursors
+         * without disturbing the return redirect. */
+        tls_scope = owner;
+        rt_scope_enter(s);
+        tls_scope = cur;
+        tls_alloc_scope = asave;
+    } else {
+        rt_scope_enter(s);
+        rt_scope_set(cur);
+    }
     return s;
 }
 
@@ -1448,7 +1468,15 @@ int rt_is_root(void) { return tls_task && tls_task->is_root; }
 /* the caller's innermost live scope as an opaque handle (`curscope()`) —
  * gui.run captures the enclosing scope this way before opening its own
  * inner scopes, then binds mailboxes/chans to it. */
-void *rt_scope_current(void) { return tls_scope; }
+void *rt_scope_current(void) {
+    /* In normal execution the allocation cursor is glued to the lexical
+     * cursor. A return redirect is precisely the point where base
+     * semantics have already left the draining explicit scope for the
+     * purposes of `curscope()`: handles observed or handed off from the
+     * operand must name the surviving scope, not a cancellation handle
+     * to memory the drain is tearing down. */
+    return tls_alloc_scope ? (void *)tls_alloc_scope : (void *)tls_scope;
+}
 void rt_scope_set(void *s) {
     /* context switches move the allocation cursor only in the normal
      * unredirected state. A ret redirect is an override and survives

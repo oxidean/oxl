@@ -486,6 +486,7 @@ struct Ck {
     geff: own collections.Map, // fn qname -> global-write effect bits: 1 writes/unknown, 2 writes through params
     ceffv: []CEff, // checked call sites in discovery order
     ceffm: own collections.Map, // caller|file|lo -> ceffv idx
+    ceffxm: own collections.Map, // file|lo -> ceffv idx (caller-independent lookup for postpass scans)
     susp: own SList, // suspend-capable fn names
     loaded: own SList, // resolved package dirs
     loaded_names: own ModEnt, // resolved dir -> package clause cache
@@ -6453,6 +6454,25 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                 if vat >= 0 {
                     diag(ck, "check", "`" + qn + "` escapes a borrow of local `" + taint_src(ck, vat) + "` into the channel — it dangles when the scope ends")
                 }
+                // a channel can outlive the iteration/task that queued
+                // it. String literals are static backing, but any other
+                // arena-capable payload may carry per-iteration bytes —
+                // publish the effect so callers cannot erase the backing
+                // scope while the value is still queued. try_send(false)
+                // drops before publication, but the static result is not
+                // data-dependent enough to prove here, so it shares the
+                // conservative bit.
+                pubsafe := 0
+                match args.next.v {
+                    parser.Node.JStr(_) => {
+                        pubsafe = 1
+                    }
+                    _ => {
+                    }
+                }
+                if pubsafe == 0 && may_hold_arena(ck, vt) == 1 {
+                    geff_mark(ck, ck.cur_fn, 8)
+                }
                 // try_send statically always moves — a `false` result
                 // drops the payload by disuse (v0 semantics)
                 move_own(ck, args.next.v, env)
@@ -7083,6 +7103,17 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                 if rt0 >= 0 {
                     diag(ck, "check", "`spawn` arg carries a borrow of local `" + taint_src(ck, rt0) + "` — it escapes into the task")
                 }
+                spub := 0
+                match recv {
+                    parser.Node.JStr(_) => {
+                        spub = 1
+                    }
+                    _ => {
+                    }
+                }
+                if spub == 0 && may_hold_arena(ck, got) == 1 {
+                    geff_mark(ck, ck.cur_fn, 8)
+                }
             }
             wl = wl.next
         }
@@ -7121,6 +7152,17 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                 }
                 if at >= 0 {
                     diag(ck, "check", "`spawn` arg carries a borrow of local `" + taint_src(ck, at) + "` — it escapes into the task")
+                }
+                spub2 := 0
+                match al.v {
+                    parser.Node.JStr(_) => {
+                        spub2 = 1
+                    }
+                    _ => {
+                    }
+                }
+                if spub2 == 0 && may_hold_arena(ck, gt) == 1 {
+                    geff_mark(ck, ck.cur_fn, 8)
                 }
             }
             wl = wl.next
@@ -9004,6 +9046,9 @@ fn lscope_ceff_bad(ck: ref Ck, caller: str, file: str, f: ref parser.Node) -> in
     if (bits & 4) != 0 {
         return 1
     }
+    if (bits & 8) != 0 {
+        return 1
+    }
     return 0
 }
 
@@ -9283,6 +9328,150 @@ fn lscope_log_print(ck: mut Ck) {
         [_, we] = f.write(("lscope " + r.file + " " + r.fname + " @" + itoa(r.pos) + " verdict=" + lscope_verdict_name(r.verdict) + " " + r.reason + "\n") as []byte)
         if we != nil {}
         i = i + 1
+    }
+}
+
+// Global initializers are checked before any function context exists,
+// so their call sites cannot carry the caller/effect facts the normal
+// postpass relies on. Keep their loops unwrapped rather than trusting
+// a pre-fixpoint verdict. This is deliberately conservative: clearing
+// is always memory-safe and the common fast path is inside fns.
+fn lscope_global_clear_list(ck: mut Ck, l: ref parser.NList) {
+    for l != nil {
+        lscope_global_clear(ck, l.v)
+        l = l.next
+    }
+}
+
+fn lscope_global_clear(ck: mut Ck, n: ref parser.Node) {
+    if n == nil {
+        return
+    }
+    match n {
+        parser.Node.For{cond, body} => {
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil && items.lsc > 0 {
+                        items.lsc = 0
+                        lscope_log_update(ck, items.lkey, 0, "global initializer facts unavailable")
+                    }
+                }
+                _ => {
+                }
+            }
+            lscope_global_clear(ck, cond)
+            lscope_global_clear(ck, body)
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                lscope_global_clear(ck, l.v)
+                l = l.next
+            }
+        }
+        parser.Node.Closure{body} => {
+            lscope_global_clear(ck, body)
+        }
+        parser.Node.Call{f, args} => {
+            lscope_global_clear(ck, f)
+            lscope_global_clear_list(ck, args)
+        }
+        parser.Node.Lit{obj, fields} => {
+            lscope_global_clear(ck, obj)
+            lscope_global_clear_list(ck, fields)
+        }
+        parser.Node.NamedField{val} => {
+            lscope_global_clear(ck, val)
+        }
+        parser.Node.Field{obj} => {
+            lscope_global_clear(ck, obj)
+        }
+        parser.Node.Un{e} => {
+            lscope_global_clear(ck, e)
+        }
+        parser.Node.Bin{l, r} => {
+            lscope_global_clear(ck, l)
+            lscope_global_clear(ck, r)
+        }
+        parser.Node.Index{obj, idx} => {
+            lscope_global_clear(ck, obj)
+            lscope_global_clear(ck, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            lscope_global_clear(ck, obj)
+            lscope_global_clear(ck, lo)
+            lscope_global_clear(ck, hi)
+        }
+        parser.Node.As{e, ty} => {
+            lscope_global_clear(ck, e)
+            lscope_global_clear(ck, ty)
+        }
+        parser.Node.Match{e, arms} => {
+            lscope_global_clear(ck, e)
+            lscope_global_clear_list(ck, arms)
+        }
+        parser.Node.MArm{pat, body} => {
+            lscope_global_clear(ck, pat)
+            lscope_global_clear(ck, body)
+        }
+        parser.Node.Pat{binds} => {
+            lscope_global_clear_list(ck, binds)
+        }
+        parser.Node.PatLit{v} => {
+            lscope_global_clear(ck, v)
+        }
+        parser.Node.Let{ty, init} => {
+            lscope_global_clear(ck, ty)
+            lscope_global_clear(ck, init)
+        }
+        parser.Node.Bind{init} => {
+            lscope_global_clear(ck, init)
+        }
+        parser.Node.Assign{target, val} => {
+            lscope_global_clear(ck, target)
+            lscope_global_clear(ck, val)
+        }
+        parser.Node.ExprStmt{e} => {
+            lscope_global_clear(ck, e)
+        }
+        parser.Node.If{cond, then, els} => {
+            lscope_global_clear(ck, cond)
+            lscope_global_clear(ck, then)
+            lscope_global_clear(ck, els)
+        }
+        parser.Node.Scope{body} => {
+            lscope_global_clear(ck, body)
+        }
+        parser.Node.Unsafe{body} => {
+            lscope_global_clear(ck, body)
+        }
+        parser.Node.Spawn{e} => {
+            lscope_global_clear(ck, e)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            lscope_global_clear(ck, e)
+        }
+        parser.Node.Go{e} => {
+            lscope_global_clear(ck, e)
+        }
+        parser.Node.GoIn{sc, e} => {
+            lscope_global_clear(ck, sc)
+            lscope_global_clear(ck, e)
+        }
+        parser.Node.Ret{vals} => {
+            lscope_global_clear_list(ck, vals)
+        }
+        parser.Node.Defer{call} => {
+            lscope_global_clear(ck, call)
+        }
+        parser.Node.Select{arms} => {
+            lscope_global_clear_list(ck, arms)
+        }
+        parser.Node.SArm{body} => {
+            lscope_global_clear(ck, body)
+        }
+        _ => {
+        }
     }
 }
 
@@ -10157,6 +10346,7 @@ fn ceff_add(ck: mut Ck, f: ref parser.Node, qn: str, kind: int, args: int) {
     idx := len(ck.ceffv)
     ck.ceffv = push(ck.ceffv, CEff{caller: ck.cur_fn, qn: qn, kind: kind, args: args})
     collections.map_set(ck.ceffm, key, idx)
+    collections.map_set(ck.ceffxm, ck.cur_file + "|" + itoa(parser.nlo(f)), idx)
 }
 
 fn eff_global_name(ck: ref Ck, n: str) -> int {
@@ -10768,6 +10958,9 @@ fn geff_fixpoint(ck: mut Ck) {
                 }
                 if (bits & 4) != 0 {
                     add = add | 4
+                }
+                if (bits & 8) != 0 {
+                    add = add | 8
                 }
                 have := geff_bits(ck, ce.caller)
                 if (add & have) != add {
@@ -12462,6 +12655,22 @@ fn call_has_susp(ck: mut Ck, f: ref parser.Node, args: ref parser.NList) -> bool
     qn := resolve_named(ck, n)
     if !callee_value_shadowed(ck, f) && (is_susp_builtin(qn) || len(n) > 0 && sl_has(ck.susp, qn)) {
         return true
+    }
+    // method sugar resolves after the callee-name fallback: use the
+    // exact checked call-site target when one was recorded. A source
+    // position is unique across callers, so the file|lo side table can
+    // answer post-fixpoint scans that no longer know the checking env.
+    if parser.nlo(f) >= 0 {
+        xkey := ck.cur_file + "|" + itoa(parser.nlo(f))
+        if collections.map_has(ck.ceffxm, xkey) {
+            [xi, xe] = collections.map_get(ck.ceffxm, xkey)
+            if xe == nil && xi >= 0 && xi < len(ck.ceffv) {
+                xq := ck.ceffv[xi].qn
+                if len(xq) > 0 && sl_has(ck.susp, xq) {
+                    return true
+                }
+            }
+        }
     }
     // callee can't suspend (B4/D3) — scan its object instead
     if expr_has_susp(ck, f) {
@@ -15064,6 +15273,7 @@ fn ck_new() -> own Ck {
     ck.geff = collections.map_new()
     ck.ceffv = mkslice(CEff, 0)
     ck.ceffm = collections.map_new()
+    ck.ceffxm = collections.map_new()
     ck.susp = nil
     ck.loaded = nil
     ck.loaded_names = nil
@@ -15144,6 +15354,9 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
                     lscope_recheck_susp(ck, body)
                 }
             }
+            parser.Node.Let{init} => {
+                lscope_global_clear(ck, init)
+            }
             _ => {
             }
         }
@@ -15164,6 +15377,9 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
                     effqn := fn_qname(ck, ld.items[si].mod, recv, name)
                     lscope_recheck_eff(ck, effqn, ld.items[si].file, body)
                 }
+            }
+            parser.Node.Let{init} => {
+                lscope_global_clear(ck, init)
             }
             _ => {
             }

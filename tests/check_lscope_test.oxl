@@ -61,6 +61,9 @@ fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
         parser.Node.Fn{body} => {
             return for_verdicts(body, acc)
         }
+        parser.Node.Let{init} => {
+            return for_verdicts(init, acc)
+        }
         parser.Node.If{then, els} => {
             acc = for_verdicts(then, acc)
             return for_verdicts(els, acc)
@@ -330,6 +333,22 @@ fn test_lscope_branchrestoreprobe() {
 
 fn test_lscope_susptargetprobe() {
     expect1("susptargetprobe.oxl", 0, "suspending assignment target index bails")
+}
+
+fn test_lscope_methodsuspprobe() {
+    expect1("methodsuspprobe.oxl", 0, "resolved method suspension bails")
+}
+
+fn test_lscope_channelpubprobe() {
+    expect1("channelpubprobe.oxl", 0, "transitive channel publication bails")
+}
+
+fn test_lscope_spawnpubprobe() {
+    expect1("spawnpubprobe.oxl", 0, "transitive spawn publication bails")
+}
+
+fn test_lscope_globalinitprobe() {
+    expect1("globalinitprobe.oxl", 0, "global initializer loops stay unwrapped")
 }
 
 fn test_lscope_c_emit_wrap() {

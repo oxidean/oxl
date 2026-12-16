@@ -11,6 +11,12 @@ cd "$(dirname "$0")/.."
 # absolutize — subshell gates (gui pilot) invoke $OXL from other dirs
 case "$OXL" in /*) ;; *) OXL="$PWD/$OXL";; esac
 
+# the suite's unflagged `oxl build` calls mean the C lane — the
+# WI-0053 default flip would silently retarget them to native. Pin
+# the old lane suite-wide; explicit --target flags below still win
+# (native-parity/carve/tripwire legs pass --target native).
+export OXL_TARGET="${OXL_TARGET:-c}"
+
 # platform knobs — Git Bash/MSYS (windows-latest legs) spell .exe
 # explicitly, drop -pthread (pthread APIs come from the rt.h Win32
 # veneer, not a lib), link ws2_32 for the socket shims, and resolve

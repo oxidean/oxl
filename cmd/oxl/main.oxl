@@ -247,11 +247,19 @@ fn only_tests_bad() -> int {
 }
 
 // the validated --target value: "js"/"llvm"/"native" select their
-// lanes; ""/"c" keep the default C lane — an unknown value dies here
-// so every lane check below can read it freely
+// lanes; an absent flag falls back to $OXL_TARGET, then to the
+// native default (ADR-0038) — "c" escapes back to the old lane.
+// An unknown value dies here so every lane check below can read it
+// freely.
 fn target_lane() -> str {
     t := flag_value("--target")
-    if len(t) > 0 && t != "js" && t != "c" && t != "native" && t != "llvm" {
+    if len(t) == 0 {
+        t = os.getenv("OXL_TARGET")
+    }
+    if len(t) == 0 {
+        t = "native"
+    }
+    if t != "js" && t != "c" && t != "native" && t != "llvm" {
         eprintln("unknown --target " + t + " (want native, js, or llvm)")
         exit(1)
     }
@@ -1254,6 +1262,9 @@ fn emit_native_only(img: own native.ObjImage, epath: str) -> int {
             eprintln("native: " + img.diags[i])
             i = i + 1
         }
+        if target_lane() == "native" && len(flag_value("--target")) == 0 {
+            eprintln("native: retry with --target c (or set OXL_TARGET=c)")
+        }
         return 0
     }
     od := check.dir_of(epath)
@@ -1280,6 +1291,9 @@ fn emit_and_native(img: own native.ObjImage, out: str, entry: str) -> int {
         for i < len(img.diags) {
             eprintln("native: " + img.diags[i])
             i = i + 1
+        }
+        if target_lane() == "native" && len(flag_value("--target")) == 0 {
+            eprintln("native: retry with --target c (or set OXL_TARGET=c)")
         }
         return 0
     }

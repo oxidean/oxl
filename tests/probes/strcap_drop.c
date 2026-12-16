@@ -37,8 +37,10 @@ static int entry_for(const char *p) {
 int main(void) {
     RtScope sc;
     rt_scope_enter(&sc);
-    /* exhaust the 1MB arena so the strcat buffer heap-tracks — only
-     * hscope-listed blocks are freeable mid-scope */
+    /* materialize the lazy arena first (arena_buf stays NULL until the
+     * first alloc), then exhaust it so the strcat buffer heap-tracks —
+     * only hscope-listed blocks are freeable mid-scope */
+    rt_alloc(16);
     while (sc.arena_off + (16 * 1024 + (int64_t)sizeof(ObjHdr)) <= sc.arena_cap)
         rt_alloc(16 * 1024);
     {

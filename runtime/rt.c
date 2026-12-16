@@ -2730,8 +2730,11 @@ static int rt_cap_bucket(const char *p) {
 /* drop every entry scope s registered — runs inside scope_teardown
  * before the scope's heap blocks + arena die */
 static void strcap_flush(RtScope *s) {
-    if (!s->caps) return;
+    /* the caps check runs under the table lock: a racing rt_strcat
+     * push links under the same mutex — an unlocked early-out could
+     * miss an in-flight link and orphan the entry on a dead scope */
     oxl_mu_lock(&rt_cap_mu);
+    if (!s->caps) { oxl_mu_unlock(&rt_cap_mu); return; }
     RtCapEntry *e = s->caps;
     while (e) {
         RtCapEntry *n = e->snext;
@@ -2813,20 +2816,26 @@ OxlStr rt_strcat(OxlStr a, OxlStr b) {
     memcpy(p, a.p, a.n);
     memcpy(p + a.n, b.p, b.n);
     p[a.n + b.n] = 0;
-    /* dead scopes refuse entries: a teardown already past strcap_flush
-     * would leave the grant linked on a scope that never unlinks it */
-    if (s && !s->dead) {
+    /* dead scopes refuse entries — the dead-check and the push must be
+     * atomic against strcap_flush draining this scope on another thread
+     * (foreign rt_scope_set bind without task-pending coverage). Both
+     * run under rt_cap_mu: teardown writes dead before its flush takes
+     * the lock, so a post-flush push reads dead==1 and refuses, while a
+     * pre-flush push links normally for the flush to unlink (#405) */
+    if (s) {
         RtCapEntry *e = alloc_in(s, (int64_t)sizeof(RtCapEntry), 0);
         e->ptr = p;
         e->cap = cap;
         e->len = a.n + b.n;
         e->scope = s;
         oxl_mu_lock(&rt_cap_mu);
-        int bk = rt_cap_bucket(p);
-        e->hnext = rt_cap_tab[bk];
-        rt_cap_tab[bk] = e;
-        e->snext = s->caps;
-        s->caps = e;
+        if (!s->dead) {
+            int bk = rt_cap_bucket(p);
+            e->hnext = rt_cap_tab[bk];
+            rt_cap_tab[bk] = e;
+            e->snext = s->caps;
+            s->caps = e;
+        }
         oxl_mu_unlock(&rt_cap_mu);
     }
     return (OxlStr){ p, a.n + b.n };

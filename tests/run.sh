@@ -461,7 +461,8 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/defer_test.oxl:defer-test" \
         "tests/fnval.oxl:fnval" \
         "tests/closure_fnfield.oxl:closure-fnfield" \
-        "tests/closure_shadow.oxl:closure-shadow"; do
+        "tests/closure_shadow.oxl:closure-shadow" \
+        "tests/strcat_alias.oxl:strcat-alias"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1

@@ -1,0 +1,64 @@
+package main
+
+// strcat capacity-amortization correctness (ADR-0037 / WI-0052):
+// in-place appends must never disturb aliases (an alias sees exactly
+// the prefix it was bound to), and capacity entries must die with
+// their scope (a recycled scope can't hand a stale buffer's headroom
+// to an unrelated string).
+fn main() {
+    // alias pinning: b keeps "hello" while s grows in place
+    s := "hello"
+    b := s
+    i := 0
+    for i < 100 {
+        s = s + "x"
+        i = i + 1
+    }
+    println(b)
+    println(len(s))
+
+    // stale-n alias: u froze at len 10 while s grew past it —
+    // u's own append must copy out, never write over s's tail
+    u := s
+    s = s + "yy"
+    u = u + "Z"
+    println(substr(u, len(u) - 3, len(u)))
+    println(substr(s, len(s) - 4, len(s)))
+
+    // mid-life alias: c freezes at 105, s keeps appending
+    c := s
+    s = s + "tail"
+    println(len(c))
+    println(substr(c, len(c) - 4, len(c)))
+    println(substr(s, len(s) - 4, len(s)))
+
+    // scope recycling: per-scope entries flush at join — a tight
+    // scope loop must not corrupt later appends through stale caps
+    j := 0
+    for j < 200 {
+        scope {
+            t := "scoped"
+            t = t + itoa(j)
+            t = t + "!"
+        }
+        j = j + 1
+    }
+    d := "fresh"
+    k := 0
+    for k < 40 {
+        d = d + "."
+        k = k + 1
+    }
+    println(len(d))
+    println(substr(d, len(d) - 5, len(d)))
+
+    // growth chain stays content-correct
+    acc := ""
+    m := 0
+    for m < 50 {
+        acc = acc + itoa(m % 10)
+        m = m + 1
+    }
+    println(len(acc))
+    println(substr(acc, 0, 10) + "|" + substr(acc, len(acc) - 10, len(acc)))
+}

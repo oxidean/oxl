@@ -97,6 +97,32 @@ static void *xrealloc(void *p, size_t n) {
 
 static ObjHdr *hdr_of(void *obj) { return ((ObjHdr *)obj) - 1; }
 
+/* alloc counters for the WI-0052 own-alloc audit (compile with
+ * -DOXL_RT_STATS): per-class totals dumped at exit — the "alloc
+ * counters on `oxl build` self-emit" gate. Zero cost when off. */
+#ifdef OXL_RT_STATS
+static int64_t rt_stats_own_n, rt_stats_own_b;     /* own=1 mallocs */
+static int64_t rt_stats_arena_n, rt_stats_arena_b; /* arena bumps */
+static int64_t rt_stats_heap_n, rt_stats_heap_b;   /* arena-miss, scope-tracked */
+static int64_t rt_stats_unscoped_n;                /* non-own, no scope */
+static int64_t rt_stats_free_n;                    /* explicit rt_free, heap blocks */
+static int64_t rt_stats_bulk_n;                    /* scope_heap_free drains */
+static void rt_stats_dump(void) {
+    fprintf(stderr,
+        "rt_stats: own=%lld (%lldB) arena=%lld (%lldB) heapmiss=%lld (%lldB)"
+        " unscoped=%lld rt_free=%lld bulkfree=%lld\n",
+        (long long)rt_stats_own_n, (long long)rt_stats_own_b,
+        (long long)rt_stats_arena_n, (long long)rt_stats_arena_b,
+        (long long)rt_stats_heap_n, (long long)rt_stats_heap_b,
+        (long long)rt_stats_unscoped_n,
+        (long long)rt_stats_free_n, (long long)rt_stats_bulk_n);
+}
+static void rt_stats_arm(void) {
+    static int armed;
+    if (__sync_bool_compare_and_swap(&armed, 0, 1)) atexit(rt_stats_dump);
+}
+#endif
+
 static void *alloc_in(RtScope *s, int64_t size, int own) {
     size = (size + 15) & ~15LL;
     int64_t total = size + sizeof(ObjHdr);
@@ -134,6 +160,10 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
         h = (ObjHdr *)(__atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE) + off);
         h->arena = 1;
         h->hscope = NULL;
+#ifdef OXL_RT_STATS
+        __sync_fetch_and_add(&rt_stats_arena_n, 1);
+        __sync_fetch_and_add(&rt_stats_arena_b, total);
+#endif
     } else {
         h = malloc(total);
         if (!h) { fprintf(stderr, "oxl: out of memory (%lld bytes)\n", (long long)total); abort(); }
@@ -148,6 +178,18 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
             s->heap = h;
             oxl_mu_unlock(&s->mu);
         }
+#ifdef OXL_RT_STATS
+        rt_stats_arm();
+        if (own) {
+            __sync_fetch_and_add(&rt_stats_own_n, 1);
+            __sync_fetch_and_add(&rt_stats_own_b, total);
+        } else if (s) {
+            __sync_fetch_and_add(&rt_stats_heap_n, 1);
+            __sync_fetch_and_add(&rt_stats_heap_b, total);
+        } else {
+            __sync_fetch_and_add(&rt_stats_unscoped_n, 1);
+        }
+#endif
     }
     static uint32_t gen = 1;
     h->gen = __sync_fetch_and_add(&gen, 1);
@@ -180,6 +222,9 @@ void rt_free(void *obj) {
          * in-place writes into whatever reuses this address */
         rt_cap_drop((const char *)obj);
         free(h);
+#ifdef OXL_RT_STATS
+        __sync_fetch_and_add(&rt_stats_free_n, 1);
+#endif
     }
     /* arena blocks free with their scope */
 }
@@ -1337,6 +1382,9 @@ static void scope_heap_free(RtScope *s) {
     while (h) {
         ObjHdr *n = h->hnext;
         free(h);
+#ifdef OXL_RT_STATS
+        __sync_fetch_and_add(&rt_stats_bulk_n, 1);
+#endif
         h = n;
     }
     s->heap = NULL;
@@ -2753,8 +2801,11 @@ static int rt_cap_bucket(const char *p) {
 /* drop every entry scope s registered — runs inside scope_teardown
  * before the scope's heap blocks + arena die */
 static void strcap_flush(RtScope *s) {
-    if (!s->caps) return;
+    /* the caps check runs under the table lock: a racing rt_strcat
+     * push links under the same mutex — an unlocked early-out could
+     * miss an in-flight link and orphan the entry on a dead scope */
     oxl_mu_lock(&rt_cap_mu);
+    if (!s->caps) { oxl_mu_unlock(&rt_cap_mu); return; }
     RtCapEntry *e = s->caps;
     while (e) {
         RtCapEntry *n = e->snext;
@@ -2836,20 +2887,26 @@ OxlStr rt_strcat(OxlStr a, OxlStr b) {
     memcpy(p, a.p, a.n);
     memcpy(p + a.n, b.p, b.n);
     p[a.n + b.n] = 0;
-    /* dead scopes refuse entries: a teardown already past strcap_flush
-     * would leave the grant linked on a scope that never unlinks it */
-    if (s && !s->dead) {
+    /* dead scopes refuse entries — the dead-check and the push must be
+     * atomic against strcap_flush draining this scope on another thread
+     * (foreign rt_scope_set bind without task-pending coverage). Both
+     * run under rt_cap_mu: teardown writes dead before its flush takes
+     * the lock, so a post-flush push reads dead==1 and refuses, while a
+     * pre-flush push links normally for the flush to unlink (#405) */
+    if (s) {
         RtCapEntry *e = alloc_in(s, (int64_t)sizeof(RtCapEntry), 0);
         e->ptr = p;
         e->cap = cap;
         e->len = a.n + b.n;
         e->scope = s;
         oxl_mu_lock(&rt_cap_mu);
-        int bk = rt_cap_bucket(p);
-        e->hnext = rt_cap_tab[bk];
-        rt_cap_tab[bk] = e;
-        e->snext = s->caps;
-        s->caps = e;
+        if (!s->dead) {
+            int bk = rt_cap_bucket(p);
+            e->hnext = rt_cap_tab[bk];
+            rt_cap_tab[bk] = e;
+            e->snext = s->caps;
+            s->caps = e;
+        }
         oxl_mu_unlock(&rt_cap_mu);
     }
     return (OxlStr){ p, a.n + b.n };

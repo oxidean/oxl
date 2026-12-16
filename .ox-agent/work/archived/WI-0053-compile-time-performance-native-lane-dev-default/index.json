@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "WI-0053",
   "title": "Compile-time performance: native lane dev default and build caching",
-  "state": "implementing",
+  "state": "archived",
   "profile": "normal",
   "current_stage": "implementation",
   "created_at": "2026-12-15T02:39:07Z",
-  "updated_at": "2026-12-16T00:14:14Z"
+  "updated_at": "2026-12-16T04:29:35Z"
 }

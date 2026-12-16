@@ -1,0 +1,39 @@
+{
+  "stage": "P52.2",
+  "change": "check: SalIAS cell freelist + drop-path recycling (sal_release); rt.c OXL_RT_STATS counters",
+  "host": "wsl-x86_64",
+  "measured": "2026-12-16",
+  "method": "rt_stats counters on `oxl build cmd/oxl` self-emit (-DOXL_RT_STATS); gprof -pg arc counts for callsite attribution",
+  "benches": {
+    "driver_self_emit": {
+      "before_own_allocs": 12608489,
+      "after_own_allocs": 1543223,
+      "before_own_bytes": 913229000,
+      "after_own_bytes": 116534680,
+      "reduction_pct": 87.8,
+      "rt_free_calls": 0,
+      "note": "own handles cannot cross rt_free(own void); the freelist is the drop path (Map free-list pattern)"
+    },
+    "driver_emit_only": {
+      "before_own_allocs": 7454357,
+      "after_own_allocs": 1227792,
+      "reduction_pct": 83.5
+    }
+  },
+  "attribution_top": [
+    {"caller": "check.sal_clone", "allocs": 6651580, "note": "branch snapshot/restore full-list copies"},
+    {"caller": "check.sal_del_name", "allocs": 3370524, "note": "rebind rebuild-minus-name; now in-place relink + freelist push"},
+    {"caller": "check.sal_live_only", "allocs": 956796, "note": "dead-gen filter rebuild; cells now from freelist"},
+    {"caller": "lexlib.lex", "allocs": 380210, "note": "residual own-class — follow-up"},
+    {"caller": "parser.p_primary", "allocs": 125804, "note": "residual own-class — follow-up"},
+    {"caller": "check.sal_absorb_to", "allocs": 98961, "note": "join conses; cells now from freelist"},
+    {"caller": "collections.map_new/map_set", "allocs": 152403, "note": "MapNode freelist already exists — bucket/struct allocs remain"}
+  ],
+  "secondary_finding": {
+    "heapmiss": 5584361,
+    "heapmiss_bytes": 677044840,
+    "cause": "ARENA_CAP=1MB saturates almost immediately; every subsequent non-own alloc pays malloc+scope-mutex+unlink+free instead of a bump",
+    "all_bulk_freed": true,
+    "note": "arena segment chaining is the fix shape; separate stage"
+  }
+}

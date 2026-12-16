@@ -500,6 +500,7 @@ struct Ck {
     loops: own LoopSt, // innermost loop break/continue taint snapshots
     srep: own SalIAS, // slice-backing alias edges (newest first)
     sgid: int, // next slice-backing group id
+    salfree: own SalIAS, // dead srep cells — recycled by salcell (own handles can't cross rt_free's FFI boundary, so the freelist is the drop path)
     sites: own collections.Map, // "file|lo" -> backing group minted at that init site
     param_gens: own SList, // scope gens (as str) that hold closure params — fn params are scope 0, closure params a pushed scope
     vbound: own SList, // scope-bound struct names (std/reflect Value/Type/Field/Variant + internal handles, R1)
@@ -1135,7 +1136,20 @@ fn taint_root(nd: ref parser.Node) -> str {
 // `b := a` copies the slice header, not the backing — a borrow stored
 // through `a[i]` is readable through `b[i]`. Edges record which binding
 // groups share storage so element writes taint every live member.
-fn salcons(m: str, g: int, sc: int, gen: int, l: own SalIAS) -> own SalIAS {
+// cell source: freelist first, malloc only at the high-water mark.
+// own handles can't cross rt_free's FFI boundary, so the freelist is
+// how branch-join churn stays bounded — the Map free-list pattern.
+fn salcell(ck: mut Ck, m: str, g: int, sc: int, gen: int, l: own SalIAS) -> own SalIAS {
+    if ck.salfree != nil {
+        c := ck.salfree
+        ck.salfree = c.next
+        c.m = m
+        c.g = g
+        c.sc = sc
+        c.gen = gen
+        c.next = l
+        return c
+    }
     c := new(SalIAS)
     c.m = m
     c.g = g
@@ -1143,6 +1157,18 @@ fn salcons(m: str, g: int, sc: int, gen: int, l: own SalIAS) -> own SalIAS {
     c.gen = gen
     c.next = l
     return c
+}
+
+// every cell of `l` onto the freelist — called when the owning list is
+// dead. Snapshots are always deep copies (every constructor conses
+// fresh cells), so no two live lists ever share a cell.
+fn sal_release(ck: mut Ck, l: own SalIAS) {
+    for l != nil {
+        n := l.next
+        l.next = ck.salfree
+        ck.salfree = l
+        l = n
+    }
 }
 
 fn ty_slice_k(ck: ref Ck, t: int) -> int {
@@ -1167,15 +1193,10 @@ fn ty_slice_k(ck: ref Ck, t: int) -> int {
 // and srep runs ~10^3 edges deep on the driver itself — 52M nested
 // calls per build. Two passes (reverse, then frev-style flip) keep
 // the original order without recursion.
-fn sal_clone(l: ref SalIAS) -> own SalIAS {
+fn sal_clone(ck: mut Ck, l: ref SalIAS) -> own SalIAS {
     let rev: own SalIAS = nil
     for l != nil {
-        c := new(SalIAS)
-        c.m = l.m
-        c.g = l.g
-        c.sc = l.sc
-        c.gen = l.gen
-        c.next = rev
+        c := salcell(ck, l.m, l.g, l.sc, l.gen, rev)
         rev = c
         l = l.next
     }
@@ -1202,11 +1223,11 @@ fn sal_edge_live(l: ref SalIAS, m: str, g: int, sc: int, gen: int) -> int {
 // union `extra`'s edges into `head` (dedup on the full tuple) — the
 // branch-join for slice memberships: a binding keeps every backing it
 // could denote on any incoming path
-fn sal_absorb_to(head: own SalIAS, extra: ref SalIAS) -> own SalIAS {
+fn sal_absorb_to(ck: mut Ck, head: own SalIAS, extra: ref SalIAS) -> own SalIAS {
     e := extra
     for e != nil {
         if sal_edge_live(head, e.m, e.g, e.sc, e.gen) == 0 {
-            head = salcons(e.m, e.g, e.sc, e.gen, head)
+            head = salcell(ck, e.m, e.g, e.sc, e.gen, head)
         }
         e = e.next
     }
@@ -1239,11 +1260,11 @@ fn sal_covered(nh: ref SalIAS, head: ref SalIAS) -> int {
 // drop edges whose scope generation is gone — loop fixed-points re-run
 // bodies that mint fresh edges for short-lived bindings; without this
 // filter the join state grows every pass and never converges
-fn sal_live_only(e: ref Env, l: ref SalIAS) -> own SalIAS {
+fn sal_live_only(ck: mut Ck, e: ref Env, l: ref SalIAS) -> own SalIAS {
     let out: own SalIAS = nil
     for l != nil {
         if l.sc < len(e.scopes) && e.scopes[l.sc].gen == l.gen {
-            out = salcons(l.m, l.g, l.sc, l.gen, out)
+            out = salcell(ck, l.m, l.g, l.sc, l.gen, out)
         }
         l = l.next
     }
@@ -1292,7 +1313,7 @@ fn sal_ensure(ck: mut Ck, env: ref Env, n: str) -> own IList {
         return nil
     }
     ck.sgid = ck.sgid + 1
-    ck.srep = salcons(n, ck.sgid, sc, env.scopes[sc].gen, ck.srep)
+    ck.srep = salcell(ck, n, ck.sgid, sc, env.scopes[sc].gen, ck.srep)
     return icons(ck.sgid, nil)
 }
 
@@ -1308,10 +1329,16 @@ fn sal_del_name(ck: mut Ck, env: ref Env, n: str) {
     let keep: own SalIAS = nil
     l := ck.srep
     for l != nil {
+        nxt := l.next
         if l.m != n || l.sc != sc || l.gen != gen {
-            keep = salcons(l.m, l.g, l.sc, l.gen, keep)
+            // relink, not re-cons — same reversed order as the rebuild
+            l.next = keep
+            keep = l
+        } else {
+            l.next = ck.salfree
+            ck.salfree = l
         }
-        l = l.next
+        l = nxt
     }
     ck.srep = keep
 }
@@ -1574,7 +1601,7 @@ fn sal_bind(ck: mut Ck, env: ref Env, name: str, t: int, init: ref parser.Node) 
     }
     gen := env.scopes[sc].gen
     for gs != nil {
-        ck.srep = salcons(name, gs.v, sc, gen, ck.srep)
+        ck.srep = salcell(ck, name, gs.v, sc, gen, ck.srep)
         gs = gs.next
     }
 }
@@ -1596,7 +1623,7 @@ fn sal_field_store(ck: mut Ck, env: ref Env, target: ref parser.Node, val: ref p
             gen := env.scopes[sc].gen
             for gs != nil {
                 if sal_edge_live(ck.srep, rn, gs.v, sc, gen) == 0 {
-                    ck.srep = salcons(rn, gs.v, sc, gen, ck.srep)
+                    ck.srep = salcell(ck, rn, gs.v, sc, gen, ck.srep)
                 }
                 gs = gs.next
             }
@@ -5719,7 +5746,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
     pre := moved_save(env)
     bpre := borr_save(env)
     vpre := vpr_save(env)
-    spre := sal_clone(ck.srep)
+    spre := sal_clone(ck, ck.srep)
     let armst: own ArmSt = nil
     let btail: own SList = nil
     let sjoin: own SalIAS = nil
@@ -5729,7 +5756,8 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
         moved_restore(env, ll_clone(pre))
         borr_restore(env, ll_clone(bpre))
         vpr_restore(env, ll_clone(vpre))
-        ck.srep = sal_clone(spre)
+        sal_release(ck, ck.srep)
+        ck.srep = sal_clone(ck, spre)
         match a.v {
             parser.Node.MArm{pat, body, lo, hi} => {
                 env_push(env)
@@ -5812,7 +5840,9 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
                         assignable(ck, result, bt)
                     }
                 }
-                sjoin = sal_absorb_to(sjoin, ck.srep)
+                sjoin = sal_absorb_to(ck, sjoin, ck.srep)
+                sal_release(ck, ck.srep)
+                ck.srep = nil
                 // arm end-state for the vpr join — only arms that reach
                 // it (a `return` arm's leftovers can't poison the join)
                 aft := node_ft(body)
@@ -5868,8 +5898,9 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
     if sjoin != nil {
         ck.srep = sjoin
     } else {
-        ck.srep = sal_clone(spre)
+        ck.srep = sal_clone(ck, spre)
     }
+    sal_release(ck, spre)
     spre = nil
     if n_expr > 0 && n_block > 0 {
         diag(ck, "check", "match arms must be all expressions or all blocks — not mixed")
@@ -7345,19 +7376,21 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             assignable(ck, t_bool(ck), t)
             // a move on either branch is possible after the join — union
             // the exits; only exits that can reach the join contribute
-            spre := sal_clone(ck.srep)
+            spre := sal_clone(ck, ck.srep)
             pre := moved_save(env)
             bpre := borr_save(env)
             vpre := vpr_save(env)
             block_node(ck, then, env)
-            sthen := sal_clone(ck.srep)
+            sthen := sal_clone(ck, ck.srep)
             thmv := moved_save(env)
             bth := borr_save(env)
             vth := vpr_save(env)
             moved_restore(env, pre)
             borr_restore(env, bpre)
             vpr_restore(env, vpre)
-            ck.srep = sal_clone(spre)
+            sal_release(ck, ck.srep)
+            ck.srep = sal_clone(ck, spre)
+            sal_release(ck, spre)
             spre = nil
             tft := node_ft(then)
             eft := els == nil
@@ -7373,14 +7406,17 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 moved_restore(env, thmv)
                 borr_restore(env, bth)
                 vpr_restore(env, vth)
+                sal_release(ck, ck.srep)
                 ck.srep = sthen
             } else if tft && (els == nil || eft) {
                 moved_union(env, thmv)
                 borr_union(ck, env, bth)
                 vpr_union(env, vth)
-                ck.srep = sal_absorb_to(ck.srep, sthen)
+                ck.srep = sal_absorb_to(ck, ck.srep, sthen)
+                sal_release(ck, sthen)
                 sthen = nil
             } else {
+                sal_release(ck, sthen)
                 sthen = nil
             }
         }
@@ -7397,8 +7433,10 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             vhead := ll_clone(vpre)
             // a diverging body-end state isn't a path to the next head
             bft := node_ft(body)
-            ck.srep = sal_live_only(env, ck.srep)
-            shead := sal_clone(ck.srep)
+            sold := ck.srep
+            ck.srep = sal_live_only(ck, env, sold)
+            sal_release(ck, sold)
+            shead := sal_clone(ck, ck.srep)
             iter := 0
             lim := env_bind_count(env) + 16
             let lp: own LoopSt = nil
@@ -7409,13 +7447,14 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                     borr_restore(env, ll_clone(head))
                     vpr_restore(env, ll_clone(vhead))
                     moved_restore(env, ll_clone(pre))
-                    ck.srep = sal_clone(shead)
+                    sal_release(ck, ck.srep)
+                    ck.srep = sal_clone(ck, shead)
                 }
                 npass := ck.nerr
                 lp = for_body(ck, body, env)
                 post = borr_save(env)
                 vpost = vpr_save(env)
-                spost := sal_clone(ck.srep)
+                spost := sal_clone(ck, ck.srep)
                 if iter == 0 {
                     for_moved_check(ck, env, pre)
                 }
@@ -7435,17 +7474,23 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 nh := borr_save(env)
                 vnh := vpr_save(env)
                 // slice memberships join the same way — head + post + continues
-                ck.srep = sal_clone(shead)
-                ck.srep = sal_absorb_to(ck.srep, spost)
+                sal_release(ck, ck.srep)
+                ck.srep = sal_clone(ck, shead)
+                ck.srep = sal_absorb_to(ck, ck.srep, spost)
+                sal_release(ck, spost)
                 spost = nil
                 cl2 := lp.cont
                 for cl2 != nil {
-                    ck.srep = sal_absorb_to(ck.srep, cl2.sr)
+                    ck.srep = sal_absorb_to(ck, ck.srep, cl2.sr)
+                    sal_release(ck, cl2.sr)
+                    cl2.sr = nil
                     cl2 = cl2.next
                 }
-                snh := sal_live_only(env, ck.srep)
+                snh := sal_live_only(ck, env, ck.srep)
+                sal_release(ck, ck.srep)
+                ck.srep = nil
                 conv := ck.nerr != npass || ll_covered(ck, nh, head) == 1 && vpr_ll_eq(vnh, vhead) == 1 && sal_covered(snh, shead) == 1
-                shead = nil
+                sal_release(ck, shead)
                 shead = snh
                 if conv {
                     break
@@ -7458,16 +7503,21 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             // after-loop may-state: loop-head membership + break exits
             // (shead already unions pre, every iteration's fallthrough
             // and continue states)
-            ck.srep = sal_clone(shead)
+            ck.srep = sal_clone(ck, shead)
+            sal_release(ck, shead)
             shead = nil
             if lp != nil {
                 bl := lp.brk
                 for bl != nil {
-                    ck.srep = sal_absorb_to(ck.srep, bl.sr)
+                    ck.srep = sal_absorb_to(ck, ck.srep, bl.sr)
+                    sal_release(ck, bl.sr)
+                    bl.sr = nil
                     bl = bl.next
                 }
             }
-            ck.srep = sal_live_only(env, ck.srep)
+            sold2 := ck.srep
+            ck.srep = sal_live_only(ck, env, sold2)
+            sal_release(ck, sold2)
             // after-loop may-state: zero-iteration entry + fallthrough + break exits
             borr_restore(env, ll_clone(bpre))
             // after-loop must-state: the converged head (entry + every
@@ -7491,7 +7541,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 diag(ck, "check", "break/continue outside loop")
             } else if ck.loops != nil {
                 sn := sncons(borr_save(env), ck.loops.brk)
-                sn.sr = sal_clone(ck.srep)
+                sn.sr = sal_clone(ck, ck.srep)
                 sn.vp = vpr_save(env)
                 ck.loops.brk = sn
             }
@@ -7501,7 +7551,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 diag(ck, "check", "break/continue outside loop")
             } else if ck.loops != nil {
                 sn := sncons(borr_save(env), ck.loops.cont)
-                sn.sr = sal_clone(ck.srep)
+                sn.sr = sal_clone(ck, ck.srep)
                 sn.vp = vpr_save(env)
                 ck.loops.cont = sn
             }
@@ -8998,13 +9048,14 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
     tmo := 0
     bpre := borr_save(env)
     vpre := vpr_save(env)
-    spre := sal_clone(ck.srep)
+    spre := sal_clone(ck, ck.srep)
     let bst: own BArmSt = nil
     l := arms
     for l != nil {
         borr_restore(env, ll_clone(bpre))
         vpr_restore(env, ll_clone(vpre))
-        ck.srep = sal_clone(spre)
+        sal_release(ck, ck.srep)
+        ck.srep = sal_clone(ck, spre)
         env_push(env)
         match l.v {
             parser.Node.SArm{kind, ch, bind, ms, body} => {
@@ -9076,7 +9127,7 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
         bc := new(BArmSt)
         bc.st = borr_save(env)
         bc.vp = vpr_save(env)
-        bc.sr = sal_clone(ck.srep)
+        bc.sr = sal_clone(ck, ck.srep)
         match l.v {
             parser.Node.SArm{body} => {
                 bc.ft = 0
@@ -9092,8 +9143,10 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
         bst = bc
         l = l.next
     }
+    sal_release(ck, spre)
     spre = nil
     borr_clear_all(env)
+    sal_release(ck, ck.srep)
     ck.srep = nil
     // vpr join — param-derived survives only when every arm that can
     // fall through to the join says so (blocking never reaching it is
@@ -9101,7 +9154,9 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
     vseen := 0
     for bst != nil {
         borr_union(ck, env, bst.st)
-        ck.srep = sal_absorb_to(ck.srep, bst.sr)
+        ck.srep = sal_absorb_to(ck, ck.srep, bst.sr)
+        sal_release(ck, bst.sr)
+        bst.sr = nil
         if bst.ft == 1 {
             if vseen == 0 {
                 vpr_restore(env, ll_clone(bst.vp))
@@ -11878,6 +11933,7 @@ fn ck_new() -> own Ck {
     ck.loops = nil
     ck.srep = nil
     ck.sgid = 0
+    ck.salfree = nil
     ck.sites = collections.map_new()
     ck.nerr = 0
     ck.usev = mkslice(UseRec, 0)

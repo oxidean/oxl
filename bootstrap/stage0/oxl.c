@@ -184,7 +184,7 @@ struct o_s_check_It {    struct o_en_parser_Node* f_node;    OxlStr f_mod;    Ox
 struct o_s_check_Scope {    struct o_s_collections_Map* f_m;    struct o_s_check_SList* f_moved;    struct o_s_collections_Map* f_ds;    struct o_s_check_SList* f_borr;    struct o_s_check_SList* f_vpr;    int64_t f_gen;};
 struct o_s_check_Env {    RtSlice f_scopes;    int64_t f_ngen;};
 struct o_s_check_Loader {    RtSlice f_items;};
-struct o_s_check_Ck {    RtSlice f_tyv;    RtSlice f_tyhs;    struct o_s_collections_Map* f_fns;    RtSlice f_fnsv;    struct o_s_collections_Map* f_structs;    RtSlice f_structsv;    struct o_s_collections_Map* f_enums;    RtSlice f_enumsv;    struct o_s_collections_Map* f_globals;    struct o_s_collections_Map* f_ifaces;    RtSlice f_ifacesv;    struct o_s_check_SList* f_ty_scope;    struct o_s_check_TPList* f_cur_ty_params;    struct o_s_check_SList* f_methods;    RtSlice f_file_aliases;    RtSlice f_diags;    struct o_s_check_Edge* f_edges;    struct o_s_check_SList* f_susp;    struct o_s_check_SList* f_loaded;    struct o_s_check_ModEnt* f_loaded_names;    struct o_s_check_ModEnt* f_loading;    int64_t f_load_fail;    int64_t f_mod_on;    OxlStr f_mod_path;    OxlStr f_mod_root;    OxlStr f_mod_floor;    OxlStr f_mod_toolchain;    struct o_s_check_ModEnt* f_mod_reqs;    struct o_s_check_ModEnt* f_mod_reps;    struct o_s_check_ModEnt* f_mod_sel;    OxlStr f_modcache;    struct o_s_check_SumEnt* f_mod_sums;    OxlStr f_work_root;    struct o_s_check_ModEnt* f_mod_uses;    OxlStr f_entry_dir;    OxlStr f_root_pkg;    struct o_s_check_SList* f_fnvals;    OxlStr f_cur_fn;    OxlStr f_cur_mod;    OxlStr f_cur_file;    int64_t f_retk;    int64_t f_ret1;    int64_t f_in_let2;    int64_t f_in_spawn;    RtSlice f_vtab_spawn;    int64_t f_in_infer;    int64_t f_in_cl;    int64_t f_cl_ret;    struct o_s_check_ClChk* f_clcks;    RtSlice f_wregs;    int64_t f_loop_depth;    int64_t f_nerr;    RtSlice f_usev;    struct o_s_collections_Map* f_decls;    RtSlice f_declsv;    struct o_s_check_OverEnt* f_over;    int64_t f_dpos;    int64_t f_et;    int64_t f_ptaint;    RtSlice f_borrn;    struct o_s_check_SList* f_meth_alias;    struct o_s_check_LoopSt* f_loops;    struct o_s_check_SalIAS* f_srep;    int64_t f_sgid;    struct o_s_collections_Map* f_sites;    struct o_s_check_SList* f_param_gens;    struct o_s_check_SList* f_vbound;    int64_t f_vp;    int64_t f_vpt;    struct o_s_check_SList* f_jsintr;};
+struct o_s_check_Ck {    RtSlice f_tyv;    RtSlice f_tyhs;    struct o_s_collections_Map* f_fns;    RtSlice f_fnsv;    struct o_s_collections_Map* f_structs;    RtSlice f_structsv;    struct o_s_collections_Map* f_enums;    RtSlice f_enumsv;    struct o_s_collections_Map* f_globals;    struct o_s_collections_Map* f_ifaces;    RtSlice f_ifacesv;    struct o_s_check_SList* f_ty_scope;    struct o_s_check_TPList* f_cur_ty_params;    struct o_s_check_SList* f_methods;    RtSlice f_file_aliases;    RtSlice f_diags;    struct o_s_check_Edge* f_edges;    struct o_s_check_SList* f_susp;    struct o_s_check_SList* f_loaded;    struct o_s_check_ModEnt* f_loaded_names;    struct o_s_check_ModEnt* f_loading;    int64_t f_load_fail;    int64_t f_mod_on;    OxlStr f_mod_path;    OxlStr f_mod_root;    OxlStr f_mod_floor;    OxlStr f_mod_toolchain;    struct o_s_check_ModEnt* f_mod_reqs;    struct o_s_check_ModEnt* f_mod_reps;    struct o_s_check_ModEnt* f_mod_sel;    OxlStr f_modcache;    struct o_s_check_SumEnt* f_mod_sums;    OxlStr f_work_root;    struct o_s_check_ModEnt* f_mod_uses;    OxlStr f_entry_dir;    OxlStr f_root_pkg;    struct o_s_check_SList* f_fnvals;    OxlStr f_cur_fn;    OxlStr f_cur_mod;    OxlStr f_cur_file;    int64_t f_retk;    int64_t f_ret1;    int64_t f_in_let2;    int64_t f_in_spawn;    RtSlice f_vtab_spawn;    int64_t f_in_infer;    int64_t f_in_cl;    int64_t f_cl_ret;    struct o_s_check_ClChk* f_clcks;    RtSlice f_wregs;    int64_t f_loop_depth;    int64_t f_nerr;    RtSlice f_usev;    struct o_s_collections_Map* f_decls;    RtSlice f_declsv;    struct o_s_check_OverEnt* f_over;    int64_t f_dpos;    int64_t f_et;    int64_t f_ptaint;    RtSlice f_borrn;    struct o_s_check_SList* f_meth_alias;    struct o_s_check_LoopSt* f_loops;    struct o_s_check_SalIAS* f_srep;    int64_t f_sgid;    struct o_s_check_SalIAS* f_salfree;    struct o_s_collections_Map* f_sites;    struct o_s_check_SList* f_param_gens;    struct o_s_check_SList* f_vbound;    int64_t f_vp;    int64_t f_vpt;    struct o_s_check_SList* f_jsintr;};
 struct o_s_check_UseRec {    OxlStr f_file;    int64_t f_lo;    int64_t f_hi;    OxlStr f_sig;    OxlStr f_def_file;    int64_t f_def_lo;    int64_t f_def_hi;};
 struct o_s_check_DeclEnt {    OxlStr f_sig;    OxlStr f_file;    int64_t f_lo;    int64_t f_hi;    OxlStr f_name;    int64_t f_kind;};
 struct o_s_check_Span {    int64_t f_lo;    int64_t f_hi;};
@@ -665,13 +665,14 @@ int64_t o_f_check_taint_may(struct o_s_check_Ck* ck, int64_t t);
 int64_t o_f_check_storage_src(struct o_s_check_Ck* ck, struct o_en_parser_Node* e, int64_t ty, struct o_s_check_Env* env);
 int64_t o_f_check_storage_src_root(struct o_s_check_Ck* ck, struct o_en_parser_Node* e, struct o_s_check_Env* env);
 OxlStr o_f_check_taint_root(struct o_en_parser_Node* nd);
-struct o_s_check_SalIAS* o_f_check_salcons(OxlStr m, int64_t g, int64_t sc, int64_t gen, struct o_s_check_SalIAS* l);
+struct o_s_check_SalIAS* o_f_check_salcell(struct o_s_check_Ck* ck, OxlStr m, int64_t g, int64_t sc, int64_t gen, struct o_s_check_SalIAS* l);
+void o_f_check_sal_release(struct o_s_check_Ck* ck, struct o_s_check_SalIAS* l);
 int64_t o_f_check_ty_slice_k(struct o_s_check_Ck* ck, int64_t t);
-struct o_s_check_SalIAS* o_f_check_sal_clone(struct o_s_check_SalIAS* l);
+struct o_s_check_SalIAS* o_f_check_sal_clone(struct o_s_check_Ck* ck, struct o_s_check_SalIAS* l);
 int64_t o_f_check_sal_edge_live(struct o_s_check_SalIAS* l, OxlStr m, int64_t g, int64_t sc, int64_t gen);
-struct o_s_check_SalIAS* o_f_check_sal_absorb_to(struct o_s_check_SalIAS* head, struct o_s_check_SalIAS* extra);
+struct o_s_check_SalIAS* o_f_check_sal_absorb_to(struct o_s_check_Ck* ck, struct o_s_check_SalIAS* head, struct o_s_check_SalIAS* extra);
 int64_t o_f_check_sal_covered(struct o_s_check_SalIAS* nh, struct o_s_check_SalIAS* head);
-struct o_s_check_SalIAS* o_f_check_sal_live_only(struct o_s_check_Env* e, struct o_s_check_SalIAS* l);
+struct o_s_check_SalIAS* o_f_check_sal_live_only(struct o_s_check_Ck* ck, struct o_s_check_Env* e, struct o_s_check_SalIAS* l);
 struct o_s_check_IList* o_f_check_sal_groups(struct o_s_check_Ck* ck, struct o_s_check_Env* env, OxlStr n);
 struct o_s_check_IList* o_f_check_sal_ensure(struct o_s_check_Ck* ck, struct o_s_check_Env* env, OxlStr n);
 void o_f_check_sal_del_name(struct o_s_check_Ck* ck, struct o_s_check_Env* env, OxlStr n);
@@ -10469,8 +10470,19 @@ OxlStr o_f_check_taint_root(struct o_en_parser_Node* nd) {
     rt_defer_drain_to(_dmark);
 }
 
-struct o_s_check_SalIAS* o_f_check_salcons(OxlStr m, int64_t g, int64_t sc, int64_t gen, struct o_s_check_SalIAS* l) {
+struct o_s_check_SalIAS* o_f_check_salcell(struct o_s_check_Ck* ck, OxlStr m, int64_t g, int64_t sc, int64_t gen, struct o_s_check_SalIAS* l) {
     RtDefer *_dmark = rt_defer_mark();
+    if ((ck->f_salfree != 0)) {
+    struct o_s_check_SalIAS* c = ck->f_salfree;
+    ck->f_salfree = c->f_next;
+    c->f_m = m;
+    c->f_g = g;
+    c->f_sc = sc;
+    c->f_gen = gen;
+    c->f_next = l;
+    rt_defer_drain_to(_dmark);
+    return c;
+    }
     struct o_s_check_SalIAS* c = ({ struct o_s_check_SalIAS *_nb = rt_alloc_own(sizeof(struct o_s_check_SalIAS)); __builtin_memset(_nb, 0, sizeof(struct o_s_check_SalIAS)); _nb; });
     c->f_m = m;
     c->f_g = g;
@@ -10479,6 +10491,17 @@ struct o_s_check_SalIAS* o_f_check_salcons(OxlStr m, int64_t g, int64_t sc, int6
     c->f_next = l;
     rt_defer_drain_to(_dmark);
     return c;
+    rt_defer_drain_to(_dmark);
+}
+
+void o_f_check_sal_release(struct o_s_check_Ck* ck, struct o_s_check_SalIAS* l) {
+    RtDefer *_dmark = rt_defer_mark();
+    while ((l != 0)) {
+    struct o_s_check_SalIAS* n = l->f_next;
+    l->f_next = ck->f_salfree;
+    ck->f_salfree = l;
+    l = n;
+    }
     rt_defer_drain_to(_dmark);
 }
 
@@ -10505,16 +10528,11 @@ int64_t o_f_check_ty_slice_k(struct o_s_check_Ck* ck, int64_t t) {
     rt_defer_drain_to(_dmark);
 }
 
-struct o_s_check_SalIAS* o_f_check_sal_clone(struct o_s_check_SalIAS* l) {
+struct o_s_check_SalIAS* o_f_check_sal_clone(struct o_s_check_Ck* ck, struct o_s_check_SalIAS* l) {
     RtDefer *_dmark = rt_defer_mark();
     struct o_s_check_SalIAS* rev = 0;
     while ((l != 0)) {
-    struct o_s_check_SalIAS* c = ({ struct o_s_check_SalIAS *_nb = rt_alloc_own(sizeof(struct o_s_check_SalIAS)); __builtin_memset(_nb, 0, sizeof(struct o_s_check_SalIAS)); _nb; });
-    c->f_m = l->f_m;
-    c->f_g = l->f_g;
-    c->f_sc = l->f_sc;
-    c->f_gen = l->f_gen;
-    c->f_next = rev;
+    struct o_s_check_SalIAS* c = o_f_check_salcell(ck, l->f_m, l->f_g, l->f_sc, l->f_gen, rev);
     rev = c;
     l = l->f_next;
     }
@@ -10544,12 +10562,12 @@ int64_t o_f_check_sal_edge_live(struct o_s_check_SalIAS* l, OxlStr m, int64_t g,
     rt_defer_drain_to(_dmark);
 }
 
-struct o_s_check_SalIAS* o_f_check_sal_absorb_to(struct o_s_check_SalIAS* head, struct o_s_check_SalIAS* extra) {
+struct o_s_check_SalIAS* o_f_check_sal_absorb_to(struct o_s_check_Ck* ck, struct o_s_check_SalIAS* head, struct o_s_check_SalIAS* extra) {
     RtDefer *_dmark = rt_defer_mark();
     struct o_s_check_SalIAS* e = extra;
     while ((e != 0)) {
     if ((({ int64_t __rc; struct o_s_check_SalIAS* _ba70 = head; rt_borrow_read(_ba70); __rc = o_f_check_sal_edge_live(_ba70, e->f_m, e->f_g, e->f_sc, e->f_gen); rt_unborrow(_ba70); __rc; }) == 0LL)) {
-    head = o_f_check_salcons(e->f_m, e->f_g, e->f_sc, e->f_gen, head);
+    head = o_f_check_salcell(ck, e->f_m, e->f_g, e->f_sc, e->f_gen, head);
     }
     e = e->f_next;
     }
@@ -10573,12 +10591,12 @@ int64_t o_f_check_sal_covered(struct o_s_check_SalIAS* nh, struct o_s_check_SalI
     rt_defer_drain_to(_dmark);
 }
 
-struct o_s_check_SalIAS* o_f_check_sal_live_only(struct o_s_check_Env* e, struct o_s_check_SalIAS* l) {
+struct o_s_check_SalIAS* o_f_check_sal_live_only(struct o_s_check_Ck* ck, struct o_s_check_Env* e, struct o_s_check_SalIAS* l) {
     RtDefer *_dmark = rt_defer_mark();
     struct o_s_check_SalIAS* out = 0;
     while ((l != 0)) {
     if (((l->f_sc < (e->f_scopes).len) && ((*({ RtSlice _ms = e->f_scopes; int64_t _mi = l->f_sc; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_gen == l->f_gen))) {
-    out = o_f_check_salcons(l->f_m, l->f_g, l->f_sc, l->f_gen, out);
+    out = o_f_check_salcell(ck, l->f_m, l->f_g, l->f_sc, l->f_gen, out);
     }
     l = l->f_next;
     }
@@ -10631,7 +10649,7 @@ struct o_s_check_IList* o_f_check_sal_ensure(struct o_s_check_Ck* ck, struct o_s
     return 0;
     }
     ck->f_sgid = ((int64_t)((uint64_t)(ck->f_sgid) + (uint64_t)(1LL)));
-    ck->f_srep = o_f_check_salcons(n, ck->f_sgid, sc, (*({ RtSlice _ms = env->f_scopes; int64_t _mi = sc; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_gen, ck->f_srep);
+    ck->f_srep = o_f_check_salcell(ck, n, ck->f_sgid, sc, (*({ RtSlice _ms = env->f_scopes; int64_t _mi = sc; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_gen, ck->f_srep);
     rt_defer_drain_to(_dmark);
     return o_f_check_icons(ck->f_sgid, 0);
     rt_defer_drain_to(_dmark);
@@ -10648,10 +10666,15 @@ void o_f_check_sal_del_name(struct o_s_check_Ck* ck, struct o_s_check_Env* env, 
     struct o_s_check_SalIAS* keep = 0;
     struct o_s_check_SalIAS* l = ck->f_srep;
     while ((l != 0)) {
+    struct o_s_check_SalIAS* nxt = l->f_next;
     if ((((!rt_streq(l->f_m, n)) || (l->f_sc != sc)) || (l->f_gen != gen))) {
-    keep = o_f_check_salcons(l->f_m, l->f_g, l->f_sc, l->f_gen, keep);
+    l->f_next = keep;
+    keep = l;
+    } else {
+    l->f_next = ck->f_salfree;
+    ck->f_salfree = l;
     }
-    l = l->f_next;
+    l = nxt;
     }
     ck->f_srep = keep;
     rt_defer_drain_to(_dmark);
@@ -10907,7 +10930,7 @@ void o_f_check_sal_bind(struct o_s_check_Ck* ck, struct o_s_check_Env* env, OxlS
     }
     int64_t gen = (*({ RtSlice _ms = env->f_scopes; int64_t _mi = sc; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_gen;
     while ((gs != 0)) {
-    ck->f_srep = o_f_check_salcons(name, gs->f_v, sc, gen, ck->f_srep);
+    ck->f_srep = o_f_check_salcell(ck, name, gs->f_v, sc, gen, ck->f_srep);
     gs = gs->f_next;
     }
     rt_defer_drain_to(_dmark);
@@ -10929,7 +10952,7 @@ void o_f_check_sal_field_store(struct o_s_check_Ck* ck, struct o_s_check_Env* en
     int64_t gen = (*({ RtSlice _ms = env->f_scopes; int64_t _mi = sc; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_Scope*)_ms.ptr + _mi; })).f_gen;
     while ((gs != 0)) {
     if ((({ int64_t __rc; struct o_s_check_SalIAS* _ba91 = ck->f_srep; rt_borrow_read(_ba91); __rc = o_f_check_sal_edge_live(_ba91, rn, gs->f_v, sc, gen); rt_unborrow(_ba91); __rc; }) == 0LL)) {
-    ck->f_srep = o_f_check_salcons(rn, gs->f_v, sc, gen, ck->f_srep);
+    ck->f_srep = o_f_check_salcell(ck, rn, gs->f_v, sc, gen, ck->f_srep);
     }
     gs = gs->f_next;
     }
@@ -15041,7 +15064,7 @@ int64_t o_f_check_match_expr(struct o_s_check_Ck* ck, struct o_en_parser_Node* s
     struct o_s_check_LL* pre = o_f_check_moved_save(env);
     struct o_s_check_LL* bpre = o_f_check_borr_save(env);
     struct o_s_check_LL* vpre = o_f_check_vpr_save(env);
-    struct o_s_check_SalIAS* spre = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba392 = ck->f_srep; rt_borrow_read(_ba392); __rc = o_f_check_sal_clone(_ba392); rt_unborrow(_ba392); __rc; });
+    struct o_s_check_SalIAS* spre = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba392 = ck->f_srep; rt_borrow_read(_ba392); __rc = o_f_check_sal_clone(ck, _ba392); rt_unborrow(_ba392); __rc; });
     struct o_s_check_ArmSt* armst = 0;
     struct o_s_check_SList* btail = 0;
     struct o_s_check_SalIAS* sjoin = 0;
@@ -15051,7 +15074,8 @@ int64_t o_f_check_match_expr(struct o_s_check_Ck* ck, struct o_en_parser_Node* s
     o_f_check_moved_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba393 = pre; rt_borrow_read(_ba393); __rc = o_f_check_ll_clone(_ba393); rt_unborrow(_ba393); __rc; }));
     o_f_check_borr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba394 = bpre; rt_borrow_read(_ba394); __rc = o_f_check_ll_clone(_ba394); rt_unborrow(_ba394); __rc; }));
     o_f_check_vpr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba395 = vpre; rt_borrow_read(_ba395); __rc = o_f_check_ll_clone(_ba395); rt_unborrow(_ba395); __rc; }));
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba396 = spre; rt_borrow_read(_ba396); __rc = o_f_check_sal_clone(_ba396); rt_unborrow(_ba396); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba396 = spre; rt_borrow_read(_ba396); __rc = o_f_check_sal_clone(ck, _ba396); rt_unborrow(_ba396); __rc; });
     ({ struct o_en_parser_Node* _ms = a->f_v; if ((*_ms).tag == 40) { int64_t hi = (*_ms).u.v40.f_hi; int64_t lo = (*_ms).u.v40.f_lo; struct o_en_parser_Node* body = (*_ms).u.v40.f_body; struct o_en_parser_Node* pat = (*_ms).u.v40.f_pat;     o_f_check_env_push(env);
     int64_t pk = ({ int64_t __rc; struct o_en_parser_Node* _ba397 = pat; rt_borrow_read(_ba397); __rc = o_f_check_nk(_ba397); rt_unborrow(_ba397); __rc; });
     if ((pk == 35LL)) {
@@ -15104,7 +15128,9 @@ int64_t o_f_check_match_expr(struct o_s_check_Ck* ck, struct o_en_parser_Node* s
     o_f_check_assignable(ck, result, bt);
     }
     }
-    sjoin = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba404 = ck->f_srep; rt_borrow_read(_ba404); __rc = o_f_check_sal_absorb_to(sjoin, _ba404); rt_unborrow(_ba404); __rc; });
+    sjoin = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba404 = ck->f_srep; rt_borrow_read(_ba404); __rc = o_f_check_sal_absorb_to(ck, sjoin, _ba404); rt_unborrow(_ba404); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = 0;
     int aft = ({ int __rc; struct o_en_parser_Node* _ba405 = body; rt_borrow_read(_ba405); __rc = o_f_check_node_ft(_ba405); rt_unborrow(_ba405); __rc; });
     o_f_check_env_pop_ck(ck, env);
     if (aft) {
@@ -15150,8 +15176,9 @@ int64_t o_f_check_match_expr(struct o_s_check_Ck* ck, struct o_en_parser_Node* s
     if ((sjoin != 0)) {
     ck->f_srep = sjoin;
     } else {
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba409 = spre; rt_borrow_read(_ba409); __rc = o_f_check_sal_clone(_ba409); rt_unborrow(_ba409); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba409 = spre; rt_borrow_read(_ba409); __rc = o_f_check_sal_clone(ck, _ba409); rt_unborrow(_ba409); __rc; });
     }
+    o_f_check_sal_release(ck, spre);
     spre = 0;
     if (((n_expr > 0LL) && (n_block > 0LL))) {
     o_f_check_diag(ck, rt_str_lit("check"), rt_str_lit("match arms must be all expressions or all blocks — not mixed"));
@@ -16545,19 +16572,21 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     }
 } else if ((*_ms).tag == 25) { struct o_en_parser_Node* els = (*_ms).u.v25.f_els; struct o_en_parser_Node* then = (*_ms).u.v25.f_then; struct o_en_parser_Node* cond = (*_ms).u.v25.f_cond;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba523 = cond; rt_borrow_read(_ba523); __rc = o_f_check_expr(ck, _ba523, env); rt_unborrow(_ba523); __rc; });
     o_f_check_assignable(ck, o_f_check_t_bool(ck), t);
-    struct o_s_check_SalIAS* spre = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba524 = ck->f_srep; rt_borrow_read(_ba524); __rc = o_f_check_sal_clone(_ba524); rt_unborrow(_ba524); __rc; });
+    struct o_s_check_SalIAS* spre = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba524 = ck->f_srep; rt_borrow_read(_ba524); __rc = o_f_check_sal_clone(ck, _ba524); rt_unborrow(_ba524); __rc; });
     struct o_s_check_LL* pre = o_f_check_moved_save(env);
     struct o_s_check_LL* bpre = o_f_check_borr_save(env);
     struct o_s_check_LL* vpre = o_f_check_vpr_save(env);
     ({ struct o_en_parser_Node* _ba525 = then; rt_borrow_read(_ba525); o_f_check_block_node(ck, _ba525, env); rt_unborrow(_ba525); });
-    struct o_s_check_SalIAS* sthen = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba526 = ck->f_srep; rt_borrow_read(_ba526); __rc = o_f_check_sal_clone(_ba526); rt_unborrow(_ba526); __rc; });
+    struct o_s_check_SalIAS* sthen = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba526 = ck->f_srep; rt_borrow_read(_ba526); __rc = o_f_check_sal_clone(ck, _ba526); rt_unborrow(_ba526); __rc; });
     struct o_s_check_LL* thmv = o_f_check_moved_save(env);
     struct o_s_check_LL* bth = o_f_check_borr_save(env);
     struct o_s_check_LL* vth = o_f_check_vpr_save(env);
     o_f_check_moved_restore(env, pre);
     o_f_check_borr_restore(env, bpre);
     o_f_check_vpr_restore(env, vpre);
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba527 = spre; rt_borrow_read(_ba527); __rc = o_f_check_sal_clone(_ba527); rt_unborrow(_ba527); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba527 = spre; rt_borrow_read(_ba527); __rc = o_f_check_sal_clone(ck, _ba527); rt_unborrow(_ba527); __rc; });
+    o_f_check_sal_release(ck, spre);
     spre = 0;
     int tft = ({ int __rc; struct o_en_parser_Node* _ba528 = then; rt_borrow_read(_ba528); __rc = o_f_check_node_ft(_ba528); rt_unborrow(_ba528); __rc; });
     int eft = (els == 0);
@@ -16573,14 +16602,17 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     o_f_check_moved_restore(env, thmv);
     o_f_check_borr_restore(env, bth);
     o_f_check_vpr_restore(env, vth);
+    o_f_check_sal_release(ck, ck->f_srep);
     ck->f_srep = sthen;
     } else     if ((tft && ((els == 0) || eft))) {
     ({ struct o_s_check_LL* _ba533 = thmv; rt_borrow_read(_ba533); o_f_check_moved_union(env, _ba533); rt_unborrow(_ba533); });
     ({ struct o_s_check_LL* _ba534 = bth; rt_borrow_read(_ba534); o_f_check_borr_union(ck, env, _ba534); rt_unborrow(_ba534); });
     ({ struct o_s_check_LL* _ba535 = vth; rt_borrow_read(_ba535); o_f_check_vpr_union(env, _ba535); rt_unborrow(_ba535); });
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba536 = sthen; rt_borrow_read(_ba536); __rc = o_f_check_sal_absorb_to(ck->f_srep, _ba536); rt_unborrow(_ba536); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba536 = sthen; rt_borrow_read(_ba536); __rc = o_f_check_sal_absorb_to(ck, ck->f_srep, _ba536); rt_unborrow(_ba536); __rc; });
+    o_f_check_sal_release(ck, sthen);
     sthen = 0;
     } else {
+    o_f_check_sal_release(ck, sthen);
     sthen = 0;
     }
 } else if ((*_ms).tag == 26) { struct o_en_parser_Node* body = (*_ms).u.v26.f_body; struct o_en_parser_Node* cond = (*_ms).u.v26.f_cond;     struct o_s_check_LL* pre = o_f_check_moved_save(env);
@@ -16591,8 +16623,10 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     struct o_s_check_LL* head = ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba538 = bpre; rt_borrow_read(_ba538); __rc = o_f_check_ll_clone(_ba538); rt_unborrow(_ba538); __rc; });
     struct o_s_check_LL* vhead = ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba539 = vpre; rt_borrow_read(_ba539); __rc = o_f_check_ll_clone(_ba539); rt_unborrow(_ba539); __rc; });
     int bft = ({ int __rc; struct o_en_parser_Node* _ba540 = body; rt_borrow_read(_ba540); __rc = o_f_check_node_ft(_ba540); rt_unborrow(_ba540); __rc; });
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba541 = ck->f_srep; rt_borrow_read(_ba541); __rc = o_f_check_sal_live_only(env, _ba541); rt_unborrow(_ba541); __rc; });
-    struct o_s_check_SalIAS* shead = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba542 = ck->f_srep; rt_borrow_read(_ba542); __rc = o_f_check_sal_clone(_ba542); rt_unborrow(_ba542); __rc; });
+    struct o_s_check_SalIAS* sold = ck->f_srep;
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba541 = sold; rt_borrow_read(_ba541); __rc = o_f_check_sal_live_only(ck, env, _ba541); rt_unborrow(_ba541); __rc; });
+    o_f_check_sal_release(ck, sold);
+    struct o_s_check_SalIAS* shead = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba542 = ck->f_srep; rt_borrow_read(_ba542); __rc = o_f_check_sal_clone(ck, _ba542); rt_unborrow(_ba542); __rc; });
     int64_t iter = 0LL;
     int64_t lim = ((int64_t)((uint64_t)(o_f_check_env_bind_count(env)) + (uint64_t)(16LL)));
     struct o_s_check_LoopSt* lp = 0;
@@ -16603,13 +16637,14 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     o_f_check_borr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba543 = head; rt_borrow_read(_ba543); __rc = o_f_check_ll_clone(_ba543); rt_unborrow(_ba543); __rc; }));
     o_f_check_vpr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba544 = vhead; rt_borrow_read(_ba544); __rc = o_f_check_ll_clone(_ba544); rt_unborrow(_ba544); __rc; }));
     o_f_check_moved_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba545 = pre; rt_borrow_read(_ba545); __rc = o_f_check_ll_clone(_ba545); rt_unborrow(_ba545); __rc; }));
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba546 = shead; rt_borrow_read(_ba546); __rc = o_f_check_sal_clone(_ba546); rt_unborrow(_ba546); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba546 = shead; rt_borrow_read(_ba546); __rc = o_f_check_sal_clone(ck, _ba546); rt_unborrow(_ba546); __rc; });
     }
     int64_t npass = ck->f_nerr;
     lp = ({ struct o_s_check_LoopSt* __rc; struct o_en_parser_Node* _ba547 = body; rt_borrow_read(_ba547); __rc = o_f_check_for_body(ck, _ba547, env); rt_unborrow(_ba547); __rc; });
     post = o_f_check_borr_save(env);
     vpost = o_f_check_vpr_save(env);
-    struct o_s_check_SalIAS* spost = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba548 = ck->f_srep; rt_borrow_read(_ba548); __rc = o_f_check_sal_clone(_ba548); rt_unborrow(_ba548); __rc; });
+    struct o_s_check_SalIAS* spost = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba548 = ck->f_srep; rt_borrow_read(_ba548); __rc = o_f_check_sal_clone(ck, _ba548); rt_unborrow(_ba548); __rc; });
     if ((iter == 0LL)) {
     ({ struct o_s_check_LL* _ba549 = pre; rt_borrow_read(_ba549); o_f_check_for_moved_check(ck, env, _ba549); rt_unborrow(_ba549); });
     }
@@ -16627,17 +16662,23 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     }
     struct o_s_check_LL* nh = o_f_check_borr_save(env);
     struct o_s_check_LL* vnh = o_f_check_vpr_save(env);
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba556 = shead; rt_borrow_read(_ba556); __rc = o_f_check_sal_clone(_ba556); rt_unborrow(_ba556); __rc; });
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba557 = spost; rt_borrow_read(_ba557); __rc = o_f_check_sal_absorb_to(ck->f_srep, _ba557); rt_unborrow(_ba557); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba556 = shead; rt_borrow_read(_ba556); __rc = o_f_check_sal_clone(ck, _ba556); rt_unborrow(_ba556); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba557 = spost; rt_borrow_read(_ba557); __rc = o_f_check_sal_absorb_to(ck, ck->f_srep, _ba557); rt_unborrow(_ba557); __rc; });
+    o_f_check_sal_release(ck, spost);
     spost = 0;
     struct o_s_check_SnapL* cl2 = lp->f_cont;
     while ((cl2 != 0)) {
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba558 = cl2->f_sr; rt_borrow_read(_ba558); __rc = o_f_check_sal_absorb_to(ck->f_srep, _ba558); rt_unborrow(_ba558); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba558 = cl2->f_sr; rt_borrow_read(_ba558); __rc = o_f_check_sal_absorb_to(ck, ck->f_srep, _ba558); rt_unborrow(_ba558); __rc; });
+    o_f_check_sal_release(ck, cl2->f_sr);
+    cl2->f_sr = 0;
     cl2 = cl2->f_next;
     }
-    struct o_s_check_SalIAS* snh = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba559 = ck->f_srep; rt_borrow_read(_ba559); __rc = o_f_check_sal_live_only(env, _ba559); rt_unborrow(_ba559); __rc; });
+    struct o_s_check_SalIAS* snh = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba559 = ck->f_srep; rt_borrow_read(_ba559); __rc = o_f_check_sal_live_only(ck, env, _ba559); rt_unborrow(_ba559); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = 0;
     int conv = ((ck->f_nerr != npass) || (((({ int64_t __rc; struct o_s_check_LL* _ba560 = nh; rt_borrow_read(_ba560); struct o_s_check_LL* _ba561 = head; rt_borrow_read(_ba561); __rc = o_f_check_ll_covered(ck, _ba560, _ba561); rt_unborrow(_ba560); rt_unborrow(_ba561); __rc; }) == 1LL) && (({ int64_t __rc; struct o_s_check_LL* _ba562 = vnh; rt_borrow_read(_ba562); struct o_s_check_LL* _ba563 = vhead; rt_borrow_read(_ba563); __rc = o_f_check_vpr_ll_eq(_ba562, _ba563); rt_unborrow(_ba562); rt_unborrow(_ba563); __rc; }) == 1LL)) && (({ int64_t __rc; struct o_s_check_SalIAS* _ba564 = snh; rt_borrow_read(_ba564); struct o_s_check_SalIAS* _ba565 = shead; rt_borrow_read(_ba565); __rc = o_f_check_sal_covered(_ba564, _ba565); rt_unborrow(_ba564); rt_unborrow(_ba565); __rc; }) == 1LL)));
-    shead = 0;
+    o_f_check_sal_release(ck, shead);
     shead = snh;
     if (conv) {
     break;
@@ -16647,16 +16688,21 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     iter = ((int64_t)((uint64_t)(iter) + (uint64_t)(1LL)));
     }
     o_f_check_moved_restore(env, pre);
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba566 = shead; rt_borrow_read(_ba566); __rc = o_f_check_sal_clone(_ba566); rt_unborrow(_ba566); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba566 = shead; rt_borrow_read(_ba566); __rc = o_f_check_sal_clone(ck, _ba566); rt_unborrow(_ba566); __rc; });
+    o_f_check_sal_release(ck, shead);
     shead = 0;
     if ((lp != 0)) {
     struct o_s_check_SnapL* bl = lp->f_brk;
     while ((bl != 0)) {
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba567 = bl->f_sr; rt_borrow_read(_ba567); __rc = o_f_check_sal_absorb_to(ck->f_srep, _ba567); rt_unborrow(_ba567); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba567 = bl->f_sr; rt_borrow_read(_ba567); __rc = o_f_check_sal_absorb_to(ck, ck->f_srep, _ba567); rt_unborrow(_ba567); __rc; });
+    o_f_check_sal_release(ck, bl->f_sr);
+    bl->f_sr = 0;
     bl = bl->f_next;
     }
     }
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba568 = ck->f_srep; rt_borrow_read(_ba568); __rc = o_f_check_sal_live_only(env, _ba568); rt_unborrow(_ba568); __rc; });
+    struct o_s_check_SalIAS* sold2 = ck->f_srep;
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba568 = sold2; rt_borrow_read(_ba568); __rc = o_f_check_sal_live_only(ck, env, _ba568); rt_unborrow(_ba568); __rc; });
+    o_f_check_sal_release(ck, sold2);
     o_f_check_borr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba569 = bpre; rt_borrow_read(_ba569); __rc = o_f_check_ll_clone(_ba569); rt_unborrow(_ba569); __rc; }));
     o_f_check_vpr_restore(env, vhead);
     if ((post != 0)) {
@@ -16674,7 +16720,7 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     o_f_check_diag(ck, rt_str_lit("check"), rt_str_lit("break/continue outside loop"));
     } else     if ((ck->f_loops != 0)) {
     struct o_s_check_SnapL* sn = o_f_check_sncons(o_f_check_borr_save(env), ck->f_loops->f_brk);
-    sn->f_sr = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba573 = ck->f_srep; rt_borrow_read(_ba573); __rc = o_f_check_sal_clone(_ba573); rt_unborrow(_ba573); __rc; });
+    sn->f_sr = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba573 = ck->f_srep; rt_borrow_read(_ba573); __rc = o_f_check_sal_clone(ck, _ba573); rt_unborrow(_ba573); __rc; });
     sn->f_vp = o_f_check_vpr_save(env);
     ck->f_loops->f_brk = sn;
     }
@@ -16682,7 +16728,7 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     o_f_check_diag(ck, rt_str_lit("check"), rt_str_lit("break/continue outside loop"));
     } else     if ((ck->f_loops != 0)) {
     struct o_s_check_SnapL* sn = o_f_check_sncons(o_f_check_borr_save(env), ck->f_loops->f_cont);
-    sn->f_sr = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba574 = ck->f_srep; rt_borrow_read(_ba574); __rc = o_f_check_sal_clone(_ba574); rt_unborrow(_ba574); __rc; });
+    sn->f_sr = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba574 = ck->f_srep; rt_borrow_read(_ba574); __rc = o_f_check_sal_clone(ck, _ba574); rt_unborrow(_ba574); __rc; });
     sn->f_vp = o_f_check_vpr_save(env);
     ck->f_loops->f_cont = sn;
     }
@@ -17826,13 +17872,14 @@ void o_f_check_sel_stmt(struct o_s_check_Ck* ck, struct o_s_parser_NList* arms, 
     int64_t tmo = 0LL;
     struct o_s_check_LL* bpre = o_f_check_borr_save(env);
     struct o_s_check_LL* vpre = o_f_check_vpr_save(env);
-    struct o_s_check_SalIAS* spre = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba785 = ck->f_srep; rt_borrow_read(_ba785); __rc = o_f_check_sal_clone(_ba785); rt_unborrow(_ba785); __rc; });
+    struct o_s_check_SalIAS* spre = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba785 = ck->f_srep; rt_borrow_read(_ba785); __rc = o_f_check_sal_clone(ck, _ba785); rt_unborrow(_ba785); __rc; });
     struct o_s_check_BArmSt* bst = 0;
     struct o_s_parser_NList* l = arms;
     while ((l != 0)) {
     o_f_check_borr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba786 = bpre; rt_borrow_read(_ba786); __rc = o_f_check_ll_clone(_ba786); rt_unborrow(_ba786); __rc; }));
     o_f_check_vpr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba787 = vpre; rt_borrow_read(_ba787); __rc = o_f_check_ll_clone(_ba787); rt_unborrow(_ba787); __rc; }));
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba788 = spre; rt_borrow_read(_ba788); __rc = o_f_check_sal_clone(_ba788); rt_unborrow(_ba788); __rc; });
+    o_f_check_sal_release(ck, ck->f_srep);
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba788 = spre; rt_borrow_read(_ba788); __rc = o_f_check_sal_clone(ck, _ba788); rt_unborrow(_ba788); __rc; });
     o_f_check_env_push(env);
     ({ struct o_en_parser_Node* _ms = l->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body; struct o_en_parser_Node* ms = (*_ms).u.v47.f_ms; OxlStr bind = (*_ms).u.v47.f_bind; struct o_en_parser_Node* ch = (*_ms).u.v47.f_ch; OxlStr kind = (*_ms).u.v47.f_kind;     if ((rt_streq(kind, rt_str_lit("recv")))) {
     if ((ch == 0)) {
@@ -17885,7 +17932,7 @@ void o_f_check_sel_stmt(struct o_s_check_Ck* ck, struct o_s_parser_NList* arms, 
     struct o_s_check_BArmSt* bc = ({ struct o_s_check_BArmSt *_nb = rt_alloc_own(sizeof(struct o_s_check_BArmSt)); __builtin_memset(_nb, 0, sizeof(struct o_s_check_BArmSt)); _nb; });
     bc->f_st = o_f_check_borr_save(env);
     bc->f_vp = o_f_check_vpr_save(env);
-    bc->f_sr = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba792 = ck->f_srep; rt_borrow_read(_ba792); __rc = o_f_check_sal_clone(_ba792); rt_unborrow(_ba792); __rc; });
+    bc->f_sr = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba792 = ck->f_srep; rt_borrow_read(_ba792); __rc = o_f_check_sal_clone(ck, _ba792); rt_unborrow(_ba792); __rc; });
     ({ struct o_en_parser_Node* _ms = l->f_v; if ((*_ms).tag == 47) { struct o_en_parser_Node* body = (*_ms).u.v47.f_body;     bc->f_ft = 0LL;
     if (({ int __rc; struct o_en_parser_Node* _ba793 = body; rt_borrow_read(_ba793); __rc = o_f_check_node_ft(_ba793); rt_unborrow(_ba793); __rc; })) {
     bc->f_ft = 1LL;
@@ -17896,13 +17943,17 @@ void o_f_check_sel_stmt(struct o_s_check_Ck* ck, struct o_s_parser_NList* arms, 
     bst = bc;
     l = l->f_next;
     }
+    o_f_check_sal_release(ck, spre);
     spre = 0;
     o_f_check_borr_clear_all(env);
+    o_f_check_sal_release(ck, ck->f_srep);
     ck->f_srep = 0;
     int64_t vseen = 0LL;
     while ((bst != 0)) {
     ({ struct o_s_check_LL* _ba794 = bst->f_st; rt_borrow_read(_ba794); o_f_check_borr_union(ck, env, _ba794); rt_unborrow(_ba794); });
-    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba795 = bst->f_sr; rt_borrow_read(_ba795); __rc = o_f_check_sal_absorb_to(ck->f_srep, _ba795); rt_unborrow(_ba795); __rc; });
+    ck->f_srep = ({ struct o_s_check_SalIAS* __rc; struct o_s_check_SalIAS* _ba795 = bst->f_sr; rt_borrow_read(_ba795); __rc = o_f_check_sal_absorb_to(ck, ck->f_srep, _ba795); rt_unborrow(_ba795); __rc; });
+    o_f_check_sal_release(ck, bst->f_sr);
+    bst->f_sr = 0;
     if ((bst->f_ft == 1LL)) {
     if ((vseen == 0LL)) {
     o_f_check_vpr_restore(env, ({ struct o_s_check_LL* __rc; struct o_s_check_LL* _ba796 = bst->f_vp; rt_borrow_read(_ba796); __rc = o_f_check_ll_clone(_ba796); rt_unborrow(_ba796); __rc; }));
@@ -20578,6 +20629,7 @@ struct o_s_check_Ck* o_f_check_ck_new(void) {
     ck->f_loops = 0;
     ck->f_srep = 0;
     ck->f_sgid = 0LL;
+    ck->f_salfree = 0;
     ck->f_sites = ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_collections_map_new }; ((struct o_s_collections_Map* (*)(void*))_fv.fp)(_fv.env); });
     ck->f_nerr = 0LL;
     ck->f_usev = rt_mkslice(0LL, sizeof(struct o_s_check_UseRec));

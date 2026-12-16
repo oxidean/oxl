@@ -146,6 +146,44 @@ jobs:
             cmp "natobj/natobj-ubuntu-latest/$f" "natobj/natobj-macos-latest/$f" || exit 1
           done
 
+  # bench — cross-language perf report (WI-0051/ADR-0036). Runs the
+  # core-8 corpus across oxl-c/oxl-native/go/rust, byte-equal-verified,
+  # uploads the results JSON + renders the table into the step summary.
+  # Report-only: never gates a merge — WI-0052 sets floors once runner
+  # variance is measured. Runner-image go/rustc; versions recorded in
+  # the results header.
+  bench:
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: system deps (linux)
+        run: sudo apt-get update && sudo apt-get install -y sqlite3 libsqlite3-dev
+      - name: build stage-0 seed
+        run: bash scripts/stage0.sh
+      - name: toolchains
+        run: |
+          go version || true
+          rustc --version || true
+          ./target/oxl version
+      - name: run core-8 bench
+        run: OXL="$PWD/target/oxl" bash bench/run.sh
+      - name: render table
+        if: always()
+        run: |
+          latest=$(ls -t bench/results/*.md | head -1)
+          cat "$latest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-results
+          path: bench/results/*.json
+          if-no-files-found: warn
+          retention-days: 14
+
   # vsix packaging smoke — the release `editors` job runs `vsce package`,
   # which validates @types/vscode <= engines.vscode; nothing else exercised
   # it, so a dependabot types bump only surfaced at release (#381). Runs the

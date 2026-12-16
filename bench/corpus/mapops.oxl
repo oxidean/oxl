@@ -1,0 +1,29 @@
+package main
+
+import "std/collections"
+
+// Map set/get/del over string keys — hashing + bucket growth.
+fn main() {
+    n := 200000
+    m := collections.map_new()
+    i := 0
+    for i < n {
+        collections.map_set(m, "k" + itoa(i), i)
+        i = i + 1
+    }
+    hits := 0
+    i = 0
+    for i < n {
+        [v, e] = collections.map_get(m, "k" + itoa(i))
+        if e == nil && v == i {
+            hits = hits + 1
+        }
+        i = i + 1
+    }
+    i = 0
+    for i < n / 2 {
+        collections.map_del(m, "k" + itoa(i))
+        i = i + 1
+    }
+    println("hits=" + itoa(hits) + " left=" + itoa(collections.map_len(m)))
+}

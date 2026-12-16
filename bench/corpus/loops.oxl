@@ -1,0 +1,17 @@
+package main
+
+// Mixed int/float arithmetic loop — pure ALU throughput.
+// acc = sum(i*3+1) and facc = sum(i*0.5) — halves are exact in
+// binary FP so all three languages agree bit-for-bit.
+fn main() {
+    n := 2000000
+    acc := 0
+    facc := itof(0)
+    i := 0
+    for i < n {
+        acc = acc + i*3 + 1
+        facc = facc + itof(i) * 0.5
+        i = i + 1
+    }
+    println("sum=" + itoa(acc) + " fsum=" + itoa(ftoi(facc)))
+}

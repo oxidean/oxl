@@ -6320,6 +6320,10 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
             if args != nil {
                 diag(ck, "check", "`" + qn + "` takes no arguments")
             }
+            // the result observes/parents off tls_scope; an implicit
+            // iteration scope would change that observation, so the
+            // effect lattice treats this as scope-sensitive (bit 4)
+            geff_mark(ck, ck.cur_fn, 4)
             return tk(ck, k_scope())
         }
         if qn == "is_root" {
@@ -8839,6 +8843,9 @@ fn lscope_ceff_bad(ck: ref Ck, caller: str, file: str, f: ref parser.Node) -> in
     if (bits & 2) != 0 && (ce.args & 1) != 0 {
         return 1
     }
+    if (bits & 4) != 0 {
+        return 1
+    }
     return 0
 }
 
@@ -8910,6 +8917,10 @@ fn lscope_eff_walk(ck: ref Ck, caller: str, file: str, n: ref parser.Node) -> in
             return lscope_eff_list(ck, caller, file, fields)
         }
         parser.Node.Call{f, args} => {
+            cn := callee_name(f)
+            if cn == "curscope" || cn == "mkscope" {
+                return 1
+            }
             if lscope_ceff_bad(ck, caller, file, f) == 1 {
                 return 1
             }
@@ -10008,6 +10019,9 @@ fn geff_fixpoint(ck: mut Ck) {
                     if (ce.args & 2) != 0 {
                         add = add | 2
                     }
+                }
+                if (bits & 4) != 0 {
+                    add = add | 4
                 }
                 have := geff_bits(ck, ce.caller)
                 if (add & have) != add {

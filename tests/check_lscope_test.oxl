@@ -208,6 +208,14 @@ fn test_lscope_global_container() {
     expect1("globalcontainer.oxl", 0, "callee write through a file-scope container bails")
 }
 
+fn test_lscope_curscope() {
+    expect1("curscope.oxl", 0, "curscope observation bails")
+}
+
+fn test_lscope_curscope_callee() {
+    expect1("curscopecallee.oxl", 0, "callee curscope observation bails")
+}
+
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
     testing.expect(strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap: implicit enter emitted")

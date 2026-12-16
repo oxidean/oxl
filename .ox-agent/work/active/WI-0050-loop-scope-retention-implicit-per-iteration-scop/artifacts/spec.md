@@ -202,6 +202,9 @@ leaving them as permanent gaps:
   through writable parameter storage propagate transitively; opaque,
   dynamic, extern, or unresolved callees fail closed. Loop verdicts are
   rechecked after the fixpoint and cleared when an effect is possible.
+  `curscope`/`mkscope` observations propagate through the same lattice
+  because an implicit boundary would otherwise change source-visible
+  scope identity and named-scope parentage.
 - Implicit iteration scopes are runtime-marked through
   `rt_scope_enter_iter`. Task creation walks past only those implicit
   scopes when no explicit owner was requested, preserving the

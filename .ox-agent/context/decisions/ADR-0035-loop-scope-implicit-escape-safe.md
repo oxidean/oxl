@@ -84,9 +84,12 @@ implementation:
   storage, and exact static call edges. Unknown, dynamic, extern, or
   otherwise unresolvable callees are opaque and fail closed. After the
   fixpoint, loop verdicts whose callees may retain iteration data in
-  file-scope storage are cleared. This narrows the earlier blanket
-  call-arg assumption without weakening it: unanalyzable effects still
-  bail rather than trust the callee.
+  file-scope storage are cleared. Scope-observing builtins
+  (`curscope`/`mkscope`) are a separate transitive effect and also
+  bail, since an implicit boundary would change the observed parent or
+  current scope. This narrows the earlier blanket call-arg assumption
+  without weakening it: unanalyzable effects still bail rather than
+  trust the callee.
 - **Spawn ownership is explicit-scope based.** Implicit iteration
   scopes enter through `rt_scope_enter_iter` and carry an implicit
   marker. Task creation walks past only those transient scopes, so a

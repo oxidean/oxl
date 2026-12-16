@@ -104,8 +104,25 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
     /* several tasks can share one scope arena — the bump must be an
      * atomic claim or two allocs can land on the same offset */
     int64_t off = -1;
-    if (!own && s && s->arena_buf && s->arena_off + total <= s->arena_cap)
-        off = __sync_fetch_and_add(&s->arena_off, total);
+    if (!own && s) {
+        if (!__atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE)) {
+            /* lazy arena: rt_scope_enter leaves arena_buf NULL so a
+             * scope that never allocates costs no ARENA_CAP malloc —
+             * implicit per-iteration wraps (WI-0050) can run ~10^6
+             * enter/leave pairs around scalar loops. The first alloc
+             * claims it under s->mu — the lock the heap-list path
+             * already takes; join waits on pending, so teardown can't
+             * free the struct while an alloc is inside this scope. */
+            oxl_mu_lock(&s->mu);
+            if (!s->arena_buf) {
+                s->arena_buf = xmalloc(ARENA_CAP);
+                s->arena_cap = ARENA_CAP;
+            }
+            oxl_mu_unlock(&s->mu);
+        }
+        if (s->arena_off + total <= s->arena_cap)
+            off = __sync_fetch_and_add(&s->arena_off, total);
+    }
     if (off >= 0 && off + total <= s->arena_cap) {
         h = (ObjHdr *)(s->arena_buf + off);
         h->arena = 1;
@@ -177,8 +194,7 @@ void rt_scope_enter(RtScope *s) {
     s->parent = tls_scope;
     oxl_mu_init(&s->mu, NULL);
     oxl_cv_init(&s->cv, NULL);
-    s->arena_buf = xmalloc(ARENA_CAP);
-    s->arena_cap = ARENA_CAP;
+    /* arena_buf stays NULL — alloc_in mallocs it on first use. */
     s->owner = tls_task;
     if (s->parent) {
         /* link into the parent's descendant list so rt_trap can cancel

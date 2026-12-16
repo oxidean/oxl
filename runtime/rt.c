@@ -119,7 +119,7 @@ static void rt_stats_dump(void) {
 }
 static void rt_stats_arm(void) {
     static int armed;
-    if (!armed) { armed = 1; atexit(rt_stats_dump); }
+    if (__sync_bool_compare_and_swap(&armed, 0, 1)) atexit(rt_stats_dump);
 }
 #endif
 
@@ -1360,7 +1360,7 @@ static void scope_heap_free(RtScope *s) {
         ObjHdr *n = h->hnext;
         free(h);
 #ifdef OXL_RT_STATS
-        rt_stats_bulk_n++;
+        __sync_fetch_and_add(&rt_stats_bulk_n, 1);
 #endif
         h = n;
     }

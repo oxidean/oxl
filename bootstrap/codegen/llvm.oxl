@@ -3270,9 +3270,34 @@ fn ls(g: mut G, s: ref parser.Node) {
             lt(g, "br i1 " + c + ", label %" + bd + ", label %" + en)
             llb(g, bd)
             g.loops = push(g.loops, GLab{c: h, b: en, d: len(g.sopen)})
+            iw := -1
+            iwsp := ""
+            if gfor_wrap(g, body) == 1 {
+                if g.inframe == 1 {
+                    iw = len(g.sdecls)
+                    g.sdecls = push(g.sdecls, "sc" + itoa(iw))
+                    iwa := lfscope_addr(g, iw)
+                    lcallrtv(g, "rt_scope_enter", "ptr " + iwa)
+                } else {
+                    iw = g.scopen
+                    g.scopen = g.scopen + 1
+                    iwsp = lscope_alloc(g, iw)
+                    lcallrtv(g, "rt_scope_enter", "ptr " + iwsp)
+                }
+                g.sopen = push(g.sopen, iw)
+            }
             lenv_push(g)
             lblk(g, body)
             lenv_pop(g)
+            if iw >= 0 {
+                if g.inframe == 1 {
+                    gpop_sopen(g)
+                    lfscope_close(g, iw)
+                } else {
+                    lpop_sopen(g)
+                    lcallrtv(g, "rt_scope_leave", "ptr " + iwsp)
+                }
+            }
             g.loops = g.loops[0:len(g.loops) - 1]
             lfin(g, h)
             llb(g, en)

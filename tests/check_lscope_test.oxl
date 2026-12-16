@@ -143,3 +143,27 @@ fn test_lscope_ret_scalar() {
 fn test_lscope_closure() {
     expect1("closurebail.oxl", 0, "closure capture bails")
 }
+
+fn test_lscope_call_mut() {
+    expect1("callbail.oxl", 0, "mut-handle call arg bails")
+}
+
+fn test_lscope_alias() {
+    expect1("alias.oxl", 0, "mut borrow alias bails")
+}
+
+fn test_lscope_read_call() {
+    expect1("readcall.oxl", 1, "immutable outer read wraps")
+}
+
+fn test_lscope_view_alias() {
+    expect1("viewalias.oxl", 0, "reslice view into outer bails")
+}
+
+fn test_lscope_frame_ctx() {
+    expect1("framesusp.oxl", 1, "susp fn loop without susp ops wraps")
+}
+
+fn test_lscope_ret_call() {
+    expect1("retcall.oxl", 1, "scalar call results in ret still wrap")
+}

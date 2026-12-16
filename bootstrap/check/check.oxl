@@ -7502,6 +7502,47 @@ fn lscope_arms_ops(ck: mut Ck, arms: ref parser.NList) -> int {
 // could `e` evaluate to a plain scalar — JInt/JFloat literals, unops
 // over them, and names resolving to a non-arena type. Anything else
 // counts as arena-capable (fail-closed).
+// builtins returning a pure scalar that never allocate — safe in
+// ret expressions and skipped by the alloc heuristic. Every other
+// builtin (`itoa`, `substr`, `bufstr`, `str`, `cstr`, `readfile`,
+// `box`, `value_of`, `new`, `mkslice`, `mkbuf`, `mkchan`, `mkscope`,
+// `mkshared`, `sget`, `argv`, `sqlite_*`, `tdesc`, `tqual`,
+// `type_of`, `curscope`, io/side-effect fns) either returns arena
+// or can't be proven — stays non-scalar.
+fn lscope_scalar_builtin(n: str) -> int {
+    if n == "len" || n == "atoi" || n == "atof" || n == "ftoi" || n == "itof" || n == "byteat" || n == "argc" || n == "now" || n == "now_ms" || n == "find" || n == "htons" || n == "htonl" || n == "is_root" {
+        return 1
+    }
+    return 0
+}
+
+// is `e` a string literal — the one "scalar" expression whose `+`
+// concatenates into arena memory rather than arithmetic on a copy.
+// builtins that never retain their args — every write lands in
+// output, a transient slot, or the return value, so arena arg data
+// can't outlive the call. Stashing builtins stay off the list:
+// `push`/`send`/`try_send`/`mkscope`/`sjoin`/`sset`/`sadd`/`scas`
+// (data lands on a slice/chan/shared cell), `poke*`/`sqlite_*`
+// (arg is the destination), `box`/`value_of`/`new`/`mkshared`
+// (returned cell holds the arg), `set_*timo` (unknown C side).
+fn lscope_pure_builtin(n: str) -> int {
+    if n == "print" || n == "println" || n == "len" || n == "itoa" || n == "atoi" || n == "atof" || n == "ftoi" || n == "itof" || n == "ftoa" || n == "byteat" || n == "substr" || n == "find" || n == "argc" || n == "argv" || n == "now" || n == "now_ms" || n == "usleep" || n == "msleep" || n == "sleep" || n == "htons" || n == "htonl" || n == "exit" || n == "assert" || n == "readfile" || n == "writefile" || n == "cstr" || n == "str" || n == "type_of" || n == "is_root" || n == "mkbuf" || n == "bufstr" {
+        return 1
+    }
+    return 0
+}
+
+fn lscope_jstr(e: ref parser.Node) -> int {
+    match e {
+        parser.Node.JStr(_) => {
+            return 1
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
 fn lscope_scalar_expr(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
     if e == nil {
         return 1
@@ -7520,16 +7561,40 @@ fn lscope_scalar_expr(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
             }
             return 0
         }
+        parser.Node.JStr(_) => {
+            return 1
+        }
         parser.Node.Un{e} => {
             return lscope_scalar_expr(ck, env, e)
         }
-        parser.Node.Bin{op, l, r} => {
-            if op != "+" {
-                if lscope_scalar_expr(ck, env, l) == 1 && lscope_scalar_expr(ck, env, r) == 1 {
-                    return 1
+        parser.Node.Call{f, args} => {
+            match f {
+                parser.Node.Name{n} => {
+                    if lscope_scalar_builtin(n) == 1 {
+                        return 1
+                    }
+                    t := env_get(ck, env, n)
+                    if t >= 0 && ck.tyv[t].k == k_fn() {
+                        r := ck.tyv[t].r
+                        if r >= 0 && may_hold_arena(ck, r) == 0 {
+                            return 1
+                        }
+                    }
+                    return 0
+                }
+                _ => {
+                    return 0
                 }
             }
-            return 0
+        }
+        parser.Node.Bin{op, l, r} => {
+            if lscope_scalar_expr(ck, env, l) == 0 || lscope_scalar_expr(ck, env, r) == 0 {
+                return 0
+            }
+            if op == "+" && (lscope_jstr(l) == 1 || lscope_jstr(r) == 1) {
+                return 0
+            }
+            return 1
         }
         _ => {
             return 0
@@ -7547,6 +7612,30 @@ fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
     }
     match n {
         parser.Node.Call{f, args} => {
+            al := args
+            for al != nil {
+                if lscope_may_alloc(ck, env, al.v) == 1 {
+                    return 1
+                }
+                al = al.next
+            }
+            match f {
+                parser.Node.Name{n} => {
+                    if lscope_scalar_builtin(n) == 1 {
+                        return 0
+                    }
+                }
+                parser.Node.Field{obj} => {
+                    if lscope_may_alloc(ck, env, obj) == 1 {
+                        return 1
+                    }
+                }
+                _ => {
+                    if lscope_may_alloc(ck, env, f) == 1 {
+                        return 1
+                    }
+                }
+            }
             return 1
         }
         parser.Node.Lit{obj, fields} => {
@@ -7567,7 +7656,7 @@ fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
         }
         parser.Node.Bin{op, l, r} => {
             if op == "+" {
-                if lscope_scalar_expr(ck, env, l) == 0 || lscope_scalar_expr(ck, env, r) == 0 {
+                if lscope_scalar_expr(ck, env, l) == 0 || lscope_scalar_expr(ck, env, r) == 0 || lscope_jstr(l) == 1 || lscope_jstr(r) == 1 {
                     return 1
                 }
             }
@@ -7695,13 +7784,15 @@ fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
     }
 }
 
-// a write whose root name resolves outside the loop body to an
-// arena-capable type stores iteration-arena data into storage that
-// outlives the iteration — bail (trigger 1). Scalar writes to outer
-// names (counters, accumulators) are always safe.
-fn lscope_outer_write(ck: ref Ck, env: ref Env, bound: ref SList, target: ref parser.Node) -> int {
-    rn := taint_root(target)
+// root-name resolution shared by write and call-arg checks. A name
+// bound inside the body is safe unless it was bound to an alias of
+// outer arena-capable storage. Anything unresolved or arena-capable
+// outside bails (fail-closed).
+fn lscope_root_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, rn: str) -> int {
     if len(rn) == 0 {
+        return 0
+    }
+    if sl_has(alias, rn) {
         return 1
     }
     if sl_has(bound, rn) && env_get(ck, env, rn) < 0 {
@@ -7712,6 +7803,483 @@ fn lscope_outer_write(ck: ref Ck, env: ref Env, bound: ref SList, target: ref pa
         return 1
     }
     return 0
+}
+
+// call args and receivers: a callee can write iteration-arena data
+// into shared backing (slice elements, struct fields, map entries),
+// move `own`/`mut` handles, or queue values on a chan — all without
+// any Assign node. Only pure immutable scalars and strings are
+// provably read-through; everything else that resolves outside the
+// body bails (fail-closed).
+// the type an arg VALUE carries — `xs[i]` is the slice's element
+// type, `xs[lo:]` the slice again, `f(..)` the callee's return.
+// Element copies of scalars cannot smuggle the slice's backing, so
+// indexing unwraps `own`/`ref`/`mut` then `slice`/`str` to the
+// element. -1 = unresolvable (fields, casts, opaque calls) — the
+// caller bails on it. -2 = proven scalar (no ty handle needed —
+// interning one takes `mut Ck`, and `lscope_expr_bails` only holds
+// a ref).
+fn lscope_arg_ty(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
+    if e == nil {
+        return -1
+    }
+    match e {
+        parser.Node.Name{n} => {
+            return env_get(ck, env, n)
+        }
+        parser.Node.Index{obj} => {
+            t := lscope_arg_ty(ck, env, obj)
+            for t >= 0 && t < len(ck.tyv) && (ck.tyv[t].k == k_own() || ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
+                t = ck.tyv[t].i
+            }
+            if t >= 0 && t < len(ck.tyv) && ck.tyv[t].k == k_slice() {
+                return ck.tyv[t].i
+            }
+            if t >= 0 && t < len(ck.tyv) && ck.tyv[t].k == k_str() {
+                return -2
+            }
+            return -1
+        }
+        parser.Node.Slice{obj} => {
+            return lscope_arg_ty(ck, env, obj)
+        }
+        parser.Node.Call{f, args} => {
+            match f {
+                parser.Node.Name{n} => {
+                    if lscope_scalar_builtin(n) == 1 {
+                        return -2
+                    }
+                    t := env_get(ck, env, n)
+                    if t >= 0 && t < len(ck.tyv) && ck.tyv[t].k == k_fn() {
+                        return ck.tyv[t].r
+                    }
+                    return -1
+                }
+                _ => {
+                    return -1
+                }
+            }
+        }
+        parser.Node.JInt(_) => {
+            return -2
+        }
+        parser.Node.JFloat(_) => {
+            return -2
+        }
+        parser.Node.JStr(_) => {
+            return -2
+        }
+        parser.Node.Un{e} => {
+            return lscope_arg_ty(ck, env, e)
+        }
+        parser.Node.Bin{op, l, r} => {
+            if lscope_scalar_expr(ck, env, l) == 1 && lscope_scalar_expr(ck, env, r) == 1 && lscope_jstr(l) == 0 && lscope_jstr(r) == 0 {
+                return -2
+            }
+            return -1
+        }
+        _ => {
+            return -1
+        }
+    }
+}
+
+// can a callee write through `e` into storage that outlives the
+// iteration — slices, structs/enums, `own`/`mut`/`ref` handles,
+// chans, shared cells, ifaces, fn values. Scalars, `str`, `cstr`,
+// void are read-through only.
+fn lscope_container_ty(ck: ref Ck, t: int) -> int {
+    if t < 0 || t >= len(ck.tyv) {
+        return 1
+    }
+    k := ck.tyv[t].k
+    if k == k_int() || k == k_bool() || k == k_float() || k == k_byte() || k == k_str() || k == k_cstr() || k == k_void() {
+        return 0
+    }
+    return 1
+}
+
+// the call-arg contract (spec.md): an arena value passed as an
+// argument is assumed non-retained past the call, so data args —
+// scalar, `str`, loop-locals, unrooted temporaries — never bail.
+// What bails is a *container* rooted outside the loop: the callee
+// can write through it (`arr.push(x)`, `mark_use(ps, v)`), and
+// growth or element writes allocate in the active iteration scope
+// while the backing belongs to the caller's arena — a real escape,
+// not a contract assumption.
+fn lscope_callarg_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
+    rn := taint_root(e)
+    if len(rn) == 0 {
+        return 0
+    }
+    if sl_has(alias, rn) {
+        return 1
+    }
+    if sl_has(bound, rn) {
+        return 0
+    }
+    ty := lscope_arg_ty(ck, env, e)
+    if ty == -2 {
+        return 0
+    }
+    if ty < 0 {
+        ty = env_get(ck, env, rn)
+    }
+    if ty < 0 {
+        return 1
+    }
+    return lscope_container_ty(ck, ty)
+}
+
+// could `init` hand the bound name a view or handle into outer
+// arena-capable storage — slice re-slices, field/index reads of
+// slice headers, aggregate literals and variant ctors embedding
+// outer refs, and `own`/`mut` moves all share backing. Element
+// writes through the alias then land in storage that outlives the
+// iteration. `acc` carries aliases already collected, so sequential
+// chains like `let s = g.env` then `let e = s` propagate in one
+// source-ordered pass.
+fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, init: ref parser.Node) -> int {
+    if init == nil {
+        return 0
+    }
+    if lscope_root_bails(ck, env, bound, acc, taint_root(init)) == 1 {
+        return 1
+    }
+    match init {
+        parser.Node.Lit{obj, fields} => {
+            fl := fields
+            for fl != nil {
+                if lscope_alias_hit(ck, env, bound, acc, fl.v) == 1 {
+                    return 1
+                }
+                fl = fl.next
+            }
+            return 0
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_alias_hit(ck, env, bound, acc, val)
+        }
+        parser.Node.Call{f, args} => {
+            match f {
+                parser.Node.Field{obj} => {
+                    if lscope_root_bails(ck, env, bound, acc, taint_root(obj)) == 1 {
+                        return 1
+                    }
+                    if lscope_alias_hit(ck, env, bound, acc, obj) == 1 {
+                        return 1
+                    }
+                }
+                _ => {
+                }
+            }
+            al := args
+            for al != nil {
+                if lscope_alias_hit(ck, env, bound, acc, al.v) == 1 {
+                    return 1
+                }
+                al = al.next
+            }
+            return 0
+        }
+        parser.Node.As{e, ty} => {
+            return lscope_alias_hit(ck, env, bound, acc, e)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+// a write whose root name resolves outside the loop body to an
+// arena-capable type stores iteration-arena data into storage that
+// outlives the iteration — bail (trigger 1). Scalar writes to outer
+// names (counters, accumulators) are always safe.
+fn lscope_outer_write(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, target: ref parser.Node) -> int {
+    rn := taint_root(target)
+    if len(rn) == 0 {
+        return 1
+    }
+    return lscope_root_bails(ck, env, bound, alias, rn)
+}
+
+// calls can mutate or drain outer storage through `mut`/`own` args
+// and receivers — `env_push(g.env)`, `arr.push(x)`, `map_set(m,k,v)`
+// never appear as Assign nodes. Every call arg root and the method
+// receiver root get the same outer-arena check; nested calls are
+// walked through the generic expression recursion.
+fn lscope_expr_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
+    if e == nil {
+        return 0
+    }
+    match e {
+        parser.Node.Call{f, args} => {
+            safecall := 0
+            match f {
+                parser.Node.Field{obj} => {
+                    if lscope_callarg_bails(ck, env, bound, alias, obj) == 1 {
+                        return 1
+                    }
+                    if lscope_expr_bails(ck, env, bound, alias, obj) == 1 {
+                        return 1
+                    }
+                }
+                parser.Node.Name{n} => {
+                    if lscope_pure_builtin(n) == 1 {
+                        safecall = 1
+                    }
+                }
+                _ => {
+                    if lscope_expr_bails(ck, env, bound, alias, f) == 1 {
+                        return 1
+                    }
+                }
+            }
+            al := args
+            for al != nil {
+                if safecall == 0 && lscope_callarg_bails(ck, env, bound, alias, al.v) == 1 {
+                    return 1
+                }
+                if lscope_expr_bails(ck, env, bound, alias, al.v) == 1 {
+                    return 1
+                }
+                al = al.next
+            }
+            return 0
+        }
+        parser.Node.JInt(v) => {
+            return 0
+        }
+        parser.Node.JFloat(v) => {
+            return 0
+        }
+        parser.Node.JStr(v) => {
+            return 0
+        }
+        parser.Node.Name{n} => {
+            return 0
+        }
+        parser.Node.Ty{f0} => {
+            return 0
+        }
+        parser.Node.Bin{op, l, r} => {
+            if lscope_expr_bails(ck, env, bound, alias, l) == 1 {
+                return 1
+            }
+            return lscope_expr_bails(ck, env, bound, alias, r)
+        }
+        parser.Node.Un{op, e} => {
+            return lscope_expr_bails(ck, env, bound, alias, e)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_expr_bails(ck, env, bound, alias, obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_expr_bails(ck, env, bound, alias, obj) == 1 {
+                return 1
+            }
+            return lscope_expr_bails(ck, env, bound, alias, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_expr_bails(ck, env, bound, alias, obj) == 1 {
+                return 1
+            }
+            if lscope_expr_bails(ck, env, bound, alias, lo) == 1 {
+                return 1
+            }
+            return lscope_expr_bails(ck, env, bound, alias, hi)
+        }
+        parser.Node.As{e, ty} => {
+            return lscope_expr_bails(ck, env, bound, alias, e)
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_expr_bails(ck, env, bound, alias, val)
+        }
+        parser.Node.Lit{obj, fields} => {
+            fl := fields
+            for fl != nil {
+                if lscope_expr_bails(ck, env, bound, alias, fl.v) == 1 {
+                    return 1
+                }
+                fl = fl.next
+            }
+            return 0
+        }
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                if lscope_expr_bails(ck, env, bound, alias, l.v) == 1 {
+                    return 1
+                }
+                l = l.next
+            }
+            return 0
+        }
+        parser.Node.Closure{params, body} => {
+            return 0
+        }
+        parser.Node.Match{e, arms} => {
+            if lscope_expr_bails(ck, env, bound, alias, e) == 1 {
+                return 1
+            }
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        if lscope_stmts_bail(ck, env, bound, alias, body) != 0 {
+                            return 1
+                        }
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return 0
+        }
+        _ => {
+            return 1
+        }
+    }
+}
+
+// locals bound to an alias of outer arena-capable storage — `let e
+// = g.env`, `x = m[k]`, `[a, b] = f(outer)`, or a match payload
+// binding over an outer subject. Mutation through the alias escapes
+// exactly like a direct outer write, so the call-arg and assign
+// checks treat these names as outer.
+fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node, acc: own SList) -> own SList {
+    if n == nil {
+        return acc
+    }
+    match n {
+        parser.Node.List{items} => {
+            l := items
+            for l != nil {
+                acc = lscope_aliases(ck, env, bound, l.v, acc)
+                l = l.next
+            }
+            return acc
+        }
+        parser.Node.Let{name, init} => {
+            if lscope_alias_hit(ck, env, bound, acc, init) == 1 {
+                acc = scons(name, acc)
+            }
+            return acc
+        }
+        parser.Node.Bind{name, init} => {
+            if lscope_alias_hit(ck, env, bound, acc, init) == 1 {
+                acc = scons(name, acc)
+            }
+            return acc
+        }
+        parser.Node.Let2{names, call} => {
+            hit := 0
+            match call {
+                parser.Node.Call{f, args} => {
+                    al := args
+                    for al != nil {
+                        if lscope_alias_hit(ck, env, bound, acc, al.v) == 1 {
+                            hit = 1
+                        }
+                        al = al.next
+                    }
+                    match f {
+                        parser.Node.Field{obj} => {
+                            if lscope_alias_hit(ck, env, bound, acc, obj) == 1 {
+                                hit = 1
+                            }
+                        }
+                        _ => {
+                        }
+                    }
+                }
+                _ => {
+                }
+            }
+            if hit == 1 {
+                i := find(names, ",")
+                if i >= 0 {
+                    acc = scons(substr(names, 0, i), acc)
+                    acc = scons(substr(names, i + 1, len(names)), acc)
+                } else {
+                    acc = scons(names, acc)
+                }
+            }
+            return acc
+        }
+        parser.Node.Assign{target, val} => {
+            rn := taint_root(target)
+            if len(rn) > 0 && sl_has(bound, rn) && lscope_alias_hit(ck, env, bound, acc, val) == 1 {
+                acc = scons(rn, acc)
+            }
+            return acc
+        }
+        parser.Node.Scope{body} => {
+            return lscope_aliases(ck, env, bound, body, acc)
+        }
+        parser.Node.Unsafe{body} => {
+            return lscope_aliases(ck, env, bound, body, acc)
+        }
+        parser.Node.If{then, els} => {
+            acc = lscope_aliases(ck, env, bound, then, acc)
+            return lscope_aliases(ck, env, bound, els, acc)
+        }
+        parser.Node.For{body} => {
+            return lscope_aliases(ck, env, bound, body, acc)
+        }
+        parser.Node.Match{e, arms} => {
+            subj_alias := lscope_alias_hit(ck, env, bound, acc, e)
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{pat, body} => {
+                        if subj_alias == 1 {
+                            match pat {
+                                parser.Node.Pat{binds} => {
+                                    bl := binds
+                                    for bl != nil {
+                                        match bl.v {
+                                            parser.Node.PatBind{name} => {
+                                                acc = scons(name, acc)
+                                            }
+                                            _ => {
+                                            }
+                                        }
+                                        bl = bl.next
+                                    }
+                                }
+                                _ => {
+                                }
+                            }
+                        }
+                        acc = lscope_aliases(ck, env, bound, body, acc)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return acc
+        }
+        parser.Node.Select{arms} => {
+            al := arms
+            for al != nil {
+                match al.v {
+                    parser.Node.SArm{body} => {
+                        acc = lscope_aliases(ck, env, bound, body, acc)
+                    }
+                    _ => {
+                    }
+                }
+                al = al.next
+            }
+            return acc
+        }
+        _ => {
+            return acc
+        }
+    }
 }
 
 // an early exit whose carried value is arena-capable lets iteration
@@ -7729,7 +8297,7 @@ fn lscope_ret_bails(ck: ref Ck, env: ref Env, vals: ref parser.NList) -> int {
 
 // the escape walk — 0 when the body is scope-safe, else a bail
 // reason code for the OXL_LOOP_SCOPES dump.
-fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node) -> int {
+fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, n: ref parser.Node) -> int {
     if n == nil {
         return 0
     }
@@ -7737,7 +8305,7 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.N
         parser.Node.List{items} => {
             l := items
             for l != nil {
-                r := lscope_stmts_bail(ck, env, bound, l.v)
+                r := lscope_stmts_bail(ck, env, bound, alias, l.v)
                 if r != 0 {
                     return r
                 }
@@ -7746,13 +8314,40 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.N
             return 0
         }
         parser.Node.Scope{body} => {
-            return lscope_stmts_bail(ck, env, bound, body)
+            return lscope_stmts_bail(ck, env, bound, alias, body)
         }
         parser.Node.Unsafe{body} => {
-            return lscope_stmts_bail(ck, env, bound, body)
+            return lscope_stmts_bail(ck, env, bound, alias, body)
         }
         parser.Node.Assign{target, val} => {
-            if lscope_outer_write(ck, env, bound, target) == 1 {
+            if lscope_outer_write(ck, env, bound, alias, target) == 1 {
+                return 1
+            }
+            if lscope_expr_bails(ck, env, bound, alias, val) == 1 {
+                return 1
+            }
+            return 0
+        }
+        parser.Node.ExprStmt{e} => {
+            if lscope_expr_bails(ck, env, bound, alias, e) == 1 {
+                return 1
+            }
+            return 0
+        }
+        parser.Node.Let{name, ty, init} => {
+            if lscope_expr_bails(ck, env, bound, alias, init) == 1 {
+                return 1
+            }
+            return 0
+        }
+        parser.Node.Bind{name, init} => {
+            if lscope_expr_bails(ck, env, bound, alias, init) == 1 {
+                return 1
+            }
+            return 0
+        }
+        parser.Node.Let2{names, call} => {
+            if lscope_expr_bails(ck, env, bound, alias, call) == 1 {
                 return 1
             }
             return 0
@@ -7761,24 +8356,40 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.N
             if lscope_ret_bails(ck, env, vals) == 1 {
                 return 2
             }
+            vl := vals
+            for vl != nil {
+                if lscope_expr_bails(ck, env, bound, alias, vl.v) == 1 {
+                    return 1
+                }
+                vl = vl.next
+            }
             return 0
         }
-        parser.Node.If{then, els} => {
-            r := lscope_stmts_bail(ck, env, bound, then)
+        parser.Node.If{cond, then, els} => {
+            if lscope_expr_bails(ck, env, bound, alias, cond) == 1 {
+                return 1
+            }
+            r := lscope_stmts_bail(ck, env, bound, alias, then)
             if r != 0 {
                 return r
             }
-            return lscope_stmts_bail(ck, env, bound, els)
+            return lscope_stmts_bail(ck, env, bound, alias, els)
         }
-        parser.Node.For{body} => {
-            return lscope_stmts_bail(ck, env, bound, body)
+        parser.Node.For{cond, body} => {
+            if lscope_expr_bails(ck, env, bound, alias, cond) == 1 {
+                return 1
+            }
+            return lscope_stmts_bail(ck, env, bound, alias, body)
         }
-        parser.Node.Match{arms} => {
+        parser.Node.Match{e, arms} => {
+            if lscope_expr_bails(ck, env, bound, alias, e) == 1 {
+                return 1
+            }
             am := arms
             for am != nil {
                 match am.v {
                     parser.Node.MArm{body} => {
-                        r := lscope_stmts_bail(ck, env, bound, body)
+                        r := lscope_stmts_bail(ck, env, bound, alias, body)
                         if r != 0 {
                             return r
                         }
@@ -7839,7 +8450,8 @@ fn for_scope_verdict(ck: mut Ck, body: ref parser.Node, env: ref Env) -> int {
         return 2
     }
     bound := lscope_binds(body, nil)
-    if lscope_stmts_bail(ck, env, bound, body) == 0 {
+    alias := lscope_aliases(ck, env, bound, body, nil)
+    if lscope_stmts_bail(ck, env, bound, alias, body) == 0 {
         return 1
     }
     return 0
@@ -8266,13 +8878,14 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 }
             }
             if len(rt_getenv("OXL_LOOP_SCOPES")) > 0 {
-                lsr := lscope_bail_reason(lscope_stmts_bail(ck, env, lscope_binds(body, nil), body))
+                lsb := lscope_binds(body, nil)
+                lsr := lscope_bail_reason(lscope_stmts_bail(ck, env, lsb, lscope_aliases(ck, env, lsb, body, nil), body))
                 if lsv == 1 {
                     lsr = "wrap"
                 } else if lsv == 2 {
                     lsr = "no-alloc"
                 }
-                println("lscope " + ck.cur_file + " verdict=" + lscope_verdict_name(lsv) + " " + lsr)
+                println("lscope " + ck.cur_file + " " + ck.cur_fn + " @" + itoa(parser.nlo(cond)) + " verdict=" + lscope_verdict_name(lsv) + " " + lsr)
             }
         }
         parser.Node.Break => {

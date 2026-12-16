@@ -1,0 +1,13 @@
+package main
+
+fn main() {
+    xs := mkslice(str, 4)
+    xs[0] = "a"
+    i := 0
+    for i < 3 {
+        s := xs[1:]
+        s[0] = "v" + itoa(i)
+        i = i + 1
+    }
+    println(xs[1])
+}

@@ -10,6 +10,8 @@ import "oxl/bootstrap/parser"
 
 import "std/collections"
 
+extern fn rt_getenv(name: str) -> str
+
 // ---------- ty helpers ----------
 fn ltyi(ck: ref check.Ck, t: int) -> int {
     if t < 0 || t >= len(ck.tyv) {
@@ -5106,6 +5108,9 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             if lx.f.susp == 1 && len(lx.lsd) > 0 {
                 lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
             }
+            if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
+                lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
+            }
             if lx.cur >= 0 {
                 o2 := lop(k_bra())
                 o2.aux = lx.brk
@@ -5117,6 +5122,9 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
         parser.Node.Continue => {
             if lx.f.susp == 1 && len(lx.lsd) > 0 {
                 lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
+            }
+            if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
+                lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
             }
             if lx.cur >= 0 {
                 o3 := lop(k_bra())
@@ -5168,6 +5176,9 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             if lx.f.susp == 1 {
                 lsusp_ret(lx, vals)
                 return
+            }
+            if len(lx.islots) > 0 {
+                lisl_drain(lx, 0)
             }
             // defers drain BEFORE return operands evaluate (b5) —
             // record where operand lowering begins (aux packs
@@ -5400,6 +5411,59 @@ fn lstmt_if(lx: mut L, cond: ref parser.Node, then: ref parser.Node, els: ref pa
     }
 }
 
+// implicit per-iteration scope verdict — same NList.lsc carrier the
+// C lane reads (check.oxl for_scope_verdict); native cannot import
+// codegen so it re-reads the field. Plain fns keep the RtScope in a
+// stack slot; susp fns get a frame slot via lscope_open.
+fn lfor_wrap(lx: mut L, body: ref parser.Node) -> int {
+    if lx.noisc == 1 {
+        return 0
+    }
+    w := 0
+    match body {
+        parser.Node.List{items} => {
+            if items != nil && items.lsc == 1 {
+                w = 1
+            }
+        }
+        _ => {
+        }
+    }
+    return w
+}
+
+// plain-fn iteration scope: stack slot + enter/leave calls. `islots`
+// tracks the open slots innermost-last — break/continue leave the
+// top only, ret drains all.
+fn lisl_open(lx: mut L) -> int {
+    s := lnewslot(lx, rt_scope_max())
+    a := lslotaddr(lx, s)
+    lrt(lx, "rt_scope_enter", push(mkslice(int, 0), a), 0)
+    lx.islots = push(lx.islots, s)
+    return s
+}
+
+fn lisl_leave(lx: mut L, s: int) {
+    a := lslotaddr(lx, s)
+    lrt(lx, "rt_scope_leave", push(mkslice(int, 0), a), 0)
+}
+
+fn lisl_pop(lx: mut L) {
+    n := len(lx.islots)
+    if n == 0 {
+        return
+    }
+    lx.islots = lx.islots[0:n - 1]
+}
+
+fn lisl_drain(lx: mut L, from: int) {
+    j := len(lx.islots) - 1
+    for j >= from {
+        lisl_leave(lx, lx.islots[j])
+        j = j - 1
+    }
+}
+
 fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
     cb := lnewb(lx)
     bb := lnewb(lx)
@@ -5433,9 +5497,32 @@ fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
     if lx.f.susp == 1 {
         lx.lsd = push(lx.lsd, len(lx.sopen))
     }
+    iws := -1
+    iwo := -1
+    if lfor_wrap(lx, body) == 1 {
+        if lx.f.susp == 1 {
+            iwo = lscope_open(lx)
+        } else {
+            iws = lisl_open(lx)
+        }
+    }
+    lx.iloops = push(lx.iloops, iws)
     lpush(lx)
     lstmt(lx, body)
     lpop(lx)
+    lx.iloops = lx.iloops[0:len(lx.iloops) - 1]
+    if iwo >= 0 {
+        lscope_pop_open(lx)
+        if lx.cur >= 0 {
+            lscope_close(lx, iwo)
+        }
+    }
+    if iws >= 0 {
+        lisl_pop(lx)
+        if lx.cur >= 0 {
+            lisl_leave(lx, iws)
+        }
+    }
     if lx.f.susp == 1 {
         lx.lsd = lx.lsd[0:len(lx.lsd) - 1]
     }
@@ -6331,6 +6418,12 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
     lx.sblk = mkslice(int, 0)
     lx.sopen = mkslice(int, 0)
     lx.lsd = mkslice(int, 0)
+    lx.islots = mkslice(int, 0)
+    lx.iloops = mkslice(int, 0)
+    lx.noisc = 0
+    if len(rt_getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        lx.noisc = 1
+    }
     lx.last2 = -1
     lx.drop_done = collections.map_new()
     lx.prog.globals = mkslice(LGlob, 0)

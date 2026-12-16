@@ -56,12 +56,63 @@ fixed for the common plain-fn case.
    `gdefers` unchanged (defer marks are fn-scoped).
 3. **Header placement**: condition/step/range expressions stay
    outside the boundary; header decls count as outer names.
-4. **`--no-implicit-scope` flag** (driver option): forces verdict
-   0 everywhere — kill-switch per spec.
+4. **Kill-switch** — landed as env `OXL_NO_IMPLICIT_SCOPE` (spec's
+   "or equivalent"), read once per `emit()` into `g.noisc`; forces
+   bail emission corpus-wide. The `--no-implicit-scope` driver flag
+   remains planned (needs plumbing through cmd/oxl -> emit()).
 5. Gate: hmac-style repro fixture — RSS ceiling vs explicit
    `scope {}` baseline (≤ ~390MB on the 300k-iter shape, vs 1360MB
    unscoped); bail fixtures byte-identical emitted C vs baseline;
    suite + fixpoint green.
+
+**P50.2 landed notes (implementation-time amendments)**
+
+- Emission: plain-ctx `Node.For` wraps on `body`'s `NList.lsc == 1`:
+  `{ RtScope _scN; rt_scope_enter(&_scN); <body>;
+  rt_scope_leave(&_scN); }`. `g.iscp` tracks open implicit scope
+  ids; `Ret` drains all open ids innermost-first (before `gdefers`,
+  so the iteration arena dies before fn-level defers run and before
+  the return expr evaluates), `Break`/`Continue` leave the top only.
+- Escape-walk refinement found by the first self-host gate (the
+  snapshot compiler segfaulted at 237 wrapped loops): the original
+  walk only covered `Assign` targets — calls mutating outer storage
+  through `mut`/`own` args and receivers (`env_push(g.env)`,
+  `arr.push(x)`, `map_set(m,k,v)`) escaped unchecked. The walk now
+  covers every expression: call args + method receivers bail on
+  `own`/`mut` handles to arena-capable storage (plain immutable
+  reads are safe — `expected mut T` proves a plain value can never
+  reach a `mut` param), and a source-ordered alias prepass marks
+  locals bound from `own`/`mut` sources (`let e = g.env`,
+  `[a,b] = f(outer)`, match binds over a `mut` subject) so writes
+  and calls through them bail too.
+- Fixtures: `callbail.oxl` (mut-arg call), `alias.oxl` (mut-borrow
+  alias), `readcall.oxl` (immutable outer read still wraps).
+
+- Fixtures: `callbail.oxl` (mut-arg call), `alias.oxl` (mut-borrow
+  alias), `readcall.oxl` (immutable outer read still wraps),
+  `viewalias.oxl` (`let s = xs[lo:]` view-write bails),
+  `retcall.oxl` (`return len(s)` wraps — scalar-call ret).
+- Two more escape classes found by the self-host gate
+  (tests__native_lir_test trapped on a false wrap): (a) call args
+  and method receivers whose *arg type* is a write-through
+  container (`lscope_container_ty`: slice/struct/enum/own/mut/ref/
+  chan/shared/iface/fn/err/var/unk) rooted outside the loop bail —
+  `mark_use(ps, ...)` writes `ps[i]`'s elements through a non-`mut`
+  slice param. The spec's call-arg contract bounds the rule: data
+  args (scalars, `str`, bound-locals, unrooted temporaries like
+  `"x"+itoa(i)`) are assumed non-retained and stay safe;
+  `lscope_pure_builtin` skips the check for known non-retaining
+  builtins (`println`, `itoa`, `len`, ...); `lscope_arg_ty`
+  resolves arg value types so `xs[i]` classifies as its element;
+  (b) re-slice/field views share outer backing
+  (`let s = xs[lo:]`), and aggregate literals/variant ctors embed
+  outer refs — the alias prepass walks init expressions recursively
+  (`lscope_alias_hit`).
+- Nested-loop edge exits: `g.iloop`/`lx.iloops` per-for markers —
+  a `break`/`continue` in an unwrapped inner loop nested inside a
+  wrapped outer must not leave the outer scope (premature leave
+  double-finishes at the iteration tail). Frame/LLVM lanes get this
+  for free via the GLab `d` depth.
 
 ## P50.3 — frame-ctx C lane + LLVM + native lanes
 
@@ -79,6 +130,30 @@ lanes on loop fixtures.
 4. Gate: cross-lane parity on loop fixtures (C ↔ native ↔ llvm
    output compare); susp-frame fixtures (WI-0049's iface_susp*)
    stay byte-parity — bail keeps them untouched.
+
+**P50.3 landed notes**
+
+- C frame ctx: `Node.For` wraps as a dedicated frame scope —
+  `rt_scope_enter(&fr->scN)` at the loop head after the cond
+  branch, `gfscope_close` (join_poll suspend + finish + propagate)
+  at the tail. Pushed onto `g.sopen` so `Ret` (`gfscope_drain 0`)
+  and `Break`/`Continue` (loop-entry depth `d`) close it for free.
+- LLVM lane: same shape — plain ctx alloca `%scN` + enter/leave
+  (`lscope_alloc` + `lcallrtv`), frame ctx `lfscope_addr` +
+  `lfscope_close`; `g.sopen` + `lscope_drain`/`lfscope_drain` cover
+  all edge exits.
+- Native lane: susp fns reuse `lscope_open`/`lscope_close` frame
+  slots (the `lsd` depth marker already routes drains); plain fns
+  gain `lisl_*` — `lnewslot(rt_scope_max())` + `rt_scope_enter` /
+  `rt_scope_leave` call ops, `islots` drain-all on `Ret`, `iloops`
+  per-for markers for `Break`/`Continue`.
+- Env kill-switch is honored in all three lanes
+  (`g.noisc`/`lx.noisc` read `OXL_NO_IMPLICIT_SCOPE` once per
+  emit/lower).
+- Verified on `framesusp.oxl` (susp iface fn + alloc loop): C
+  emits enter/join_poll/finish; `lir`/`lir-alloc` emit the call
+  ops; `llvm` emits alloca + enter + join_poll + finish. Bail
+  fixtures unchanged in every lane.
 
 ## P50.4 — retention gate, coverage report, docs, closeout
 

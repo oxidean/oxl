@@ -16,6 +16,8 @@ import "oxl/bootstrap/codegen/native"
 
 import "std/collections"
 
+extern fn rt_getenv(name: str) -> str
+
 // ---------- output accumulation ----------
 // `g.w` is the current line buffer; nested emitters (match block arms,
 // closures, frame bodies) swap it out and join captures with `wjoin`
@@ -200,6 +202,9 @@ struct G {
     states: []int, // resume labels used in this frame
     loops: []GLab, // (continue, break) label stack
     sopen: []int, // sdecls indices of scopes open at this emission point
+    iscp: []int, // implicit iter-scope ids open in plain ctx (innermost last)
+    iloop: []int, // per-enclosing-for marker: scope id or -1 (innermost last)
+    noisc: int, // OXL_NO_IMPLICIT_SCOPE kill-switch
     tmpn: int,
     scopen: int,
     cln: int,
@@ -4555,6 +4560,58 @@ fn glet2(g: mut G, names: str, call: ref parser.Node) {
     }
 }
 
+// `gfor_wrap` reads the checker's per-iteration verdict off the for
+// body's List head (NList.lsc — see check.oxl for_verdicts). 1 means
+// the body needs a fresh RtScope per iteration; anything else (0 =
+// bail/no-alloc, nil/empty body, non-List shape) falls through to
+// today's emission. OXL_NO_IMPLICIT_SCOPE kills the wrap corpus-wide.
+fn gfor_wrap(g: mut G, body: ref parser.Node) -> int {
+    if g.noisc == 1 {
+        return 0
+    }
+    w := 0
+    match body {
+        parser.Node.List{items} => {
+            if items != nil && items.lsc == 1 {
+                w = 1
+            }
+        }
+        _ => {
+        }
+    }
+    return w
+}
+
+// `gisc_drain` leaves every implicit iter-scope open at this point,
+// innermost first — ret exits all enclosing iterations.
+fn gisc_drain(g: mut G) {
+    k := len(g.iscp) - 1
+    for k >= 0 {
+        wln(g, "    rt_scope_leave(&_sc" + itoa(g.iscp[k]) + ");")
+        k = k - 1
+    }
+}
+
+// `gisc_leave_top` leaves the innermost enclosing FOR's implicit
+// scope only — a break/continue inside an unwrapped inner loop
+// (-1 marker) exits that inner loop, so an outer wrapped scope
+// must stay open (a premature leave would double-finish at the
+// iteration tail).
+fn gisc_leave_top(g: mut G) {
+    if len(g.iloop) > 0 && g.iloop[len(g.iloop) - 1] >= 0 {
+        wln(g, "    rt_scope_leave(&_sc" + itoa(g.iloop[len(g.iloop) - 1]) + ");")
+    }
+}
+
+// pop the innermost for marker (mirror of gpop_loop)
+fn gpop_iloop(g: mut G) {
+    n := len(g.iloop)
+    if n == 0 {
+        return
+    }
+    g.iloop = g.iloop[0:n - 1]
+}
+
 fn gs(g: mut G, s: ref parser.Node) {
     if s == nil {
         return
@@ -4602,6 +4659,7 @@ fn gs(g: mut G, s: ref parser.Node) {
             gdefer(g, call)
         }
         parser.Node.Ret{vals} => {
+            gisc_drain(g)
             gdefers(g)
             if vals == nil {
                 wln(g, "    return;")
@@ -4651,14 +4709,29 @@ fn gs(g: mut G, s: ref parser.Node) {
             c := gx(g, cond)
             wln(g, "    while (" + c + ") {")
             check.env_push(g.env)
+            iid := -1
+            if gfor_wrap(g, body) == 1 {
+                iid = g.scopen
+                g.scopen = g.scopen + 1
+                wln(g, "    { RtScope _sc" + itoa(iid) + "; rt_scope_enter(&_sc" + itoa(iid) + ");")
+                g.iscp = push(g.iscp, iid)
+            }
+            g.iloop = push(g.iloop, iid)
             gblk(g, body)
+            gpop_iloop(g)
+            if iid >= 0 {
+                g.iscp = g.iscp[0:len(g.iscp) - 1]
+                wln(g, "    rt_scope_leave(&_sc" + itoa(iid) + "); }")
+            }
             check.env_pop(g.env)
             wln(g, "    }")
         }
         parser.Node.Break => {
+            gisc_leave_top(g)
             wln(g, "    break;")
         }
         parser.Node.Continue => {
+            gisc_leave_top(g)
             wln(g, "    continue;")
         }
         parser.Node.Scope{body} => {
@@ -5419,11 +5492,22 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
             wln(g, "    " + lhead + ": ;")
             wln(g, "    if (!(" + c + ")) goto " + lend + ";")
             g.loops = push(g.loops, GLab{c: lhead, b: lend, d: len(g.sopen)})
+            i := -1
+            if gfor_wrap(g, body) == 1 {
+                i = len(g.sdecls)
+                g.sdecls = push(g.sdecls, "RtScope sc" + itoa(i) + ";")
+                wln(g, "    rt_scope_enter(&fr->sc" + itoa(i) + ");")
+                g.sopen = push(g.sopen, i)
+            }
             check.env_push(g.env)
             check.env_push(g.fsl)
             gfblk(g, body)
             check.env_pop(g.fsl)
             check.env_pop(g.env)
+            if i >= 0 {
+                gpop_sopen(g)
+                gfscope_close(g, i)
+            }
             gpop_loop(g)
             wln(g, "    goto " + lhead + ";")
             wln(g, "    " + lend + ": ;")
@@ -6875,6 +6959,12 @@ fn emit(r: own check.CkRes, testm: int, only: str) -> str {
     g.states = mkslice(int, 0)
     g.loops = mkslice(GLab, 0)
     g.sopen = mkslice(int, 0)
+    g.iscp = mkslice(int, 0)
+    g.iloop = mkslice(int, 0)
+    g.noisc = 0
+    if len(rt_getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        g.noisc = 1
+    }
     g.tmpn = 0
     g.scopen = 0
     g.cln = 0

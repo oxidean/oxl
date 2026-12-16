@@ -2,8 +2,8 @@ package main
 
 // WI-0050 P50.1 — implicit per-iteration scoping: checker escape
 // verdict per `for` body (ADR-0035). The verdict travels on the body
-// List's head cons (`NList.lsc`): 1 marks a scope-safe wrap loop, 0
-// is bail or no-alloc. These tests assert the verdicts on the
+// List's head cons (`NList.lsc`): 1 marks a scope-safe wrap loop,
+// 2 the no-alloc carve-out, and 0 bail. These tests assert the verdicts on the
 // tests/testdata/lscope fixtures — emission itself is unchanged at
 // this stage (lanes consume the carrier in P50.2+).
 import "std/strings"
@@ -121,7 +121,7 @@ fn expect1(path: str, want: int, tag: str) {
 }
 
 fn test_lscope_noalloc() {
-    expect1("noalloc.oxl", 0, "scalar loop skips boundary")
+    expect1("noalloc.oxl", 2, "scalar loop skips boundary")
 }
 
 fn test_lscope_wrap() {
@@ -141,7 +141,7 @@ fn test_lscope_ret_arena() {
 }
 
 fn test_lscope_ret_scalar() {
-    expect1("retscalar.oxl", 0, "scalar exit body has no allocs")
+    expect1("retscalar.oxl", 2, "scalar exit body has no allocs")
 }
 
 fn test_lscope_closure() {
@@ -178,6 +178,18 @@ fn test_lscope_call_alias() {
 
 fn test_lscope_match_val() {
     expect1("matchval.oxl", 0, "value-match arm yielding a bound name bails")
+}
+
+fn test_lscope_as_callarg() {
+    expect1("ascallbail.oxl", 0, "direct as-payload call arg keeps outer backing visible")
+}
+
+fn test_lscope_match_callarg() {
+    expect1("matchargbail.oxl", 0, "direct value-match call arg forwarding outer backing bails")
+}
+
+fn test_lscope_ret_outer() {
+    expect1("retouterbail.oxl", 0, "callee result rooted in outer storage is not loop-local")
 }
 
 fn test_lscope_c_emit_wrap() {

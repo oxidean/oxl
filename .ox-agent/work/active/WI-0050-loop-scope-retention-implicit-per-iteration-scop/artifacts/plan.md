@@ -30,9 +30,10 @@ analysis lands with zero emitted-code delta.
    bound variant errors), so `Node.For` cannot carry the flag.
    Landed instead: `parser.NList` gains `lsc: int`; the `for` body
    is always a `Node.List{items}` whose head cons is a mutable
-   struct — match-bound `own` fields write through (probed). Only
-   `1` is ever stored (wrap); nil/empty bodies and bail/no-alloc
-   all read as 0 — fail-closed, zero-copy, no lookup plumbing.
+   struct — match-bound `own` fields write through (probed). The
+   exact verdict is stored (`1` wrap, `2` no-alloc); bail and
+   nil/empty bodies read as 0 — fail-closed, zero-copy, no lookup
+   plumbing. Only `1` activates lane emission.
 4. **Coverage instrumentation** — `--dump-loop-scopes` debug flag
    prints per-loop verdicts (file:line → verdict + bail reason);
    run over tests/fixtures + std/ + bootstrap/ to produce the
@@ -113,6 +114,15 @@ fixed for the common plain-fn case.
   wrapped outer must not leave the outer scope (premature leave
   double-finishes at the iteration tail). Frame/LLVM lanes get this
   for free via the GLab `d` depth.
+- Post-review hardening: direct `as`-payload and value-match call
+  args now keep outer backing visible to the provenance walk
+  (`lscope_taint_root` + the existing match provenance walk); the
+  verdict carrier records the exact verdict (`2` for no-alloc) even
+  though only `1` activates lane emission. Native dead `break` /
+  `continue` blocks no longer materialize orphan LIR blocks just to
+  drain scopes. Runtime coverage gained nested wrapped/unwrapped
+  edge-exit parity plus the susp-frame fixture in the native lane
+  gate.
 
 ## P50.3 — frame-ctx C lane + LLVM + native lanes
 

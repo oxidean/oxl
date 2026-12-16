@@ -5105,13 +5105,15 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             lstmt_for(lx, cond, body)
         }
         parser.Node.Break => {
-            if lx.f.susp == 1 && len(lx.lsd) > 0 {
-                lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
-            }
-            if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
-                lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
-            }
+            // dead code has no live block — draining here would only
+            // materialize an orphan block and wire it into the CFG
             if lx.cur >= 0 {
+                if lx.f.susp == 1 && len(lx.lsd) > 0 {
+                    lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
+                }
+                if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
+                    lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
+                }
                 o2 := lop(k_bra())
                 o2.aux = lx.brk
                 lemit(lx, o2)
@@ -5120,13 +5122,13 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             lx.cur = -1
         }
         parser.Node.Continue => {
-            if lx.f.susp == 1 && len(lx.lsd) > 0 {
-                lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
-            }
-            if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
-                lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
-            }
             if lx.cur >= 0 {
+                if lx.f.susp == 1 && len(lx.lsd) > 0 {
+                    lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
+                }
+                if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
+                    lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
+                }
                 o3 := lop(k_bra())
                 o3.aux = lx.cont
                 lemit(lx, o3)

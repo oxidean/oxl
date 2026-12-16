@@ -7938,6 +7938,22 @@ fn lscope_container_ty(ck: ref Ck, t: int) -> int {
     return 1
 }
 
+// lscope-local root walk: unlike assignment taint, an `as` payload
+// copy can still carry shared backing (slice/map fields) rooted in the
+// scrutinee, so provenance treats the cast as transparent. Kept off
+// the global taint_root — assignment lvalue semantics differ there.
+fn lscope_taint_root(nd: ref parser.Node) -> str {
+    r := match nd {
+        parser.Node.Name{n} => n
+        parser.Node.Field{obj} => lscope_taint_root(obj)
+        parser.Node.Index{obj} => lscope_taint_root(obj)
+        parser.Node.Slice{obj} => lscope_taint_root(obj)
+        parser.Node.As{e} => lscope_taint_root(e)
+        _ => ""
+    }
+    return r
+}
+
 // the call-arg contract (spec.md): an arena value passed as an
 // argument is assumed non-retained past the call, so data args —
 // scalar, `str`, loop-locals, unrooted temporaries — never bail.
@@ -7947,7 +7963,21 @@ fn lscope_container_ty(ck: ref Ck, t: int) -> int {
 // while the backing belongs to the caller's arena — a real escape,
 // not a contract assumption.
 fn lscope_callarg_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
-    rn := taint_root(e)
+    // a value match can forward outer storage directly into the arg
+    // position — it has no single root for taint_root, so reuse the
+    // init-provenance walk over the scrutinee and every arm before
+    // the unrooted-temporary rule below can wave it through
+    match e {
+        parser.Node.Match{arms} => {
+            if lscope_alias_hit(ck, env, bound, alias, e) == 1 {
+                return 1
+            }
+            return 0
+        }
+        _ => {
+        }
+    }
+    rn := lscope_taint_root(e)
     if len(rn) == 0 {
         return 0
     }
@@ -7986,7 +8016,7 @@ fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, 
     if init == nil {
         return 0
     }
-    if lscope_root_bails(ck, env, bound, acc, taint_root(init)) == 1 {
+    if lscope_root_bails(ck, env, bound, acc, lscope_taint_root(init)) == 1 {
         return 1
     }
     match init {
@@ -8006,7 +8036,7 @@ fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, 
         parser.Node.Call{f, args} => {
             match f {
                 parser.Node.Field{obj} => {
-                    if lscope_root_bails(ck, env, bound, acc, taint_root(obj)) == 1 {
+                    if lscope_root_bails(ck, env, bound, acc, lscope_taint_root(obj)) == 1 {
                         return 1
                     }
                     if lscope_alias_hit(ck, env, bound, acc, obj) == 1 {
@@ -8078,7 +8108,7 @@ fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, 
 // outlives the iteration — bail (trigger 1). Scalar writes to outer
 // names (counters, accumulators) are always safe.
 fn lscope_outer_write(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, target: ref parser.Node) -> int {
-    rn := taint_root(target)
+    rn := lscope_taint_root(target)
     if len(rn) == 0 {
         return 1
     }
@@ -8345,7 +8375,7 @@ fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node
             return acc
         }
         parser.Node.Assign{target, val} => {
-            rn := taint_root(target)
+            rn := lscope_taint_root(target)
             if len(rn) > 0 && sl_has(bound, rn) && lscope_alias_hit(ck, env, bound, acc, val) == 1 {
                 acc = scons(rn, acc)
             }
@@ -9049,15 +9079,13 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             // WI-0050: record the iteration-scope verdict on the body
             // List's head cons — the lanes read it; bail wraps nothing.
             lsv := for_scope_verdict(ck, body, env)
-            if lsv == 1 {
-                match body {
-                    parser.Node.List{items} => {
-                        if items != nil {
-                            items.lsc = 1
-                        }
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil {
+                        items.lsc = lsv
                     }
-                    _ => {
-                    }
+                }
+                _ => {
                 }
             }
             if len(rt_getenv("OXL_LOOP_SCOPES")) > 0 {

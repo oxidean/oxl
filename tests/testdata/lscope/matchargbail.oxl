@@ -1,0 +1,19 @@
+package main
+
+fn lmut(xs: []str, v: str) {
+    push(xs, v)
+}
+
+fn lworkm(outer: []str) {
+    i := 0
+    for i < 3 {
+        v := "x" + itoa(i)
+        lmut(match i {
+            0 => outer
+            _ => outer
+        }, v)
+        i = i + 1
+    }
+}
+
+fn main() {}

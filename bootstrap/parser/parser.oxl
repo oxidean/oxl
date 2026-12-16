@@ -33,7 +33,8 @@ struct PCur {
 //
 // `lsc` is checker metadata, never part of the node payload: nonzero
 // only on the head cons of a `Node.List` that is a `for` body —
-// 1 = implicit per-iteration scope wrap (ADR-0035 / WI-0050).
+// 1 = implicit per-iteration scope wrap, 2 = no-alloc carve-out
+// (ADR-0035 / WI-0050). Bail leaves the zero default.
 struct NList { v: own Node, next: own NList, lsc: int }
 
 // Nodes carrying a source span append `lo`/`hi` byte offsets ([lo, hi)

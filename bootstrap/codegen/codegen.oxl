@@ -4563,8 +4563,8 @@ fn glet2(g: mut G, names: str, call: ref parser.Node) {
 // `gfor_wrap` reads the checker's per-iteration verdict off the for
 // body's List head (NList.lsc — see check.oxl for_verdicts). 1 means
 // the body needs a fresh RtScope per iteration; anything else (0 =
-// bail/no-alloc, nil/empty body, non-List shape) falls through to
-// today's emission. OXL_NO_IMPLICIT_SCOPE kills the wrap corpus-wide.
+// bail, 2 = no-alloc, nil/empty body, non-List shape) falls through
+// to today's emission. OXL_NO_IMPLICIT_SCOPE kills the wrap corpus-wide.
 fn gfor_wrap(g: mut G, body: ref parser.Node) -> int {
     if g.noisc == 1 {
         return 0

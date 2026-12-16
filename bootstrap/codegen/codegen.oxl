@@ -4706,7 +4706,7 @@ fn gs(g: mut G, s: ref parser.Node) {
                 }
             } else {
                 v := gx(g, vals.v)
-                if tyk(g, xty(g, vals.v)) == check.k_void() {
+                if tyk(g, g.cret) == check.k_void() {
                     // void operand (`return side()` in a void fn):
                     // evaluate for effect — no temporary can bind it
                     wln(g, "    " + v + ";")
@@ -5498,7 +5498,7 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     }
                 } else {
                     v := gx(g, vals.v)
-                    if tyk(g, xty(g, vals.v)) == check.k_void() {
+                    if tyk(g, g.cret) == check.k_void() {
                         // void operand: evaluate for effect — frame
                         // fns without a result can't bind it
                         wln(g, "    " + v + ";")

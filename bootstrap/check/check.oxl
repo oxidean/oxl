@@ -354,6 +354,7 @@ struct BArmSt {
     st: own LL,
     sr: own SalIAS,
     vp: own LL,
+    ep: own LL,
     ft: int,
     next: own BArmSt,
 }
@@ -424,7 +425,14 @@ struct CEff { caller: str, qn: str, kind: int, args: int }
 // verdict is first computed; post-fixpoint sweeps update verdict/reason
 // if they clear a premature wrap, and the rows print only after those
 // sweeps so the dump reports the verdict codegen actually used.
-struct LScopeLog { file: str, fname: str, pos: int, verdict: int, reason: str }
+struct LScopeLog {
+    file: str,
+    fname: str,
+    pos: int,
+    key: int,
+    verdict: int,
+    reason: str,
+}
 
 struct DBox { kind: str, msg: str, file: str, off: int }
 
@@ -524,6 +532,7 @@ struct Ck {
     meth_alias: own SList, // `T.m` methods whose iface return aliases the receiver borrow
     loops: own LoopSt, // innermost loop break/continue taint snapshots
     lslog: []LScopeLog, // OXL_LOOP_SCOPES rows pending post-fixpoint output
+    lsnext: int, // next per-check loop identity for verdict-log updates
     srep: own SalIAS, // slice-backing alias edges (newest first)
     sgid: int, // next slice-backing group id
     salfree: own SalIAS, // dead srep cells — recycled by salcell (own handles can't cross rt_free's FFI boundary, so the freelist is the drop path)
@@ -5896,6 +5905,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
     pre := moved_save(env)
     bpre := borr_save(env)
     vpre := vpr_save(env)
+    epre := epr_save(env)
     spre := sal_clone(ck, ck.srep)
     let armst: own ArmSt = nil
     let btail: own SList = nil
@@ -5907,6 +5917,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
         moved_restore(env, ll_clone(pre))
         borr_restore(env, ll_clone(bpre))
         vpr_restore(env, ll_clone(vpre))
+        epr_restore(env, ll_clone(epre))
         sal_release(ck, ck.srep)
         ck.srep = sal_clone(ck, spre)
         match a.v {
@@ -5922,7 +5933,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
                     match pat {
                         parser.Node.PatBind{name} => {
                             env_set(env, name, st, lo, hi)
-                            eff_bind_scan(ck, env, name, scrut)
+                            env_effprov_set(env, name, env_effprov(env, name) | sbits)
                             if staint >= 0 && taint_may(ck, st) == 1 {
                                 env_taint_set(env, name, staint)
                             }
@@ -6002,6 +6013,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
                 if aft {
                     va := new(BArmSt)
                     va.vp = vpr_save(env)
+                    va.ep = epr_save(env)
                     va.ft = 1
                     va.next = varm
                     varm = va
@@ -6039,13 +6051,16 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
     // the join the pre-state stands (the match diverged anyway)
     if varm != nil {
         vpr_restore(env, ll_clone(varm.vp))
+        epr_restore(env, ll_clone(varm.ep))
         varm = varm.next
         for varm != nil {
             vpr_union(env, varm.vp)
+            epr_union(env, varm.ep)
             varm = varm.next
         }
     } else {
         vpr_restore(env, vpre)
+        epr_restore(env, epre)
     }
     if sjoin != nil {
         ck.srep = sjoin
@@ -9246,10 +9261,10 @@ fn lscope_eff_walk(ck: ref Ck, caller: str, file: str, n: ref parser.Node) -> in
     }
 }
 
-fn lscope_log_update(ck: mut Ck, file: str, pos: int, verdict: int, reason: str) {
+fn lscope_log_update(ck: mut Ck, key: int, verdict: int, reason: str) {
     i := 0
     for i < len(ck.lslog) {
-        if ck.lslog[i].file == file && ck.lslog[i].pos == pos {
+        if ck.lslog[i].key == key {
             ck.lslog[i].verdict = verdict
             ck.lslog[i].reason = reason
         }
@@ -9284,7 +9299,7 @@ fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
                 parser.Node.List{items} => {
                     if items != nil && items.lsc == 1 && lscope_eff_walk(ck, caller, file, body) == 1 {
                         items.lsc = 0
-                        lscope_log_update(ck, file, parser.nlo(cond), 0, "callee may write file-scope storage")
+                        lscope_log_update(ck, items.lkey, 0, "callee may write file-scope storage")
                     }
                 }
                 _ => {
@@ -9363,7 +9378,7 @@ fn lscope_recheck_susp(ck: mut Ck, n: ref parser.Node) {
                     if items != nil && items.lsc > 0 {
                         if blk_susp_node(ck, body) {
                             items.lsc = 0
-                            lscope_log_update(ck, ck.cur_file, parser.nlo(cond), 0, "suspending body")
+                            lscope_log_update(ck, items.lkey, 0, "suspending body")
                         }
                     }
                 }
@@ -9470,8 +9485,9 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 assignable(ck, want, it)
                 t = want
             }
+            pbits := eff_expr_bits(ck, env, init)
             env_set(env, name, t, lo, hi)
-            eff_bind_scan(ck, env, name, init)
+            env_effprov_set(env, name, env_effprov(env, name) | pbits)
             if ty_vbound(ck, t) || t >= 0 && (ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
                 env_vprov_set(env, name, ck.vp)
             }
@@ -9725,14 +9741,17 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             pre := moved_save(env)
             bpre := borr_save(env)
             vpre := vpr_save(env)
+            epre := epr_save(env)
             block_node(ck, then, env)
             sthen := sal_clone(ck, ck.srep)
             thmv := moved_save(env)
             bth := borr_save(env)
             vth := vpr_save(env)
+            eth := epr_save(env)
             moved_restore(env, pre)
             borr_restore(env, bpre)
             vpr_restore(env, vpre)
+            epr_restore(env, epre)
             sal_release(ck, ck.srep)
             ck.srep = sal_clone(ck, spre)
             sal_release(ck, spre)
@@ -9751,12 +9770,14 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 moved_restore(env, thmv)
                 borr_restore(env, bth)
                 vpr_restore(env, vth)
+                epr_restore(env, eth)
                 sal_release(ck, ck.srep)
                 ck.srep = sthen
             } else if tft && (els == nil || eft) {
                 moved_union(env, thmv)
                 borr_union(ck, env, bth)
                 vpr_union(env, vth)
+                epr_union(env, eth)
                 ck.srep = sal_absorb_to(ck, ck.srep, sthen)
                 sal_release(ck, sthen)
                 sthen = nil
@@ -9898,9 +9919,13 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             // WI-0050: record the iteration-scope verdict on the body
             // List's head cons — the lanes read it; bail wraps nothing.
             lsv := for_scope_verdict(ck, body, env)
+            lkey := 0
             match body {
                 parser.Node.List{items} => {
                     if items != nil {
+                        ck.lsnext = ck.lsnext + 1
+                        lkey = ck.lsnext
+                        items.lkey = lkey
                         items.lsc = lsv
                     }
                 }
@@ -9928,7 +9953,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                     lsb := lscope_binds(body, nil)
                     lsr = lscope_bail_reason(lscope_stmts_bail(ck, env, lsb, lscope_aliases(ck, env, lsb, body, nil), body))
                 }
-                ck.lslog = push(ck.lslog, LScopeLog{file: ck.cur_file, fname: ck.cur_fn, pos: parser.nlo(cond), verdict: lsv, reason: lsr})
+                ck.lslog = push(ck.lslog, LScopeLog{file: ck.cur_file, fname: ck.cur_fn, pos: parser.nlo(cond), key: lkey, verdict: lsv, reason: lsr})
             }
         }
         parser.Node.Break => {
@@ -9972,8 +9997,9 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             t := expr(ck, init, env)
             bs := ck.et
             // decl span is the name token itself — `lo` is its offset
+            pbits := eff_expr_bits(ck, env, init)
             env_set(env, name, t, lo, lo + len(name))
-            eff_bind_scan(ck, env, name, init)
+            env_effprov_set(env, name, env_effprov(env, name) | pbits)
             if ty_vbound(ck, t) || t >= 0 && (ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
                 env_vprov_set(env, name, ck.vp)
             }
@@ -10177,6 +10203,24 @@ fn eff_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
     return bits
 }
 
+// copy-edge provenance is narrower than direct-root provenance: a
+// direct global root is file-scope storage no matter what it stores,
+// but copying a scalar/string/function global into a local value does
+// not make that local a write-through alias of the global. Writable
+// containers and aggregates containing them do share backing across
+// the copy, so only they carry bit 2 forward.
+fn eff_copy_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
+    bits := eff_name_bits(ck, env, n)
+    if (bits & 2) == 0 || scope_of(env, n) >= 0 {
+        return bits
+    }
+    gt := env_get(ck, env, n)
+    if gt >= 0 && eff_writeback_ty(ck, gt) == 0 {
+        bits = bits & 1
+    }
+    return bits
+}
+
 fn eff_expr_bits_list(ck: ref Ck, env: ref Env, l: ref parser.NList) -> int {
     bits := 0
     for l != nil {
@@ -10199,7 +10243,7 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
     }
     rn := lscope_taint_root(e)
     if len(rn) > 0 {
-        return eff_name_bits(ck, env, rn)
+        return eff_copy_name_bits(ck, env, rn)
     }
     match e {
         parser.Node.Lit{fields} => {
@@ -10221,12 +10265,21 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
             return eff_expr_bits(ck, env, obj) | eff_expr_bits(ck, env, lo) | eff_expr_bits(ck, env, hi)
         }
         parser.Node.Match{e, arms} => {
-            bits := eff_expr_bits(ck, env, e)
+            sbits := eff_expr_bits(ck, env, e)
+            bits := 0
             am := arms
             for am != nil {
                 match am.v {
-                    parser.Node.MArm{body} => {
-                        bits = bits | eff_expr_bits(ck, env, body)
+                    parser.Node.MArm{pat, body} => {
+                        bbits := eff_expr_bits(ck, env, body)
+                        bl := lscope_pat_binds(pat, nil)
+                        for bl != nil {
+                            if mentions(body, bl.v) == 1 {
+                                bbits = bbits | sbits
+                            }
+                            bl = bl.next
+                        }
+                        bits = bits | bbits
                     }
                     _ => {
                     }
@@ -10236,8 +10289,12 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
             return bits
         }
         parser.Node.Call{f, args} => {
-            if callee_name(f) == "push" && args != nil {
+            cn := callee_name(f)
+            if cn == "push" && args != nil {
                 return eff_expr_bits(ck, env, args.v)
+            }
+            if len(cn) > 0 && enum_variant(ck, cn) >= 0 {
+                return eff_expr_bits_list(ck, env, args)
             }
             return 0
         }
@@ -10471,6 +10528,20 @@ fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: r
                 env_effprov_set(env, rn, env_effprov(env, rn) | out)
             }
         }
+        parser.Node.Index{obj} => {
+            rn := lscope_taint_root(obj)
+            if len(rn) > 0 && scope_of(env, rn) >= 0 {
+                bits := eff_expr_bits(ck, env, val)
+                out := 0
+                if (bits & 1) != 0 && may_hold_arena(ck, vt) == 1 {
+                    out = out | 1
+                }
+                if (bits & 2) != 0 && eff_writeback_ty(ck, vt) == 1 {
+                    out = out | 2
+                }
+                env_effprov_set(env, rn, env_effprov(env, rn) | out)
+            }
+        }
         _ => {
         }
     }
@@ -10569,12 +10640,21 @@ fn eff_retention_bits(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> i
             return eff_retention_bits(ck, env, obj, -1) | eff_retention_bits(ck, env, lo, -1) | eff_retention_bits(ck, env, hi, -1)
         }
         parser.Node.Match{e, arms} => {
-            bits := eff_retention_bits(ck, env, e, -1)
+            sbits := eff_retention_bits(ck, env, e, -1)
+            bits := 0
             am := arms
             for am != nil {
                 match am.v {
-                    parser.Node.MArm{body} => {
-                        bits = bits | eff_retention_bits(ck, env, body, t)
+                    parser.Node.MArm{pat, body} => {
+                        bbits := eff_retention_bits(ck, env, body, t)
+                        bl := lscope_pat_binds(pat, nil)
+                        for bl != nil {
+                            if mentions(body, bl.v) == 1 {
+                                bbits = bbits | sbits
+                            }
+                            bl = bl.next
+                        }
+                        bits = bits | bbits
                     }
                     _ => {
                     }
@@ -12107,12 +12187,14 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
     tmo := 0
     bpre := borr_save(env)
     vpre := vpr_save(env)
+    epre := epr_save(env)
     spre := sal_clone(ck, ck.srep)
     let bst: own BArmSt = nil
     l := arms
     for l != nil {
         borr_restore(env, ll_clone(bpre))
         vpr_restore(env, ll_clone(vpre))
+        epr_restore(env, ll_clone(epre))
         sal_release(ck, ck.srep)
         ck.srep = sal_clone(ck, spre)
         env_push(env)
@@ -12186,6 +12268,7 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
         bc := new(BArmSt)
         bc.st = borr_save(env)
         bc.vp = vpr_save(env)
+        bc.ep = epr_save(env)
         bc.sr = sal_clone(ck, ck.srep)
         match l.v {
             parser.Node.SArm{body} => {
@@ -12219,15 +12302,18 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
         if bst.ft == 1 {
             if vseen == 0 {
                 vpr_restore(env, ll_clone(bst.vp))
+                epr_restore(env, ll_clone(bst.ep))
                 vseen = 1
             } else {
                 vpr_union(env, bst.vp)
+                epr_union(env, bst.ep)
             }
         }
         bst = bst.next
     }
     if vseen == 0 {
         vpr_restore(env, vpre)
+        epr_restore(env, epre)
     }
     if has_else && tmo > 0 {
         diag(ck, "check", "`else` makes `timeout` unreachable — drop one")
@@ -12461,7 +12547,7 @@ fn stmt_has_susp(ck: mut Ck, s: ref parser.Node) -> bool {
         parser.Node.Go{e} => expr_has_susp(ck, e)
         parser.Node.GoIn{sc, e} => expr_has_susp(ck, sc) || expr_has_susp(ck, e)
         parser.Node.ExprStmt{e} => expr_has_susp(ck, e)
-        parser.Node.Assign{val} => expr_has_susp(ck, val)
+        parser.Node.Assign{target, val} => expr_has_susp(ck, target) || expr_has_susp(ck, val)
         parser.Node.Let{init} => expr_has_susp(ck, init)
         parser.Node.Bind{init} => expr_has_susp(ck, init)
         parser.Node.Let2{call} => expr_has_susp(ck, call)
@@ -14994,6 +15080,7 @@ fn ck_new() -> own Ck {
     ck.loop_depth = 0
     ck.loops = nil
     ck.lslog = mkslice(LScopeLog, 0)
+    ck.lsnext = 0
     ck.srep = nil
     ck.sgid = 0
     ck.salfree = nil

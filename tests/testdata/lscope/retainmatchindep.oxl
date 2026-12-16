@@ -1,0 +1,15 @@
+package main
+
+let saved: str = ""
+
+fn pick(n: int) {
+    out := match n {
+        1 => "one"
+        _ => "static"
+    }
+    saved = out
+}
+
+fn main() {
+    pick(1)
+}

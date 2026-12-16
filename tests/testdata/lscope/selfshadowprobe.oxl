@@ -1,0 +1,19 @@
+package main
+
+let garr: []str = mkslice(str, 1)
+
+fn helper(p: []str) {
+    x := p
+    if len(p) >= 0 {
+        x := x[0:0]
+        push(x[0:0], itoa(7))
+    }
+}
+
+fn main() {
+    i := 0
+    for i < 2 {
+        helper(garr)
+        i = i + 1
+    }
+}

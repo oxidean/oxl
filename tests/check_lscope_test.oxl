@@ -12,6 +12,8 @@ import "std/strings"
 
 import "std/testing"
 
+import "std/collections"
+
 import "oxl/bootstrap/check"
 
 import "oxl/bootstrap/codegen"
@@ -298,6 +300,38 @@ fn test_lscope_pushlocalprobe() {
     expect1("pushlocalprobe.oxl", 1, "push into a fresh local slice does not seed callee effects")
 }
 
+fn test_lscope_indexpropprobe() {
+    expect1("indexpropprobe.oxl", 0, "slice element store propagates global backing")
+}
+
+fn test_lscope_indexfreshprobe() {
+    expect1("indexfreshprobe.oxl", 1, "fresh slice element backing still wraps")
+}
+
+fn test_lscope_enumctorprobe() {
+    expect1("enumctorprobe.oxl", 0, "positional enum constructor propagates payload backing")
+}
+
+fn test_lscope_selfshadowprobe() {
+    expect1("selfshadowprobe.oxl", 0, "initializer provenance reads through same-named shadowing")
+}
+
+fn test_lscope_branchrestoreprobe() {
+    r := ckfx("branchrestoreprobe.oxl")
+    bits := 0
+    if collections.map_has(r.ck.geff, "main.helper") {
+        [v, err] = collections.map_get(r.ck.geff, "main.helper")
+        if err == nil {
+            bits = v
+        }
+    }
+    testing.expect((bits & 2) == 0, "branch-local effect provenance restores before sibling arms")
+}
+
+fn test_lscope_susptargetprobe() {
+    expect1("susptargetprobe.oxl", 0, "suspending assignment target index bails")
+}
+
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
     if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
@@ -349,6 +383,10 @@ fn test_lscope_retain_direct() {
     expect_retention_diags("retaindirect.oxl", 1, "direct param store into a global str diags")
 }
 
+fn test_lscope_retain_directstruct() {
+    expect_retention_diags("retaindirectstruct.oxl", 1, "direct param store into a global struct field still diags")
+}
+
 fn test_lscope_retain_copy() {
     expect_retention_diags("retaincopy.oxl", 1, "copy-propagated param store into a global str diags")
 }
@@ -370,6 +408,16 @@ fn test_lscope_retain_scalarlit() {
 fn test_lscope_retain_heapbox() {
     r := ckfx("retainheapbox.oxl")
     testing.expect(len(r.ck.diags) == 0, "scalar global constants do not reclassify heap-box fields as file scope")
+}
+
+fn test_lscope_retain_globconstlit() {
+    r := ckfx("retainglobconstlit.oxl")
+    testing.expect(len(r.ck.diags) == 0, "scalar global constants in literals do not reclassify local aggregates as file scope")
+}
+
+fn test_lscope_retain_matchindep() {
+    r := ckfx("retainmatchindep.oxl")
+    testing.expect(len(r.ck.diags) == 0, "independent match arms do not retain selector provenance")
 }
 
 fn test_lscope_retain_alias() {

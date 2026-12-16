@@ -1,0 +1,24 @@
+package main
+
+enum CE { A([]str), B, }
+
+let garr: []str = mkslice(str, 1)
+
+fn helper() {
+    e := CE.A(garr)
+    match e {
+        CE.A(xs) => {
+            push(xs[0:0], itoa(7))
+        }
+        _ => {
+        }
+    }
+}
+
+fn main() {
+    i := 0
+    for i < 2 {
+        helper()
+        i = i + 1
+    }
+}

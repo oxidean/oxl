@@ -21,6 +21,8 @@ import "std/time"
 // method can never suspend, which is why the park lives in gui.oxl.
 extern fn rt_str_free(s: str)
 
+extern fn rt_str_scope(s: str) -> str
+
 // ---- recorded protocol log ----
 struct LE { what: str, h: int, arg: int, next: own LE }
 
@@ -144,8 +146,10 @@ fn prop_intern(t: str) -> str {
 fn free_prop_strs() {
     l := g_pstrs
     for l != nil {
+        n := l.next
         rt_str_free(l.s)
-        l = l.next
+        l.next = nil
+        l = n
     }
     g_pstrs = nil
 }
@@ -685,7 +689,7 @@ fn (m Mock) text_of(h: int, id: int) -> [str, err] {
     }
     match v {
         gui.PropVal.Text(t) => {
-            return t, nil
+            return rt_str_scope(t), nil
         }
         gui.PropVal.Flag(f) => {
             return "", errors.new("mock: not text")

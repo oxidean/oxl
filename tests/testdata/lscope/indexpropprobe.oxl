@@ -1,0 +1,17 @@
+package main
+
+let garr: []str = mkslice(str, 1)
+
+fn helper() {
+    views := mkslice([]str, 1)
+    views[0] = garr
+    push(views[0][0:0], itoa(7))
+}
+
+fn main() {
+    i := 0
+    for i < 2 {
+        helper()
+        i = i + 1
+    }
+}

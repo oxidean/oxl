@@ -6768,6 +6768,7 @@ fn call(ck: mut Ck, f: ref parser.Node, args: ref parser.NList, env: mut Env) ->
                         diag(ck, "check", "`push` of `reflect.Value` — scope-bound handles may not be stored in heap shapes")
                     }
                     assignable(ck, ck.tyv[st].i, vt)
+                    eff_push_scan(ck, env, args.v, ck.tyv[st].i)
                     // the result slice carries the pushed value's borrow;
                     // spare-capacity pushes also write it into the input
                     // backing every live alias can still observe
@@ -10313,6 +10314,23 @@ fn eff_param_path_write_ty(ck: ref Ck, t: int, target: ref parser.Node) -> int {
         return eff_target_crosses(target)
     }
     return 0
+}
+
+// `push` may reuse spare capacity in the destination slice, so it is a
+// write into that backing even when the returned header is discarded.
+// Seed the same callee effects as an element store; proven-fresh local
+// backing carries no param/global bits and therefore seeds neither.
+fn eff_push_scan(ck: mut Ck, env: ref Env, dst: ref parser.Node, elemty: int) {
+    if len(ck.cur_fn) == 0 || dst == nil || may_hold_arena(ck, elemty) == 0 {
+        return
+    }
+    bits := eff_expr_bits(ck, env, dst)
+    if (bits & 2) != 0 {
+        geff_mark(ck, ck.cur_fn, 1)
+    }
+    if (bits & 1) != 0 {
+        geff_mark(ck, ck.cur_fn, 2)
+    }
 }
 
 // assignment seed scan. `tt` is the target element/field type; writes

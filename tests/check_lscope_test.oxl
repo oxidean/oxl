@@ -286,6 +286,18 @@ fn test_lscope_indirectprobe() {
     expect1("indirectprobe.oxl", 0, "indexed fn-value calls are opaque to the effect walk")
 }
 
+fn test_lscope_pushglobalprobe() {
+    expect1("pushglobalprobe.oxl", 0, "push into file-scope slice backing propagates callee effects")
+}
+
+fn test_lscope_pushparamprobe() {
+    expect1("pushparamprobe.oxl", 0, "push through param slice backing propagates callee effects")
+}
+
+fn test_lscope_pushlocalprobe() {
+    expect1("pushlocalprobe.oxl", 1, "push into a fresh local slice does not seed callee effects")
+}
+
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
     if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {

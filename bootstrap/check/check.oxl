@@ -7578,7 +7578,7 @@ fn lscope_scalar_expr(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
         parser.Node.Call{f, args} => {
             match f {
                 parser.Node.Name{n} => {
-                    if lscope_scalar_builtin(n) == 1 {
+                    if lscope_scalar_builtin(n) == 1 && !callee_shadowed(ck, f) {
                         return 1
                     }
                     t := env_get(ck, env, n)
@@ -7629,7 +7629,7 @@ fn lscope_may_alloc(ck: ref Ck, env: ref Env, n: ref parser.Node) -> int {
             }
             match f {
                 parser.Node.Name{n} => {
-                    if lscope_scalar_builtin(n) == 1 {
+                    if lscope_scalar_builtin(n) == 1 && !callee_shadowed(ck, f) {
                         return 0
                     }
                 }

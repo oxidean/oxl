@@ -132,6 +132,8 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
     return h + 1;
 }
 
+static void rt_cap_drop(const char *ptr);
+
 void *rt_alloc(int64_t size) { return alloc_in(tls_scope, size, 0); }
 void *rt_alloc_own(int64_t size) { return alloc_in(tls_scope, size, 1); }
 
@@ -149,6 +151,10 @@ void rt_free(void *obj) {
             }
             oxl_mu_unlock(&s->mu);
         }
+        /* a scope-tracked heap block can die mid-scope — its strcat
+         * capacity entry would outlive the buffer and authorize
+         * in-place writes into whatever reuses this address */
+        rt_cap_drop((const char *)obj);
         free(h);
     }
     /* arena blocks free with their scope */
@@ -2707,6 +2713,8 @@ typedef struct RtCapEntry {
                                * alias of the same ptr must NOT write
                                * at a.p+a.n (it would clobber the
                                * longer string's tail) */
+    RtScope *scope;           /* owning scope — mid-scope heap frees
+                               * unlink through it (rt_cap_drop) */
     struct RtCapEntry *snext; /* next on owning scope->caps */
     struct RtCapEntry *hnext; /* next on the hash bucket */
 } RtCapEntry;
@@ -2739,10 +2747,44 @@ static void strcap_flush(RtScope *s) {
     oxl_mu_unlock(&rt_cap_mu);
 }
 
+/* unlink the entry describing buffer `ptr`, if any — scope teardown
+ * is not the only way a registered buffer dies: a scope-tracked heap
+ * block is individually freeable mid-scope (rt_free, rt_str_free,
+ * chan drop_elem). Without this the table keeps a {ptr→cap} grant on
+ * dead memory, and an unrelated allocation landing on the same address
+ * gets in-place writes past its real capacity. */
+static void rt_cap_drop(const char *ptr) {
+    oxl_mu_lock(&rt_cap_mu);
+    int b = rt_cap_bucket(ptr);
+    RtCapEntry **pp = &rt_cap_tab[b];
+    while (*pp) {
+        RtCapEntry *e = *pp;
+        if (e->ptr == ptr) {
+            *pp = e->hnext;
+            RtScope *s = e->scope;
+            if (s) {
+                RtCapEntry **sp = &s->caps;
+                while (*sp) {
+                    if (*sp == e) { *sp = e->snext; break; }
+                    sp = &(*sp)->snext;
+                }
+            }
+            break;
+        }
+        pp = &(*pp)->hnext;
+    }
+    oxl_mu_unlock(&rt_cap_mu);
+}
+
 OxlStr rt_strcat(OxlStr a, OxlStr b) {
+    if (b.n == 0) return a;   /* appending nothing must not allocate */
     RtScope *s = tls_scope;
-    if (s && b.n > 0) {
-        /* in-place fast path: hit + room → append inside a's headroom */
+    if (s) {
+        /* in-place fast path: hit + room → append inside a's headroom.
+         * The memcpy stays inside rt_cap_mu on purpose: the same
+         * critical section is what makes flush-vs-write airtight —
+         * teardown unlinks entries before the buffers die, and a live
+         * write always completes before its entry can be dropped. */
         oxl_mu_lock(&rt_cap_mu);
         char *ap = (char *)a.p;
         RtCapEntry *e = rt_cap_tab[rt_cap_bucket(ap)];
@@ -2761,18 +2803,24 @@ OxlStr rt_strcat(OxlStr a, OxlStr b) {
         oxl_mu_unlock(&rt_cap_mu);
     }
     /* slow path registers the result with headroom so the NEXT append
-     * amortizes — doubling growth keeps total copies O(final size) */
+     * amortizes — doubling growth keeps total copies O(final size).
+     * Buffer and entry allocate in `s` directly (not whatever scope
+     * tls_scope happens to name mid-call) so the
+     * entry-scope == buffer-scope invariant is structural. */
     int64_t need = a.n + b.n + 1;
-    int64_t cap = need < 64 ? 64 : need * 2;
-    char *p = rt_alloc(cap);
+    int64_t cap = need < 64 ? 64 : (need > INT64_MAX / 2 ? need : need * 2);
+    char *p = alloc_in(s, cap, 0);
     memcpy(p, a.p, a.n);
     memcpy(p + a.n, b.p, b.n);
     p[a.n + b.n] = 0;
-    if (s) {
-        RtCapEntry *e = rt_alloc((int64_t)sizeof(RtCapEntry));
+    /* dead scopes refuse entries: a teardown already past strcap_flush
+     * would leave the grant linked on a scope that never unlinks it */
+    if (s && !s->dead) {
+        RtCapEntry *e = alloc_in(s, (int64_t)sizeof(RtCapEntry), 0);
         e->ptr = p;
         e->cap = cap;
         e->len = a.n + b.n;
+        e->scope = s;
         oxl_mu_lock(&rt_cap_mu);
         int bk = rt_cap_bucket(p);
         e->hnext = rt_cap_tab[bk];

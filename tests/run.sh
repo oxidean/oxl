@@ -4092,6 +4092,23 @@ if command -v node >/dev/null 2>&1; then
     node tests/probes/inner_scope_orphan.mjs || { echo "FAIL inner_scope_orphan.mjs"; exit 1; }
 fi
 
+# ADR-0037 probe: a registered strcat buffer freed mid-scope (chan
+# drop_elem, rt_str_free, bare rt_free) must drop its {ptr->cap} grant —
+# teardown flushes scope caps but an hscope-listed heap block can die
+# first, and a surviving grant authorizes in-place writes on the dead
+# address for whatever allocation reuses it
+"$CC" "$CCOPT" $THREAD_FLAG -Iruntime tests/probes/strcap_drop.c -o "$scratch/strcap_drop$EXE" || {
+    echo "FAIL strcap_drop probe: compile failed"; exit 1; }
+out=$(with_timeout 15 "$scratch/strcap_drop$EXE") || { echo "FAIL strcap_drop probe: $out"; exit 1; }
+[ "$(tail -1 <<<"$out")" = "strcap_drop: pass" ] || { echo "FAIL strcap_drop probe: $out"; exit 1; }
+if printf 'int main(void){return 0;}\n' | "$CC" -fsanitize=address,undefined -x c - -o "$scratch/asan_gate$EXE" >/dev/null 2>&1; then
+    "$CC" "$CCOPT" $THREAD_FLAG -fsanitize=address,undefined -Iruntime tests/probes/strcap_drop.c -o "$scratch/strcap_drop_asan$EXE" || {
+        echo "FAIL strcap_drop asan probe: compile failed"; exit 1; }
+    out=$(ASAN_OPTIONS=detect_leaks=0 with_timeout 30 "$scratch/strcap_drop_asan$EXE") || {
+        echo "FAIL strcap_drop asan probe: $out"; exit 1; }
+    [ "$(tail -1 <<<"$out")" = "strcap_drop: pass" ] || { echo "FAIL strcap_drop asan probe: $out"; exit 1; }
+fi
+
 # scope-exit join: break/continue/return inside a loop-nested scope must
 # drain its children — a bare goto orphaned them. Build + run the binary
 # directly like orphan_join: detached children would hold the capture

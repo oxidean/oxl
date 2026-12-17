@@ -893,6 +893,12 @@ fn spill_params(f: mut LirFn, ever: ref collections.Map) {
             o := lop(k_spill())
             o.a = p
             o.aux = f.nslot + p
+            // Entry param spills read the incoming arg location rather
+            // than the vreg's allocated home. Tag them explicitly:
+            // fp_call_saves can put ordinary spill edges in block 0,
+            // and treating those as entry spills would skip the param's
+            // preg binding in the encoder prologue.
+            o.s = "param"
             f.blocks[0].ops = push(f.blocks[0].ops, o)
             // move to front (deterministic single insert)
             ops := f.blocks[0].ops
@@ -1066,6 +1072,173 @@ fn prop_imm_copies(f: mut LirFn) {
     }
 }
 
+// ---------- constant spill-slot propagation ----------
+// A spill slot written exactly once in the entry block and never
+// written again is immutable when that write stores a single-def
+// immediate. Reloads then rematerialize that immediate at the use
+// point and the memory write is dead; rematerialization deliberately
+// avoids extending the original constant's live range across the whole
+// CFG. The entry-block requirement is the dominance proof; address-of
+// uses and slot-encoded call/ret operands reject the slot
+// conservatively because this pass does not rewrite those paths.
+fn imm_single_defs(f: ref LirFn) -> []int {
+    dc := count_defs(f)
+    imm := mkslice(int, f.nvreg)
+    bi := 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_imm() && o.dst >= 0 && o.dst < f.nvreg && dc[o.dst] == 1 {
+                imm[o.dst] = 1
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    return imm
+}
+
+fn const_slot_sources(f: ref LirFn) -> []int {
+    // Spill slots are sparse (nslot + vreg) and lowering slots occupy
+    // the low ids, so size the analysis from the largest spill/reload
+    // slot actually present rather than from nslot. Earlier iterations
+    // of this pass sized it to nslot, which made it a no-op: allocator
+    // spill slots always live at or above that boundary.
+    maxs := -1
+    bi := 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if (o.k == k_spill() || o.k == k_reload()) && o.aux >= 0 && o.aux > maxs {
+                maxs = o.aux
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    if maxs < 0 {
+        return mkslice(int, 0)
+    }
+    srcs := mkslice(int, maxs + 1)
+    writes := mkslice(int, maxs + 1)
+    entry := mkslice(int, maxs + 1)
+    escape := mkslice(int, maxs + 1)
+    i := 0
+    for i <= maxs {
+        srcs[i] = -1
+        i = i + 1
+    }
+    imm := imm_single_defs(f)
+    bi = 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.aux >= 0 && o.aux <= maxs {
+                if o.k == k_spill() {
+                    writes[o.aux] = writes[o.aux] + 1
+                    srcs[o.aux] = o.a
+                    if bi == 0 {
+                        entry[o.aux] = 1
+                    }
+                }
+                if o.k == k_lea() {
+                    escape[o.aux] = 1
+                }
+            }
+            // Slot-encoded call/ret operands are memory reads too. Be
+            // conservative and reject the slot rather than forwarding
+            // through an operand-encoding path with no width metadata.
+            k := 0
+            for k < len(o.v) {
+                vv := o.v[k]
+                if vv <= -2 {
+                    sid := 0 - vv - 2
+                    if sid >= 0 && sid <= maxs {
+                        escape[sid] = 1
+                    }
+                }
+                k = k + 1
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    i = 0
+    for i <= maxs {
+        ok := writes[i] == 1 && entry[i] == 1 && escape[i] == 0
+        if ok && (srcs[i] < 0 || srcs[i] >= f.nvreg || imm[srcs[i]] == 0) {
+            ok = false
+        }
+        if !ok {
+            srcs[i] = -1
+        }
+        i = i + 1
+    }
+    // every reload must agree on the source width — otherwise the spill
+    // remains the type-correct memory read and the slot is rejected.
+    bi = 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_reload() && o.aux >= 0 && o.aux <= maxs && srcs[o.aux] >= 0 {
+                if o.dst < 0 || o.dst >= f.nvreg || f.vw[o.dst] != f.vw[srcs[o.aux]] {
+                    srcs[o.aux] = -1
+                }
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    return srcs
+}
+
+fn prop_const_slots(f: mut LirFn) {
+    srcs := const_slot_sources(f)
+    if len(srcs) == 0 {
+        return
+    }
+    ivals := mkslice(int, f.nvreg)
+    bi := 0
+    for bi < len(f.blocks) {
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_imm() && o.dst >= 0 && o.dst < f.nvreg {
+                ivals[o.dst] = o.aux
+            }
+            j = j + 1
+        }
+        bi = bi + 1
+    }
+    bi = 0
+    for bi < len(f.blocks) {
+        out := mkslice(LirOp, 0)
+        j := 0
+        for j < len(f.blocks[bi].ops) {
+            o := f.blocks[bi].ops[j]
+            if o.k == k_spill() && o.aux >= 0 && o.aux < len(srcs) && srcs[o.aux] >= 0 {
+                j = j + 1
+                continue
+            }
+            if o.k == k_reload() && o.aux >= 0 && o.aux < len(srcs) && srcs[o.aux] >= 0 {
+                src := srcs[o.aux]
+                o.k = k_imm()
+                o.a = -1
+                o.w = f.vw[src]
+                o.aux = ivals[src]
+            }
+            out = push(out, o)
+            j = j + 1
+        }
+        f.blocks[bi].ops = out
+        bi = bi + 1
+    }
+}
+
 // ---------- fp call preservation ----------
 // SysV xmm regs are all caller-saved, but keeping every fp value in a
 // stack slot for its whole live range taxes hot fp loops that contain
@@ -1215,6 +1388,11 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     mark_ever(ever, fb, is)
     for a.iters < 32 && nspilled(is) > 0 && nhardspill(is) == 0 {
         split_spills(fb, is)
+        // Splitting exposes the constant-write/slot-reload shape this
+        // pass forwards; rerun copy propagation afterward so the movs
+        // it creates can fold back to the single-def immediates.
+        prop_const_slots(fb)
+        prop_imm_copies(fb)
         is = build_intervals(fb)
         scan(fb, rf, is, basev)
         a.iters = a.iters + 1
@@ -1429,7 +1607,7 @@ fn va_scanblock(ops: []LirBlock, a: ref Alloc, parm: []int, b22: LirBlock, i22: 
     for j22 < len(b22.ops) {
         o := b22.ops[j22]
         es := 0
-        if i22 == 0 && o.k == k_spill() {
+        if i22 == 0 && o.k == k_spill() && o.s == "param" {
             es = 1
         }
         d = va_scanop(ops, a, parm, o, es, i22, j22, d)

@@ -107,3 +107,29 @@ remaining loops gap is dominated by the slot-resident loop bound,
 mutable-update copy chains, and fp copy propagation; those are the
 next P52.3 candidates rather than evidence against the shipped fp
 safety model.
+
+
+## Update — constant spill-slot rematerialization and review hardening
+
+Validated on the uncommitted tranche before commit:
+
+- `tests/native_lir_test.oxl`: pass, including the new
+  `test_lir_constslot_remat` shape test
+- `tests/native_x86_test.oxl`: pass
+- `fpargsave` C/native outputs both `9` (regression coverage for an fp
+  param live across an entry-block call)
+- `immjoin` C/native outputs both `7\n0`
+- stage0 emit/build succeeded
+
+Local medians after constant spill-slot rematerialization (7 runs,
+first dropped; WSL x86_64, noisy shared host):
+
+| bench | oxl-c | oxl-native | reading |
+|-------|-------|------------|---------|
+| loops | 1.56ms | 3.28ms | improved from the prior 3.93ms local median; still behind oxl-c |
+| loops bench-driver | 1.39ms | 3.56ms | same direction under the ADR-0036 driver |
+
+The bound now rematerializes as a loop-local immediate instead of a
+hot spill reload. The remaining gap is dominated by mutable-update
+copy/slot traffic and the fp accumulator shape, not by the loop-bound
+constant.

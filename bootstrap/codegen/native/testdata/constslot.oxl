@@ -1,0 +1,16 @@
+package main
+
+// Loop bound constants must rematerialize at use points when their
+// allocator spill slots are single-write immutable (P52.3).
+fn main() {
+    n := 2000000
+    acc := 0
+    facc := itof(0)
+    i := 0
+    for i < n {
+        acc = acc + i * 3 + 1
+        facc = facc + itof(i) * 0.5
+        i = i + 1
+    }
+    println("sum=" + itoa(acc) + " fsum=" + itoa(ftoi(facc)))
+}

@@ -460,6 +460,8 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/iface.oxl:td-iface" \
         "bootstrap/codegen/native/testdata/fixarith.oxl:td-fixarith" \
         "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
+        "bootstrap/codegen/native/testdata/fpargsave.oxl:td-fpargsave" \
+        "bootstrap/codegen/native/testdata/immjoin.oxl:td-immjoin" \
         "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
         "bootstrap/codegen/native/testdata/newnil.oxl:td-newnil" \
         "bootstrap/codegen/native/testdata/strcat5.oxl:td-strcat5" \

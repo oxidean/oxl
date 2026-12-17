@@ -1872,7 +1872,7 @@ fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
         i := 0
         for i < len(a.ops[0].ops) {
             o0 := a.ops[0].ops[i]
-            if o0.k == native.k_spill() && o0.a >= 0 {
+            if o0.k == native.k_spill() && o0.a >= 0 && o0.s == "param" {
                 e.spp = push(e.spp, o0.a)
             }
             i = i + 1
@@ -1888,16 +1888,31 @@ fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
     // only by its brc never materializes (setcc/movzx/test all elide).
     // bra/brc b-fields carry block ids, not vregs — don't count them.
     e.usecnt = mkslice(int, len(e.locs))
+    defcnt := mkslice(int, len(e.locs))
+    i = 0
+    for i < len(f.params) {
+        pv := f.params[i]
+        if pv >= 0 && pv < len(defcnt) {
+            defcnt[pv] = defcnt[pv] + 1
+        }
+        i = i + 1
+    }
     bi := 0
     for bi < len(a.ops) {
         ops0 := a.ops[bi].ops
         j := 0
         for j < len(ops0) {
             o0 := ops0[j]
+            if o0.dst >= 0 && o0.dst < len(defcnt) {
+                defcnt[o0.dst] = defcnt[o0.dst] + 1
+            }
+            if (o0.k == native.k_call() || o0.k == native.k_callv()) && o0.b >= 0 && o0.b < len(defcnt) {
+                defcnt[o0.b] = defcnt[o0.b] + 1
+            }
             if o0.a >= 0 && o0.a < len(e.usecnt) {
                 e.usecnt[o0.a] = e.usecnt[o0.a] + 1
             }
-            if o0.b >= 0 && o0.b < len(e.usecnt) && o0.k != native.k_bra() && o0.k != native.k_brc() {
+            if o0.b >= 0 && o0.b < len(e.usecnt) && o0.k != native.k_bra() && o0.k != native.k_brc() && o0.k != native.k_call() && o0.k != native.k_callv() {
                 e.usecnt[o0.b] = e.usecnt[o0.b] + 1
             }
             vi := 0
@@ -1942,7 +1957,7 @@ fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
         for j < len(opsi) {
             oi := opsi[j]
             if oi.w == native.w64() && (oi.k == native.k_bin() || oi.k == native.k_cmp()) {
-                if oi.b >= 0 && oi.b < len(e.immfold) && e.usecnt[oi.b] == 1 && e.immok[oi.b] == 1 && imm32ok(e.immval[oi.b]) == 1 {
+                if oi.b >= 0 && oi.b < len(e.immfold) && e.usecnt[oi.b] == 1 && defcnt[oi.b] == 1 && e.immok[oi.b] == 1 && imm32ok(e.immval[oi.b]) == 1 {
                     if oi.k == native.k_cmp() && cc_of(oi.s) >= 0 {
                         e.immfold[oi.b] = 1
                     } else if oi.k == native.k_bin() && (alu_slash(oi.s) >= 0 || oi.s == "mul") {
@@ -1951,7 +1966,7 @@ fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
                 }
                 // Never fold both sides of a commutative op: one immediate
                 // must remain the value operand or the instruction has no input.
-                if (oi.b < 0 || e.immfold[oi.b] == 0) && oi.k == native.k_bin() && imm_comm(oi.s) == 1 && oi.a >= 0 && oi.a < len(e.immfold) && e.usecnt[oi.a] == 1 && e.immok[oi.a] == 1 && imm32ok(e.immval[oi.a]) == 1 {
+                if (oi.b < 0 || e.immfold[oi.b] == 0) && oi.k == native.k_bin() && imm_comm(oi.s) == 1 && oi.a >= 0 && oi.a < len(e.immfold) && e.usecnt[oi.a] == 1 && defcnt[oi.a] == 1 && e.immok[oi.a] == 1 && imm32ok(e.immval[oi.a]) == 1 {
                     e.immfold[oi.a] = 1
                 }
             }

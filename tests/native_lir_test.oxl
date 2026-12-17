@@ -399,6 +399,20 @@ fn test_lir_float_clobber() {
     nodiag(out, "floatlive")
 }
 
+// Single-write immutable spill slots carrying constants are
+// rematerialized at their use points (P52.3): the loop bound must not
+// stay a hot-path reload from the entry spill slot.
+fn test_lir_constslot_remat() {
+    out := native.emit_lir_alloc(ckfx("constslot.oxl"), 0, "main")
+    at := find(out, "\nb1:")
+    testing.expect(at >= 0, "constslot loop header present")
+    loopout := substr(out, at, len(out))
+    testing.expect(preendline(loopout, "imm %v", ", 2000000 w64"), "loop bound rematerialized in loop")
+    testing.expect(!strings.contains(out, "verify:"), "verify clean")
+    testing.expect(!strings.contains(out, "iters=-1"), "scan converged")
+    nodiag(out, "constslot")
+}
+
 fn test_lir_loop_wide() {
     out := native.emit_lir_alloc(ckfx("loopwide.oxl"), 0, "")
     fnout := fnsub(out, "fn wide(")

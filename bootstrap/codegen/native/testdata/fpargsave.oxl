@@ -1,0 +1,16 @@
+package main
+
+// x is live across the entry-block call. Its call-save spill must
+// not be mistaken for a param-entry spill: the incoming xmm1 value
+// still has to be moved into x's allocated home before preserving it.
+fn touch() {
+}
+
+fn keep(dead: float, x: float) -> int {
+    touch()
+    return ftoi(x)
+}
+
+fn main() {
+    println(keep(1.0, 9.0)) // 9
+}

@@ -11,8 +11,12 @@ srv.log
 /rt.h
 examples/gui-todo/todo
 
-# os_test residue (no file-delete builtin yet)
+# os_test residue if a run dies before cleanup
 oxl-ostest-*.txt
+
+# prototype benchmark binaries (make -C prototype)
+prototype/task_size
+prototype/check_cost
 
 # ox-agent generated context index — rebuild via `ox-agent context index`
 .ox-agent/context/index.yaml

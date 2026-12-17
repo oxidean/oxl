@@ -1,0 +1,15 @@
+package main
+
+// A w32 enum tag passed as a call arg must mask through mask_w on the
+// staging register — r10 is above the low-8 boundary, so the self-move
+// needs both REX.R and REX.B (45 89 d2), not REX.B alone (41 89 d2).
+enum E { A, B, }
+
+fn take(a1: int, a2: int, a3: int, a4: int, a5: int, a6: int) -> int {
+    return a1 + a2 + a3 + a4 + a5 + a6
+}
+
+fn main() {
+    e := E.B
+    println(take(1, 2, 3, 4, e.kind(), 6))
+}

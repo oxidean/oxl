@@ -5366,7 +5366,7 @@ fn lstmt_let2(lx: mut L, names: str, call: ref parser.Node) {
     }
     if b < 0 && bi >= 0 {
         lo := lx.f.blocks[lx.cur].ops[bi]
-        if lo.k == k_call() || lo.k == k_callv() {
+        if lo.k == k_call() || lo.k == k_callv() || lo.k == k_calli() {
             b = lo.b
         }
     }

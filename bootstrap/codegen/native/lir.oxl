@@ -518,6 +518,9 @@ fn dump_op(o: LirOp) -> str {
         if o.dst >= 0 {
             r2 = r2 + " -> %v" + itoa(o.dst)
         }
+        if o.b >= 0 {
+            r2 = r2 + ", %v" + itoa(o.b)
+        }
         return r2
     }
     if k == k_callv() {

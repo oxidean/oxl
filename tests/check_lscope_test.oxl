@@ -213,16 +213,15 @@ fn test_lscope_ret_outer() {
     expect1("retouterbail.oxl", 0, "callee result rooted in outer storage is not loop-local")
 }
 
-fn test_lscope_global_store() {
-    expect1("globalstore.oxl", 0, "callee store into a file-scope str bails")
-}
-
-fn test_lscope_global_store_transitive() {
-    expect1("globalstoretrans.oxl", 0, "transitive callee store into a file-scope str bails")
-}
-
-fn test_lscope_global_container() {
-    expect1("globalcontainer.oxl", 0, "callee write through a file-scope container bails")
+fn test_lscope_globalstoreprobes() {
+    r := ckfx("globalstoreprobes.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 3, "global-store probes: expected direct, transitive, and container loops")
+    if len(vs) == 3 {
+        testing.expect(vs[0] == 0, "callee store into a file-scope str bails")
+        testing.expect(vs[1] == 0, "transitive callee store into a file-scope str bails")
+        testing.expect(vs[2] == 0, "callee write through a file-scope container bails")
+    }
 }
 
 fn test_lscope_curscope() {
@@ -263,10 +262,6 @@ fn test_lscope_spawn_owner_verdict() {
 
 fn test_lscope_writepathprobe() {
     expect1("writepathprobe.oxl", 0, "indexed write through a value-struct param propagates callee effects")
-}
-
-fn test_lscope_rootlessprobe() {
-    expect1("rootlessprobe.oxl", 0, "rootless aggregate field projection preserves writable backing")
 }
 
 fn test_lscope_loopcarriedprobe() {
@@ -363,12 +358,15 @@ fn test_lscope_condcallprobe() {
     expect1("condcallprobe.oxl", 0, "loop-condition call effects update with loop-carried backing")
 }
 
-fn test_lscope_rootlessstoreprobe() {
-    expect1("rootlessstoreprobe.oxl", 0, "rootless aggregate backing store propagates callee effects")
-}
-
-fn test_lscope_rootlesspushprobe() {
-    expect1("rootlesspushprobe.oxl", 0, "push through rootless aggregate backing propagates callee effects")
+fn test_lscope_rootlessprobes() {
+    r := ckfx("rootlessprobes.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 3, "rootless probes: expected projection, push, and store loops")
+    if len(vs) == 3 {
+        testing.expect(vs[0] == 0, "rootless aggregate field projection preserves writable backing")
+        testing.expect(vs[1] == 0, "push through rootless aggregate backing propagates callee effects")
+        testing.expect(vs[2] == 0, "rootless aggregate backing store propagates callee effects")
+    }
 }
 
 fn test_lscope_indexaliasprobe() {
@@ -442,45 +440,15 @@ fn test_lscope_retain_field() {
     expect_retention_diags("retainfield.oxl", 1, "param store into a global struct field diags")
 }
 
-fn test_lscope_retain_ok() {
-    r := ckfx("retainok.oxl")
-    testing.expect(len(r.ck.diags) == 0, "static/local stores stay legal")
-}
-
-fn test_lscope_retain_scalarlit() {
-    r := ckfx("retainscalarlit.oxl")
-    testing.expect(len(r.ck.diags) == 0, "scalar literal fields do not poison aggregate retention")
-}
-
-fn test_lscope_retain_heapbox() {
-    r := ckfx("retainheapbox.oxl")
-    testing.expect(len(r.ck.diags) == 0, "scalar global constants do not reclassify heap-box fields as file scope")
-}
-
-fn test_lscope_retain_globconstlit() {
-    r := ckfx("retainglobconstlit.oxl")
-    testing.expect(len(r.ck.diags) == 0, "scalar global constants in literals do not reclassify local aggregates as file scope")
-}
-
-fn test_lscope_retain_matchindep() {
-    r := ckfx("retainmatchindep.oxl")
-    testing.expect(len(r.ck.diags) == 0, "independent match arms do not retain selector provenance")
-}
-
 fn test_lscope_retain_alias() {
     expect_retention_diags("retainalias.oxl", 1, "param store through a global alias diags")
-}
-
-fn test_lscope_retain_localfield() {
-    r := ckfx("retainlocalfield.oxl")
-    testing.expect(len(r.ck.diags) == 0, "local value aggregate field stores stay legal")
 }
 
 fn test_lscope_retain_sharedbacking() {
     expect_retention_diags("retainsharedbacking.oxl", 1, "store through shared slice backing diags")
 }
 
-fn test_lscope_retain_overwrite() {
-    r := ckfx("retainoverwrite.oxl")
-    testing.expect(len(r.ck.diags) == 0, "definite overwrite clears stale param retention")
+fn test_lscope_retainlegal() {
+    r := ckfx("retainlegal.oxl")
+    testing.expect(len(r.ck.diags) == 0, "legal retention regressions stay diagnostic-free")
 }

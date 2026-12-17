@@ -1,0 +1,43 @@
+package main
+
+struct Holder { items: []str }
+
+let garr_rootless: []str = mkslice(str, 1)
+
+fn put_rootless(p: []str, v: str) {
+    p[0] = v
+}
+
+fn projection_loop() {
+    i := 0
+    for i < 2 {
+        put_rootless((Holder{items: garr_rootless}).items, "x" + itoa(i))
+        i = i + 1
+    }
+}
+
+fn push_loop() {
+    i := 0
+    for i < 2 {
+        push((Holder{items: garr_rootless}).items[0:0], itoa(i))
+        i = i + 1
+    }
+}
+
+fn store_rootless(v: str) {
+    (Holder{items: garr_rootless}).items[0] = v
+}
+
+fn store_loop() {
+    i := 0
+    for i < 2 {
+        store_rootless("x" + itoa(i))
+        i = i + 1
+    }
+}
+
+fn main() {
+    projection_loop()
+    push_loop()
+    store_loop()
+}

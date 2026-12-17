@@ -7466,7 +7466,7 @@ fn may_hold_arena_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> in
     if k == k_own() || k == k_ref() || k == k_mut() {
         i := ck.tyv[t].i
         if i < 0 {
-            return 0
+            return 1
         }
         return may_hold_arena_d(ck, i, d + 1, memo)
     }
@@ -7479,7 +7479,7 @@ fn may_hold_arena_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> in
             }
         }
         if i < 0 {
-            return 0
+            return 1
         }
         fl := ck.structsv[i].fields
         for fl != nil {
@@ -7499,7 +7499,7 @@ fn may_hold_arena_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> in
             }
         }
         if i < 0 {
-            return 0
+            return 1
         }
         vl := ck.enumsv[i].vars
         for vl != nil {
@@ -7888,14 +7888,7 @@ fn lscope_ops_bail(ck: mut Ck, n: ref parser.Node) -> int {
             return 1
         }
         parser.Node.List{items} => {
-            l := items
-            for l != nil {
-                if lscope_ops_bail(ck, l.v) == 1 {
-                    return 1
-                }
-                l = l.next
-            }
-            return 0
+            return lscope_ops_list(ck, items)
         }
         parser.Node.Scope{body} => {
             return lscope_ops_bail(ck, body)
@@ -7903,34 +7896,238 @@ fn lscope_ops_bail(ck: mut Ck, n: ref parser.Node) -> int {
         parser.Node.Unsafe{body} => {
             return lscope_ops_bail(ck, body)
         }
-        parser.Node.If{then, els} => {
+        parser.Node.If{cond, then, els} => {
+            if lscope_ops_bail(ck, cond) == 1 {
+                return 1
+            }
             if lscope_ops_bail(ck, then) == 1 {
                 return 1
             }
             return lscope_ops_bail(ck, els)
         }
-        parser.Node.For{body} => {
+        parser.Node.For{cond, body} => {
+            if lscope_ops_bail(ck, cond) == 1 {
+                return 1
+            }
             return lscope_ops_bail(ck, body)
         }
-        parser.Node.Match{arms} => {
+        parser.Node.Match{e, arms} => {
+            if lscope_ops_bail(ck, e) == 1 {
+                return 1
+            }
             return lscope_arms_ops(ck, arms)
         }
-        _ => {
+        parser.Node.MArm{pat, body} => {
+            if lscope_ops_bail(ck, pat) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            if lscope_ops_bail(ck, ch) == 1 {
+                return 1
+            }
+            if lscope_ops_bail(ck, ms) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.Let{ty, init} => {
+            if lscope_ops_bail(ck, ty) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, init)
+        }
+        parser.Node.Let2{call} => {
+            return lscope_ops_bail(ck, call)
+        }
+        parser.Node.Bind{init} => {
+            return lscope_ops_bail(ck, init)
+        }
+        parser.Node.ExprStmt{e} => {
+            return lscope_ops_bail(ck, e)
+        }
+        parser.Node.Ret{vals} => {
+            return lscope_ops_list(ck, vals)
+        }
+        parser.Node.Assign{target, val} => {
+            if lscope_ops_bail(ck, target) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, val)
+        }
+        parser.Node.Call{f, args} => {
+            if lscope_ops_bail(ck, f) == 1 {
+                return 1
+            }
+            return lscope_ops_list(ck, args)
+        }
+        parser.Node.Bin{l, r} => {
+            if lscope_ops_bail(ck, l) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, r)
+        }
+        parser.Node.Un{e} => {
+            return lscope_ops_bail(ck, e)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_ops_bail(ck, obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_ops_bail(ck, obj) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_ops_bail(ck, obj) == 1 {
+                return 1
+            }
+            if lscope_ops_bail(ck, lo) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, hi)
+        }
+        parser.Node.As{e, ty} => {
+            if lscope_ops_bail(ck, e) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, ty)
+        }
+        parser.Node.Lit{obj, fields} => {
+            if lscope_ops_bail(ck, obj) == 1 {
+                return 1
+            }
+            return lscope_ops_list(ck, fields)
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_ops_bail(ck, val)
+        }
+        parser.Node.Closure{params, body} => {
+            if lscope_ops_list(ck, params) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.Fn{body} => {
+            return lscope_ops_bail(ck, body)
+        }
+        parser.Node.Pat{binds} => {
+            return lscope_ops_list(ck, binds)
+        }
+        parser.Node.PatLit{v} => {
+            return lscope_ops_bail(ck, v)
+        }
+        parser.Node.Import{names} => {
+            return lscope_ops_list(ck, names)
+        }
+        parser.Node.Struct{fields} => {
+            return lscope_ops_list(ck, fields)
+        }
+        parser.Node.Interface{ops, methods} => {
+            if lscope_ops_list(ck, ops) == 1 {
+                return 1
+            }
+            return lscope_ops_list(ck, methods)
+        }
+        parser.Node.Method{params, ret} => {
+            if lscope_ops_list(ck, params) == 1 {
+                return 1
+            }
+            return lscope_ops_bail(ck, ret)
+        }
+        parser.Node.Root{items} => {
+            return lscope_ops_list(ck, items)
+        }
+        parser.Node.Enum{vars} => {
+            return lscope_ops_list(ck, vars)
+        }
+        parser.Node.Variant{args} => {
+            return lscope_ops_list(ck, args)
+        }
+        parser.Node.Param{ty} => {
+            return lscope_ops_bail(ck, ty)
+        }
+        parser.Node.FieldDef{ty} => {
+            return lscope_ops_bail(ck, ty)
+        }
+        parser.Node.JInt(_) => {
             return 0
         }
+        parser.Node.JFloat(_) => {
+            return 0
+        }
+        parser.Node.JStr(_) => {
+            return 0
+        }
+        parser.Node.Name{n} => {
+            return 0
+        }
+        parser.Node.Ty{f0} => {
+            return 0
+        }
+        parser.Node.Break => {
+            return 0
+        }
+        parser.Node.Continue => {
+            return 0
+        }
+        parser.Node.PatWild => {
+            return 0
+        }
+        parser.Node.PatBind{name} => {
+            return 0
+        }
+        parser.Node.Skip{text} => {
+            return 0
+        }
+        parser.Node.Package{name} => {
+            return 0
+        }
+        parser.Node.TyParam{name, constraint} => {
+            return 0
+        }
+        _ => {
+            return 1
+        }
     }
+}
+
+fn lscope_ops_list(ck: mut Ck, l: ref parser.NList) -> int {
+    for l != nil {
+        if lscope_ops_bail(ck, l.v) == 1 {
+            return 1
+        }
+        l = l.next
+    }
+    return 0
 }
 
 fn lscope_arms_ops(ck: mut Ck, arms: ref parser.NList) -> int {
     am := arms
     for am != nil {
         match am.v {
-            parser.Node.MArm{body} => {
+            parser.Node.MArm{pat, body} => {
+                if lscope_ops_bail(ck, pat) == 1 {
+                    return 1
+                }
+                if lscope_ops_bail(ck, body) == 1 {
+                    return 1
+                }
+            }
+            parser.Node.SArm{ch, ms, body} => {
+                if lscope_ops_bail(ck, ch) == 1 || lscope_ops_bail(ck, ms) == 1 {
+                    return 1
+                }
                 if lscope_ops_bail(ck, body) == 1 {
                     return 1
                 }
             }
             _ => {
+                if lscope_ops_bail(ck, am.v) == 1 {
+                    return 1
+                }
             }
         }
         am = am.next

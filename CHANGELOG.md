@@ -6,8 +6,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Everything since v0.2.0: the module and package system, and the bulk of
-the standard library.
+Everything since v0.2.0: the module and package system, the bulk of
+the standard library, native and LLVM codegen lanes, and the
+networking/crypto stack.
 
 ### Added
 
@@ -49,6 +50,59 @@ the standard library.
   machinery (sockets, sqlite, GUI, math) drops out of binaries
 - **Windows support**: platform veneer, sockets, and a CI leg
 - **Self-hosted codegen**: interface values and generic instantiations
+- **Native codegen**: an LLVM lane (`--target llvm`, `--emit-llvm`,
+  IR-fixpoint parity with the C lane) and a native backend — LIR +
+  linear-scan allocator, x86_64 + ELF end-to-end with suspending
+  frames; AArch64/Mach-O and COFF/PE phases are staged
+- **Networking**: TLS 1.3 client (record layer + x509 verify), `https`,
+  HTTP/2 client flow control, the protocol backlog (WebSocket, gRPC,
+  mTLS, CONNECT, TLS 1.2), QUIC transport + HTTP/3 + QPACK,
+  AF_UNIX sockets, and UDP datagrams
+- **`std/crypto`**: AES, AES-GCM, ChaCha20-Poly1305, SHA-512, HKDF,
+  RSA verify, X25519, NIST P-256/P-384, Ed25519, and bignum
+- **`std/sql` + `database` sql-lite**: driver registry with
+  heterogeneous `scan[T]`
+- **`encoding/gob`, `encoding/xml`, `text/template`**: descriptor-driven
+  marshal/unmarshal and templating
+- **`std/reflect`**: runtime type descriptors + reflection intrinsics,
+  surfaced through `fmt` `%v` verbs
+- **Typed error payloads**: `errors.box` / `errors.as`
+- **`image`**: bounded PNG, BMP, GIF, baseline JPEG, and static WebP
+  decoders
+- **`regexp`**: RFC 9485 Unicode category escapes (`\p{...}`)
+- **`std/os` surfaces**: `environ`, `stat`, `abspath`, `term`/`signal`
+  packages, and clipboard
+- **`extra/aws`**: AWS SDKs — SigV4 core plus SNS, SQS (short poll),
+  and DynamoDB table ops
+- **Editor distribution**: versioned VS Code `.vsix`, Neovim plugin,
+  installer, the `@oxidean/shiki-oxl` grammar package, and `oxlmod`
+  syntax
+- **Benchmarks**: cross-language perf harness — core-8 corpus, driver,
+  CI leg, and a committed baseline
+- **`oxl test`**: `--only-tests` and `--emit-only` flags
+
+### Changed
+
+- **Native lane is the default** for `oxl build`/`run`/`test`
+- **Performance**: runtime `rt_strcat` capacity amortization, checker
+  SalIAS edge-cell freelist recycling, bounded `fmt` working set, and
+  a memory-bounded test driver (per-package scopes, streamed emit)
+
+### Fixed
+
+- Native-lane correctness: nil aggregate/`new()` box initialization,
+  bound-value shadowing of susp/type decls in call position
+- Checker: loop fixpoint convergence on rebound call results;
+  package-dir clause check resolves against the canonical path
+- Runtime: own-slice backing frees, susp-call child-frame retention
+  until scope drain, drain-time defer orphan scopes, strcat cap-grant
+  lifetime vs mid-scope frees, atomic allocation stats
+- `net/http`: `Handler.route` marked susp so handlers may suspend on
+  network I/O
+- `image`: VP8/WebP decoder edge cases (mode order, DC residual,
+  color-cache hash)
+- Release/CI pipeline: manifest downgrade suppression, bump-PR polling
+  bounds, macOS leg retry/timeout resilience
 
 ## [0.2.0] - 2026-11-05
 

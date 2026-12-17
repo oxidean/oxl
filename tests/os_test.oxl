@@ -20,6 +20,8 @@ fn test_file() {
     bad := os.writefile_("no/such/dir/f", "x")
     testing.expect(bad < 0, "write error is negative errno")
     testing.expect_streq(os.readfile_(p), "hello os", "read back")
+    e := os.remove(p)
+    testing.expect(e == nil, "cleanup remove")
 }
 
 fn main() {}

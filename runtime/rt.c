@@ -717,14 +717,35 @@ void *rt_scope_new(void) {
      * arena outlives us even when a susp caller dies before join_free
      * (released by every teardown path via arena_owner). */
     RtScope *cur = tls_scope;
-    if (cur) scope_pending_up(cur);
+    RtScope *asave = tls_alloc_scope;
+    /* A scope handle created while a return operand redirects allocation
+     * must parent under the surviving owner, like rt_scope_named: the
+     * lexical scope's join already ran, so a child linked there either
+     * lands in an arena the finish is about to free (dangling handle)
+     * or pins a pending count nothing will ever drain (deadlock). */
+    RtScope *owner = cur;
+    if (asave && asave != cur) owner = asave;
+    if (owner) scope_pending_up(owner);
     /* scope objects are runtime internals, not return data: allocate
-     * in the lexical scope even while a ret operand redirects user
+     * in the surviving owner even while a ret operand redirects user
      * allocations. The pending hold and arena_owner then describe the
      * same memory owner. */
-    RtScope *s = alloc_in(cur, (int64_t)sizeof *s, 0);
-    rt_scope_enter(s);
-    s->arena_owner = cur;
+    RtScope *s = alloc_in(owner, (int64_t)sizeof *s, 0);
+    if (owner != cur) {
+        /* rt_scope_enter derives the parent link from tls_scope. Route
+         * creation through the surviving owner; enter leaves tls_scope
+         * on the new scope, which is correct — rt_scope_new's scope
+         * becomes current either way. */
+        tls_scope = owner;
+        rt_scope_enter(s);
+        /* enter's alloc-cursor glue can promote s when the cursors
+         * compare equal under a non-frame redirect; restore the
+         * surviving owner so operand allocations still land there. */
+        tls_alloc_scope = asave;
+    } else {
+        rt_scope_enter(s);
+    }
+    s->arena_owner = owner;
     return s;
 }
 

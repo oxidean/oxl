@@ -27,7 +27,10 @@ jobs:
     # windows gets 180 (others 90): its suite runs ~3-4x slower than the
     # other legs and outgrew the 150-minute cap during stage0 findings;
     # the ubuntu/macOS legs now run ~60min and hit the old 60 cap (#251).
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 180 || 90 }}
+    # macOS gets 150: hosted-runner hardware varies ~6x (observed suite
+    # times 13-85min on main) and the un-carved crypto/http fixtures
+    # pushed a leg past the 90 cap mid-compile (#396 run 50064823214).
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 180 || (matrix.os == 'macos-latest' && 150 || 90) }}
     strategy:
       fail-fast: false
       matrix:

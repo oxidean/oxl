@@ -3504,6 +3504,40 @@ if printf '%s\n' "$pairsig_out" | grep -q 'expected `err`, found `str`'; then
     echo "FAIL pair signature still diagnosed at return site: $pairsig_out"; exit 1
 fi
 
+# #415: binding a void initializer (`x := println()`, `let x = f()`,
+# or a block-arm match used as a value) must be a check diag — every
+# lane used to emit invalid code, and native trapped inside the
+# compiler with slice-OOB 'escaped top scope'.
+cat > "$scratch/voidbind.oxl" <<'EOF'
+package main
+
+fn work() {
+    println("w")
+}
+
+fn f(c: int) {
+    x := match c {
+        1 => {
+            work()
+        }
+        _ => {
+            println("z")
+        }
+    }
+}
+
+fn main() {
+    f(1)
+    y := println("hi")
+}
+EOF
+voidbind_out=$("$SELFOXL" build "$scratch/voidbind.oxl" -o "$scratch/voidbindbin" 2>&1 || true)
+printf '%s\n' "$voidbind_out" | grep -Eq 'voidbind\.oxl:[0-9]+:[0-9]+: error \[check\] `x` binds `void`' || { echo "FAIL void match bind not diagnosed: $voidbind_out"; exit 1; }
+printf '%s\n' "$voidbind_out" | grep -Eq 'voidbind\.oxl:[0-9]+:[0-9]+: error \[check\] `y` binds `void`' || { echo "FAIL void call bind not diagnosed: $voidbind_out"; exit 1; }
+if printf '%s\n' "$voidbind_out" | grep -q 'trap'; then
+    echo "FAIL void bind still traps: $voidbind_out"; exit 1
+fi
+
 # #131: package-dir args — `oxl test` fans out over every leading dir,
 # build/run reject multiples, mixed dir+file lists and stray args are
 # loud usage errors (exit 2), and driver flags may interleave between

@@ -15940,6 +15940,9 @@ void o_f_check_reg_global(struct o_s_check_Ck* ck, OxlStr name, struct o_en_pars
     o_f_check_assignable(ck, want, it);
     t = want;
     }
+    if (((t >= 0LL) && ((*({ RtSlice _ms = ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == o_f_check_k_void()))) {
+    o_f_check_diag(ck, rt_str_lit("check"), rt_strcat(rt_strcat(rt_str_lit("global `"), name), rt_str_lit("` binds `void` — the initializer produces no value")));
+    }
     if (o_f_check_ty_carries_vbound(ck, t)) {
     o_f_check_diag(ck, rt_str_lit("check"), rt_strcat(rt_strcat(rt_str_lit("global `"), name), rt_str_lit("` stores a `reflect.Value` — Values are scope-bound and may not live in file-scope storage")));
     }
@@ -20947,6 +20950,9 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
     o_f_check_assignable(ck, want, it);
     t = want;
     }
+    if (((t >= 0LL) && ((*({ RtSlice _ms = ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == o_f_check_k_void()))) {
+    o_f_check_diag(ck, rt_str_lit("check"), rt_strcat(rt_strcat(rt_str_lit("`"), name), rt_str_lit("` binds `void` — the initializer produces no value")));
+    }
     int64_t pbits = ({ int64_t __rc; struct o_en_parser_Node* _ba3067 = init; rt_borrow_read(_ba3067); __rc = o_f_check_eff_all_bits(ck, env, _ba3067, t); rt_unborrow(_ba3067); __rc; });
     o_f_check_env_set(env, name, t, lo, hi);
     o_f_check_env_effprov_set(env, name, (o_f_check_env_effprov(env, name) | pbits));
@@ -21410,6 +21416,9 @@ void o_f_check_stmt(struct o_s_check_Ck* ck, struct o_en_parser_Node* s, struct 
 } else if ((*_ms).tag == 21) { struct o_en_parser_Node* e = (*_ms).u.v21.f_e; struct o_en_parser_Node* sc = (*_ms).u.v21.f_sc;     ({ struct o_en_parser_Node* _ba3183 = sc; rt_borrow_read(_ba3183); struct o_en_parser_Node* _ba3184 = e; rt_borrow_read(_ba3184); o_f_check_goin_stmt(ck, _ba3183, _ba3184, env); rt_unborrow(_ba3183); rt_unborrow(_ba3184); });
 } else if ((*_ms).tag == 23) { int64_t hi = (*_ms).u.v23.f_hi; int64_t lo = (*_ms).u.v23.f_lo; struct o_en_parser_Node* init = (*_ms).u.v23.f_init; OxlStr name = (*_ms).u.v23.f_name;     int64_t t = ({ int64_t __rc; struct o_en_parser_Node* _ba3185 = init; rt_borrow_read(_ba3185); __rc = o_f_check_expr(ck, _ba3185, env); rt_unborrow(_ba3185); __rc; });
     int64_t bs = ck->f_et;
+    if (((t >= 0LL) && ((*({ RtSlice _ms = ck->f_tyv; int64_t _mi = t; if (_mi < 0 || _mi >= _ms.len) rt_trap(10); (struct o_s_check_T*)_ms.ptr + _mi; })).f_k == o_f_check_k_void()))) {
+    o_f_check_diag(ck, rt_str_lit("check"), rt_strcat(rt_strcat(rt_str_lit("`"), name), rt_str_lit("` binds `void` — the initializer produces no value")));
+    }
     int64_t pbits = ({ int64_t __rc; struct o_en_parser_Node* _ba3186 = init; rt_borrow_read(_ba3186); __rc = o_f_check_eff_all_bits(ck, env, _ba3186, t); rt_unborrow(_ba3186); __rc; });
     o_f_check_env_set(env, name, t, lo, ((int64_t)((uint64_t)(lo) + (uint64_t)(rt_len(name)))));
     o_f_check_env_effprov_set(env, name, (o_f_check_env_effprov(env, name) | pbits));

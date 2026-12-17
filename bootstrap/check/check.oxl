@@ -5237,6 +5237,9 @@ fn reg_global(ck: mut Ck, name: str, ty: ref parser.Node, init: ref parser.Node,
         assignable(ck, want, it)
         t = want
     }
+    if t >= 0 && ck.tyv[t].k == k_void() {
+        diag(ck, "check", "global `" + name + "` binds `void` — the initializer produces no value")
+    }
     if ty_carries_vbound(ck, t) {
         diag(ck, "check", "global `" + name + "` stores a `reflect.Value` — Values are scope-bound and may not live in file-scope storage")
     }
@@ -10145,6 +10148,9 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 assignable(ck, want, it)
                 t = want
             }
+            if t >= 0 && ck.tyv[t].k == k_void() {
+                diag(ck, "check", "`" + name + "` binds `void` — the initializer produces no value")
+            }
             pbits := eff_all_bits(ck, env, init, t)
             env_set(env, name, t, lo, hi)
             env_effprov_set(env, name, env_effprov(env, name) | pbits)
@@ -10704,6 +10710,9 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
         parser.Node.Bind{name, init, lo, hi} => {
             t := expr(ck, init, env)
             bs := ck.et
+            if t >= 0 && ck.tyv[t].k == k_void() {
+                diag(ck, "check", "`" + name + "` binds `void` — the initializer produces no value")
+            }
             // decl span is the name token itself — `lo` is its offset
             pbits := eff_all_bits(ck, env, init, t)
             env_set(env, name, t, lo, lo + len(name))

@@ -349,13 +349,13 @@ grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 sect "oxl test: native LIR + regalloc"
 out=$("$TB/tests__native_lir_test$EXE")
 printf '%s\n' "$out" >&2
-for t in test_lir_add test_lir_alloc_add test_lir_ctrl test_lir_match test_lir_spill test_lir_logic test_lir_defer test_lir_layout test_lir_defer_loop test_lir_loop_live test_lir_float_clobber test_lir_loop_wide test_lir_pairret test_lir_generic_mkslice test_lir_spill_entry_path test_lir_verify_edges; do
+for t in test_lir_add test_lir_alloc_add test_lir_ctrl test_lir_match test_lir_spill test_lir_logic test_lir_defer test_lir_layout test_lir_defer_loop test_lir_loop_live test_lir_float_clobber test_lir_fp_many test_lir_loop_wide test_lir_pairret test_lir_generic_mkslice test_lir_spill_entry_path test_lir_verify_edges; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL native-lir: $out"; exit 1; }
 done
 # exercise the real CLI path: every fixture must emit through both LIR
 # modes, produce a well-formed dump, and repeated dumps must be
 # byte-identical (WI-0044 determinism contract)
-for f in add ctrl match spill logic defer layout deferloop looplive floatlive loopwide pairret generic fixarith fixfmod mixargs sretfwd strcat5; do
+for f in add ctrl match spill logic defer layout deferloop looplive floatlive fpmany loopwide pairret generic fixarith fixfmod mixargs sretfwd strcat5; do
     for m in lir lir-alloc; do
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.1" || { echo "FAIL native-lir cli $m $f"; exit 1; }
         "$CGENEXE" --emit "$m" "bootstrap/codegen/native/testdata/$f.oxl" > "$scratch/lir-$m-$f.2" || { echo "FAIL native-lir cli $m $f rerun"; exit 1; }
@@ -461,6 +461,7 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "bootstrap/codegen/native/testdata/fixarith.oxl:td-fixarith" \
         "bootstrap/codegen/native/testdata/mixargs.oxl:td-mixargs" \
         "bootstrap/codegen/native/testdata/fpargsave.oxl:td-fpargsave" \
+        "bootstrap/codegen/native/testdata/fpmany.oxl:td-fpmany" \
         "bootstrap/codegen/native/testdata/immjoin.oxl:td-immjoin" \
         "bootstrap/codegen/native/testdata/sretfwd.oxl:td-sretfwd" \
         "bootstrap/codegen/native/testdata/newnil.oxl:td-newnil" \

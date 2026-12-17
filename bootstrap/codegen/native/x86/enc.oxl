@@ -1060,8 +1060,9 @@ fn x_cv(e: mut Enc, dst: int, a: int, dw: int) {
     }
     if mw == 32 {
         // 32-bit mov zero-extends the top — a byte/dword vreg's upper
-        // bits are undefined otherwise
-        eb(e, rex(0, 0, 0, dr / 8))
+        // bits are undefined otherwise. dr==dr needs REX.R and REX.B:
+        // a high reg otherwise decodes the move from the low alias.
+        eb(e, rex(0, dr / 8, 0, dr / 8))
         eb(e, 137)
         eb(e, modrm(3, dr % 8, dr % 8))
     }
@@ -2609,6 +2610,14 @@ fn x_call_ret(e: mut Enc, o: native.LirOp) {
         }
         mov_rr(e, 10, src)
     }
+    // A two-SSE return reads xmm0/xmm1. If the first result's home is
+    // xmm1, storing it first would destroy the second result before its
+    // own store; xmm15 is encoder scratch and never an allocatable home.
+    bsnap := 0
+    if o.aux == 2 && o.dst >= 0 && vhome(e, o.dst) == 1 && o.b >= 0 && vhome(e, o.b) == 1 && bfp == 1 && dfp == 1 && vpreg(e, o.dst) == 1 {
+        movsd_rr(e, 15, 1)
+        bsnap = 1
+    }
     if o.aux >= 1 && o.dst >= 0 && vhome(e, o.dst) == 1 {
         if dfp == 1 {
             fst_vreg(e, o.dst, 0)
@@ -2621,6 +2630,9 @@ fn x_call_ret(e: mut Enc, o: native.LirOp) {
             src := 0
             if dfp == 1 {
                 src = 1
+            }
+            if bsnap == 1 {
+                src = 15
             }
             fst_vreg(e, o.b, src)
         } else {

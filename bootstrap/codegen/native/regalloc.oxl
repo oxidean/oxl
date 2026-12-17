@@ -802,7 +802,7 @@ fn reload_op(f: mut LirFn, rw: mut Rew, spillof: ref collections.Map, v: int) ->
     return nv
 }
 
-fn split_spills(f: mut LirFn, is: []Interval) -> int {
+fn split_spills(f: mut LirFn, is: []Interval, basev: int) -> int {
     spillof := spillof_new(is)
     nsp := 0
     i2 := 0
@@ -824,7 +824,21 @@ fn split_spills(f: mut LirFn, is: []Interval) -> int {
             o2 := f.blocks[bi].ops[j2]
             if o2.k == k_spill() || o2.k == k_reload() {
                 // spill/reload operands are materialized slot traffic —
-                // never rewritten (a reload would load an uninit slot)
+                // never rewritten (a reload would load an uninit slot).
+                // fp_call_saves edges on an already-spilled original
+                // vreg are redundant: the allocator keeps that value in
+                // the same slot, so dropping them lets the original
+                // interval die instead of pinning the spill forever.
+                ov := -1
+                if o2.k == k_spill() {
+                    ov = o2.a
+                } else {
+                    ov = o2.dst
+                }
+                if ov >= 0 && ov < basev && is_spilled(spillof, ov) == 1 {
+                    j2 = j2 + 1
+                    continue
+                }
                 rw.out = push(rw.out, o2)
                 j2 = j2 + 1
                 continue
@@ -1387,7 +1401,7 @@ fn alloc(f: LirFn, rf: ref RegFile) -> own Alloc {
     ever := collections.map_new()
     mark_ever(ever, fb, is)
     for a.iters < 32 && nspilled(is) > 0 && nhardspill(is) == 0 {
-        split_spills(fb, is)
+        split_spills(fb, is, basev)
         // Splitting exposes the constant-write/slot-reload shape this
         // pass forwards; rerun copy propagation afterward so the movs
         // it creates can fold back to the single-def immediates.

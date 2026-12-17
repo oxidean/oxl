@@ -62,7 +62,7 @@ fn lfld(lx: mut L, off: int) -> int {
 // the innermost live scope = tls_scope (kept current by scope enter /
 // park snapshots — same value the C lane reads as tls_scope)
 fn lcursc(lx: mut L) -> int {
-    return lrt(lx, "rt_scope_current", mkslice(int, 0), w64())
+    return lrt(lx, "rt_scope_lexical_current", mkslice(int, 0), w64())
 }
 
 // gsusp_ret: snapshot the live scope, restore the caller's, return
@@ -371,8 +371,8 @@ fn lscope_open(lx: mut L, implicit: int) -> int {
     return off
 }
 
-// join+finish frame scope at field `off` — one park state
-fn lscope_close(lx: mut L, off: int) {
+// join-only frame-scope close half — one park state.
+fn lscope_join(lx: mut L, off: int) {
     lpark_emit(lx)
     a := lfld(lx, off)
     pv := mkslice(int, 0)
@@ -380,6 +380,10 @@ fn lscope_close(lx: mut L, off: int) {
     pv = push(pv, lx.taskv)
     p := lrt(lx, "rt_scope_join_poll", pv, w32())
     lpoll_split(lx, p)
+}
+
+// finish-only frame-scope close half after any join has completed.
+fn lscope_finish(lx: mut L, off: int) {
     a2 := lfld(lx, off)
     ev := push(mkslice(int, 0), a2)
     e := lrt(lx, "rt_scope_finish", ev, w64())
@@ -405,6 +409,29 @@ fn lscope_close(lx: mut L, off: int) {
     lemit(lx, ob3)
     ledge(lx, lx.cur, zb)
     lx.cur = zb
+}
+
+// join+finish frame scope at field `off` — normal scope exits keep
+// the combined operation; return paths split it around defers/operands.
+fn lscope_close(lx: mut L, off: int) {
+    lscope_join(lx, off)
+    lscope_finish(lx, off)
+}
+
+fn lscope_join_drain(lx: mut L, from: int) {
+    j := len(lx.sopen) - 1
+    for j >= from {
+        lscope_join(lx, lx.sopen[j])
+        j = j - 1
+    }
+}
+
+fn lscope_finish_drain(lx: mut L, from: int) {
+    j := len(lx.sopen) - 1
+    for j >= from {
+        lscope_finish(lx, lx.sopen[j])
+        j = j - 1
+    }
 }
 
 // drain scopes sopen[from..] innermost first (ret=0, brk/cont=loop d)
@@ -1121,6 +1148,7 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
         rsp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), rsa), w64())
         lrt(lx, "rt_scope_alloc_redirect", push(mkslice(int, 0), rsp), 0)
     }
+    lscope_join_drain(lx, 0)
     dv := push(mkslice(int, 0), lload(lx, lx.frv, 24, w64()))
     lrt(lx, "rt_defer_drain_to", dv, 0)
     if vals != nil {
@@ -1179,7 +1207,7 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
     }
     // operands + result stores landed in the frame — only now does
     // the iteration scope drain, then the task exits
-    lscope_drain(lx, 0)
+    lscope_finish_drain(lx, 0)
     z := limm(lx, 0, w32())
     lexit_susp(lx, z)
 }
@@ -1226,7 +1254,7 @@ fn lfn_susp_tail(lx: mut L) {
     save := lx.cur
     lx.cur = 0
     // saved = tls_scope; tls_scope = fr->cur_scope; dispatch fr->state
-    cs := lrt(lx, "rt_scope_current", mkslice(int, 0), w64())
+    cs := lrt(lx, "rt_scope_lexical_current", mkslice(int, 0), w64())
     lmov(lx, lx.savedv, cs, w64())
     pv := push(mkslice(int, 0), lload(lx, lx.frv, 0, w64()))
     lrt(lx, "rt_scope_set", pv, 0)

@@ -4582,12 +4582,22 @@ fn gfor_wrap(g: mut G, body: ref parser.Node) -> int {
     return w
 }
 
-// `gisc_drain` leaves every implicit iter-scope open at this point,
-// innermost first — ret exits all enclosing iterations.
+// ret drains split join from finish: children of every open scope are
+// joined before enclosing defers run, but finish (which frees the arena)
+// happens only after return operands evaluate.
+fn gisc_join(g: mut G) {
+    k := len(g.iscp) - 1
+    for k >= 0 {
+        wln(g, "    rt_scope_join_wait(&_sc" + itoa(g.iscp[k]) + ");")
+        k = k - 1
+    }
+}
+
 fn gisc_drain(g: mut G) {
     k := len(g.iscp) - 1
     for k >= 0 {
-        wln(g, "    rt_scope_leave(&_sc" + itoa(g.iscp[k]) + ");")
+        wln(g, "    { int64_t _e = rt_scope_finish(&_sc" + itoa(g.iscp[k]) + ");")
+        wln(g, "      if (_e) rt_scope_propagate(tls_scope, _e); }")
         k = k - 1
     }
 }
@@ -4668,6 +4678,7 @@ fn gs(g: mut G, s: ref parser.Node) {
             if len(g.iscp) > 0 {
                 wln(g, "    rt_scope_alloc_redirect((void*)rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
             }
+            gisc_join(g)
             gdefers(g)
             if vals == nil {
                 gisc_drain(g)
@@ -5466,6 +5477,7 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     // live; the result lands in frame slots (park-safe)
                     // so the drains can follow it
                     gfret_redirect(g)
+                    gfscope_join_drain(g, 0)
                     gdefers(g)
                     gfsusp_call(g, vals.v, sn, 3, pa, pe, pr2.vt)
                     // a park forgets tls_scope — re-redirect for the
@@ -5473,12 +5485,13 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     gfret_redirect(g)
                     cv2 := gconv_v(g, vals.v, "fr->" + pa, g.cret)
                     wln(g, "    fr->result = (struct o_ret_" + cname(g.cur) + "){ " + cv2 + ", fr->" + pe + " };")
-                    gfscope_drain(g, 0)
+                    gfscope_finish_drain(g, 0)
                     gsusp_ret(g, "RT_READY")
                     return
                 }
             }
             gfret_redirect(g)
+            gfscope_join_drain(g, 0)
             gdefers(g)
             if vals != nil {
                 if g.retk == 2 && vals.next != nil {
@@ -5508,7 +5521,7 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     }
                 }
             }
-            gfscope_drain(g, 0)
+            gfscope_finish_drain(g, 0)
             gsusp_ret(g, "RT_READY")
         }
         parser.Node.If{cond, then, els} => {
@@ -5654,9 +5667,43 @@ fn gfscope_close(g: mut G, i: int) {
     wln(g, "      if (_e) rt_scope_propagate(tls_scope, _e); }")
 }
 
+// join one frame scope without finishing it: return paths need
+// children drained before defers while keeping scope arenas live for
+// operand evaluation.
+fn gfscope_join(g: mut G, i: int) {
+    k := g.staten
+    g.staten = g.staten + 1
+    g.states = push(g.states, k)
+    wln(g, "    fr->state = " + itoa(k) + ";")
+    wln(g, "    if (rt_scope_join_poll(&fr->sc" + itoa(i) + ", task) == RT_PENDING) { fr->cur_scope = tls_scope; tls_scope = saved; return RT_PENDING; }")
+    wln(g, "    s" + itoa(k) + ": ;")
+}
+
+fn gfscope_join_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        gfscope_join(g, g.sopen[j])
+        j = j - 1
+    }
+}
+
+// finish-only half of gfscope_close, after operand evaluation.
+fn gfscope_finish(g: mut G, i: int) {
+    wln(g, "    { int64_t _e = rt_scope_finish(&fr->sc" + itoa(i) + ");")
+    wln(g, "      if (_e) rt_scope_propagate(tls_scope, _e); }")
+}
+
+fn gfscope_finish_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        gfscope_finish(g, g.sopen[j])
+        j = j - 1
+    }
+}
+
 // close every frame scope open at stack depth `from`, innermost first —
-// break/continue/return exits route through this: a bare goto orphans
-// the scope's live children and leaks the frame-resident RtScope
+// break/continue exits route through this: a bare goto orphans the
+// scope's live children and leaks the frame-resident RtScope.
 fn gfscope_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {

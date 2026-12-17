@@ -1,0 +1,14 @@
+package main
+
+struct Holder { items: []str, text: str }
+
+let garr: []str = mkslice(str, 1)
+
+fn saveit(s: str) {
+    h := Holder{items: garr, text: "fixed"}
+    h.text = s
+}
+
+fn main() {
+    saveit("x")
+}

@@ -56,5 +56,17 @@ directly with no `cc` invocation — and is the basis for making
 - **Native ALU regression**: native is currently *slower* than the
   C lane on pure arithmetic loops — under investigation.
 
+## WI-0053 measurement gate (2026-12-16)
+
+The medium-project gate is **not met yet**. Building `cmd/oxl`
+with `--target native` reaches lowering but fails after ~45.6s
+(~882MB peak RSS) on the remaining `parser.Node` layout/match gaps;
+because emit/link never complete, honest check/emit/link split timings
+cannot be recorded for that build. The comparison point on the same
+host is a generated single-package Go program with the same nonblank
+source-line count (~48.8k LOC): first build ~557ms, warm median
+~51ms (median of 3). This measurement is a gate failure signal for
+WI-0053, not an acceptance result.
+
 See `bench/results/` for the machine-readable records and
 `.ox-agent` work items WI-0051/52/53 for the program status.

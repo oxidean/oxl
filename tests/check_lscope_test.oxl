@@ -351,6 +351,18 @@ fn test_lscope_globalinitprobe() {
     expect1("globalinitprobe.oxl", 0, "global initializer loops stay unwrapped")
 }
 
+fn test_lscope_sendpubdirectprobe() {
+    expect1("sendpubdirectprobe.oxl", 0, "direct channel publication in a loop bails")
+}
+
+fn test_lscope_condcallprobe() {
+    expect1("condcallprobe.oxl", 0, "loop-condition call effects update with loop-carried backing")
+}
+
+fn test_lscope_rootlessstoreprobe() {
+    expect1("rootlessstoreprobe.oxl", 0, "rootless aggregate backing store propagates callee effects")
+}
+
 fn test_lscope_c_emit_wrap() {
     out := codegen.emit(ckfx("wrap.oxl"), 0, "")
     if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
@@ -441,4 +453,13 @@ fn test_lscope_retain_matchindep() {
 
 fn test_lscope_retain_alias() {
     expect_retention_diags("retainalias.oxl", 1, "param store through a global alias diags")
+}
+
+fn test_lscope_retain_localfield() {
+    r := ckfx("retainlocalfield.oxl")
+    testing.expect(len(r.ck.diags) == 0, "local value aggregate field stores stay legal")
+}
+
+fn test_lscope_retain_sharedbacking() {
+    expect_retention_diags("retainsharedbacking.oxl", 1, "store through shared slice backing diags")
 }

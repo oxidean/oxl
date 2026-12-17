@@ -1477,6 +1477,11 @@ void *rt_scope_current(void) {
      * to memory the drain is tearing down. */
     return tls_alloc_scope ? (void *)tls_alloc_scope : (void *)tls_scope;
 }
+/* internal frame bookkeeping uses the lexical cursor. Unlike
+ * rt_scope_current it deliberately ignores return-time allocation
+ * redirects: cancellation must walk every still-linked explicit scope
+ * before the frame that owns it can be released. */
+void *rt_scope_lexical_current(void) { return (void *)tls_scope; }
 void rt_scope_set(void *s) {
     /* context switches move the allocation cursor only in the normal
      * unredirected state. A ret redirect is an override and survives
@@ -1548,6 +1553,16 @@ static int join_scope(RtScope *s) {
     if (tls_alloc_scope == s) tls_alloc_scope = up;
     if (ao) scope_done(ao);
     return err;
+}
+
+/* blocking child join without teardown. Return paths use this split:
+ * children must finish before enclosing defers run, while the scope's
+ * arena stays alive until return operands have been evaluated. */
+void rt_scope_join_wait(RtScope *s) {
+    if (!s) return;
+    oxl_mu_lock(&s->mu);
+    while (s->pending > 0) oxl_cv_wait(&s->cv, &s->mu);
+    oxl_mu_unlock(&s->mu);
 }
 
 /* frame-task join: register as the scope's joiner, or READY if drained */

@@ -9,10 +9,12 @@ anchor; document the new semantics. NO build caching, NO arm64
 
 ## Contracts
 
-- **Default resolution**: `target_lane()` returns `"native"` when
-  `--target` is absent and `OXL_TARGET` env is unset; `OXL_TARGET=c`
-  or `--target c` select today's C path verbatim. Explicit
-  `--target js|llvm|c` unchanged.
+- **Default resolution**: when `--target` is absent and `OXL_TARGET`
+  is unset, `target_lane()` returns `"native"` only on hosts where
+  `native_default_ok()` permits it (currently Linux x86-64); other
+  hosts keep selecting `"c"`. `OXL_TARGET=c` or `--target c` select
+  today's C path verbatim everywhere. Explicit `--target js|llvm|c`
+  unchanged.
 - **Carve semantics (ADR-0038)**: a source the native lane cannot
   emit exits non-zero with `native carve: <reason>` and a
   `retry with --target c` hint. No silent lane switch, no

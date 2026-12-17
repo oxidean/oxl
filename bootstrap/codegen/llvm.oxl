@@ -975,6 +975,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_leave" {
         d = "void @rt_scope_leave(ptr)"
     }
+    if name == "rt_scope_join_wait" {
+        d = "void @rt_scope_join_wait(ptr)"
+    }
     if name == "rt_scope_try" {
         d = "i32 @rt_scope_try(ptr)"
     }
@@ -1713,6 +1716,17 @@ fn lret_redirect(g: mut G) {
         }
         p := lcallrt(g, "ptr", "rt_scope_parent", "ptr " + a)
         lcallrtv(g, "rt_scope_alloc_redirect", "ptr " + p)
+    }
+}
+
+// join-only half of a return drain for plain fns: children finish
+// before enclosing defers, while rt_scope_leave remains the finish
+// half after return operands have evaluated.
+fn lscope_join_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        lcallrtv(g, "rt_scope_join_wait", "ptr %sc" + itoa(g.sopen[j]))
+        j = j - 1
     }
 }
 
@@ -3180,6 +3194,7 @@ fn ls(g: mut G, s: ref parser.Node) {
                         // drains can therefore follow it instead of
                         // preceding the operand
                         lret_redirect(g)
+                        lfscope_join_drain(g, 0)
                         ldefers(g)
                         lfsusp_go(g, vals.v, 3, pa, pe, pr2.vt)
                         // a park forgets tls_scope — re-redirect for
@@ -3192,12 +3207,13 @@ fn ls(g: mut G, s: ref parser.Node) {
                         ra := linsv(g, rtag, "zeroinitializer", lty(g, g.cret), cv, 0)
                         rb := linsv(g, rtag, ra, "i64", vev, 1)
                         lstore(g, rtag, rb, lfresult_p(g))
-                        lfscope_drain(g, 0)
+                        lfscope_finish_drain(g, 0)
                         lsusp_ret(g, "0")
                         return
                     }
                 }
                 lret_redirect(g)
+                lfscope_join_drain(g, 0)
                 ldefers(g)
                 if vals != nil && vals.next != nil {
                     lscan_susp(g, vals.v)
@@ -3236,13 +3252,14 @@ fn ls(g: mut G, s: ref parser.Node) {
                         lstore(g, lty(g, g.cret), v, lfresult_p(g))
                     }
                 }
-                lfscope_drain(g, 0)
+                lfscope_finish_drain(g, 0)
                 lsusp_ret(g, "0")
                 return
             }
             // defers and operands both allocate in the surviving
             // scope — redirect before either runs
             lret_redirect(g)
+            lscope_join_drain(g, 0)
             ldefers(g)
             if vals == nil {
                 lscope_drain(g, 0)
@@ -6248,11 +6265,10 @@ fn lfscope_addr(g: mut G, i: int) -> str {
     return p
 }
 
-// join+finish for frame scope i — parks on rt_scope_join_poll, then
-// teardown; a trapped child propagates to the enclosing tls scope.
+// join-only frame-scope close half — parks on rt_scope_join_poll.
 // The scope address recomputes at s_k — its operand regs were built
 // pre-park and can't be spelled across the resume boundary.
-fn lfscope_close(g: mut G, i: int) {
+fn lfscope_join(g: mut G, i: int) {
     k := g.staten
     g.staten = g.staten + 1
     g.states = push(g.states, k)
@@ -6266,6 +6282,10 @@ fn lfscope_close(g: mut G, i: int) {
     llb(g, pend)
     lsusp_ret(g, "1")
     llb(g, "st" + itoa(k))
+}
+
+// finish-only frame-scope close half after any join has completed.
+fn lfscope_finish(g: mut G, i: int) {
     a2 := lfscope_addr(g, i)
     e := lcallrt(g, "i32", "rt_scope_finish", "ptr " + a2)
     ez := lreg(g)
@@ -6281,6 +6301,29 @@ fn lfscope_close(g: mut G, i: int) {
     lcallrtv(g, "rt_scope_propagate", "ptr " + tl + ", i64 " + e64)
     lfin(g, cont)
     llb(g, cont)
+}
+
+// join+finish for frame scope i — normal scope exits keep the
+// combined operation; return paths split it around defers/operands.
+fn lfscope_close(g: mut G, i: int) {
+    lfscope_join(g, i)
+    lfscope_finish(g, i)
+}
+
+fn lfscope_join_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        lfscope_join(g, g.sopen[j])
+        j = j - 1
+    }
+}
+
+fn lfscope_finish_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        lfscope_finish(g, g.sopen[j])
+        j = j - 1
+    }
 }
 
 // close every open frame scope at depth `from` — break/continue/

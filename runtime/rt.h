@@ -225,6 +225,7 @@ void rt_scope_enter_iter(RtScope *s); /* implicit per-iteration scope */
 void rt_scope_leave(RtScope *s);
 int rt_scope_try(RtScope *s); /* join; return trap code without propagating */
 int rt_scope_join_poll(RtScope *s, RtTask *t); /* frame join: READY/PENDING */
+void rt_scope_join_wait(RtScope *s);
 int rt_scope_finish(RtScope *s);              /* post-join teardown -> err */
 void rt_scope_propagate(RtScope *p, int64_t err); /* trap err -> parent (or abort) */
 void rt_sigpipe_ignore(void);                 /* SIGPIPE -> SIG_IGN (server write path) */
@@ -240,7 +241,8 @@ int rt_run_root(RtFrame *fr);                     /* drive a task to completion 
 void rt_task_wake(RtTask *t);                    /* re-enqueue a suspended task */
 int rt_cancelled(void);
 int rt_is_root(void);              /* the rt_run_root-entered task mark */
-void *rt_scope_current(void);      /* caller's innermost scope (`curscope()`) */
+void *rt_scope_current(void);      /* caller-visible scope handle (`curscope()`) */
+void *rt_scope_lexical_current(void); /* internal live lexical scope cursor */
 void *rt_scope_named(void);        /* mkscope(): named child scope handle */
 int64_t rt_scope_join_named(void *s); /* blocking join (non-frame ctx) */
 int64_t rt_scope_finish_named(void *s); /* join teardown after READY */

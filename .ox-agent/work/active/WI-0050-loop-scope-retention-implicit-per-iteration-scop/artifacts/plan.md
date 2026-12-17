@@ -48,7 +48,7 @@ analysis lands with zero emitted-code delta.
 fixed for the common plain-fn case.
 
 1. `Node.For` lowering in `codegen.oxl` reads the verdict:
-   wrap → `{ RtScope _scN; rt_scope_enter(&_scN); <body>;
+   wrap → `{ RtScope _scN; rt_scope_enter_iter(&_scN); <body>;
    rt_scope_leave(&_scN); }` per iteration (codegen.oxl:4664
    shape); skip → today's emission verbatim.
 2. **Edge exits**: `ret`/`Node.Break`/`Node.Continue` inside a
@@ -69,13 +69,17 @@ fixed for the common plain-fn case.
 **P50.2 landed notes (implementation-time amendments)**
 
 - Emission: plain-ctx `Node.For` wraps on `body`'s `NList.lsc == 1`:
-  `{ RtScope _scN; rt_scope_enter(&_scN); <body>;
+  `{ RtScope _scN; rt_scope_enter_iter(&_scN); <body>;
   rt_scope_leave(&_scN); }`. `g.iscp` tracks open implicit scope
-  ids; `Ret` first redirects `tls_scope` to the parent of the
-  outermost scope the drain closes, then runs `gdefers`, evaluates
-  and stores the return operands, drains all open ids
-  innermost-first, and returns — defer and operand allocations land
-  in the surviving scope, so neither dies with the iteration arena.
+  ids; `Ret` first redirects the allocation cursor (not the lexical
+  `tls_scope` cleanup chain) through `rt_scope_alloc_redirect` to the
+  parent of the outermost scope the drain closes. Scope teardown is
+  split: children of all open ids join innermost-first before
+  `gdefers` runs, then return operands evaluate while their backing
+  is still live, and only then are the scopes finished innermost-first
+  — defer and operand allocations land in the surviving scope, neither
+  dies with the iteration arena, and explicit-scope children finish
+  before enclosing defers.
   `Break`/`Continue` leave the top only.
 - Escape-walk refinement found by the first self-host gate (the
   snapshot compiler segfaulted at 237 wrapped loops): the original

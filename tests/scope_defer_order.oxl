@@ -1,0 +1,50 @@
+package main
+
+// Regression: returning through an explicit scope joins the scope's
+// children before the enclosing fn's defers run, while return-operand
+// evaluation still happens after the defer drain. The leaf sleeps long
+// enough that a defer-first join order deterministically observes it
+// unfinished.
+import "std/time"
+
+fn leaf(s: shared, f: shared) {
+    sadd(s, 1)
+    time.sleep_ms(40)
+    sadd(f, 1)
+}
+
+fn assert_finished(f: shared) {
+    assert(sadd(f, 0) == 1)
+}
+
+fn with_return_defer(s: shared, f: shared) {
+    defer assert_finished(f)
+    // a leaf suspend point keeps this fn on the frame lanes, so the
+    // scope/defer ordering below exercises the poll-machine paths too
+    msleep(1)
+    scope {
+        spawn leaf(s, f)
+        return
+    }
+}
+
+fn read_after_sleep(g: shared) -> int {
+    msleep(1)
+    return sget(g)
+}
+
+fn operand_after_defer(g: shared) -> int {
+    defer sset(g, 42)
+    return read_after_sleep(g)
+}
+
+fn main() {
+    s := mkshared(0)
+    f := mkshared(0)
+    with_return_defer(s, f)
+    assert(sadd(s, 0) == 1)
+    assert(sadd(f, 0) == 1)
+    g := mkshared(1)
+    assert(operand_after_defer(g) == 42)
+    println("scope-defer-order ok")
+}

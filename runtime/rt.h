@@ -192,6 +192,11 @@ struct RtScope {
      * frame's, kept by the task's own holds). */
     struct RtScope *arena_owner;
     volatile int dead;
+    /* implicit per-iteration scope (WI-0050): task creation walks
+     * past these markers so an async task is owned by the first
+     * explicit/task scope instead of deadlocking the iteration-end
+     * join. Explicit `scope {}` blocks keep the bit clear. */
+    volatile int implicit;
     /* scope-owned channels: `chan own T` registers here via
      * rt_mkchan_scoped; teardown marks each closed, wakes its waiters,
      * and drops every buffered payload through the chan's drop_elem.
@@ -216,10 +221,13 @@ extern _Thread_local RtScope *tls_scope;
  * lane allocates scope storage as raw bytes in the entry block) */
 int64_t rt_scope_sizeof(void);
 void rt_scope_enter(RtScope *s);
+void rt_scope_enter_iter(RtScope *s); /* implicit per-iteration scope */
 void rt_scope_leave(RtScope *s);
 int rt_scope_try(RtScope *s); /* join; return trap code without propagating */
 int rt_scope_join_poll(RtScope *s, RtTask *t); /* frame join: READY/PENDING */
+void rt_scope_join_wait(RtScope *s);
 int rt_scope_finish(RtScope *s);              /* post-join teardown -> err */
+void rt_scope_close_chans(RtScope *s);        /* early resource close: ret drains only */
 void rt_scope_propagate(RtScope *p, int64_t err); /* trap err -> parent (or abort) */
 void rt_sigpipe_ignore(void);                 /* SIGPIPE -> SIG_IGN (server write path) */
 void *rt_scope_new(void);                     /* heap scope: opaque size for lib code */
@@ -234,7 +242,8 @@ int rt_run_root(RtFrame *fr);                     /* drive a task to completion 
 void rt_task_wake(RtTask *t);                    /* re-enqueue a suspended task */
 int rt_cancelled(void);
 int rt_is_root(void);              /* the rt_run_root-entered task mark */
-void *rt_scope_current(void);      /* caller's innermost scope (`curscope()`) */
+void *rt_scope_current(void);      /* caller-visible scope handle (`curscope()`) */
+void *rt_scope_lexical_current(void); /* internal live lexical scope cursor */
 void *rt_scope_named(void);        /* mkscope(): named child scope handle */
 int64_t rt_scope_join_named(void *s); /* blocking join (non-frame ctx) */
 int64_t rt_scope_finish_named(void *s); /* join teardown after READY */
@@ -276,6 +285,7 @@ void rt_usleep(int64_t usecs);
 /* --- allocation & ownership checks (ownership.md) --- */
 void *rt_alloc(int64_t size);       /* scope arena if inside scope, else heap */
 void *rt_alloc_own(int64_t size);   /* always heap (escaping data) */
+void *rt_alloc_taskarg(int64_t size); /* spawn arg record in the selected task-owner scope */
 void rt_borrow_read(void *obj);
 void rt_borrow_mut(void *obj);
 void rt_unborrow(void *obj);
@@ -625,4 +635,8 @@ void oxl_main(void);
  * load/store). Frame-inline RtScope storage needs a compile-time bound
  * — rt_scope_sizeof() is runtime; emitted code sizes sc fields by this. */
 void rt_scope_set(void *s);
+void *rt_scope_alloc_current(void);   /* allocation cursor (usually == current scope) */
+void rt_scope_alloc_set(void *s);    /* ret-operand allocation redirect */
+void rt_scope_alloc_redirect(void *s); /* compose nested ret redirects: outer ancestor wins */
+void *rt_scope_parent(void *s);      /* entered parent link — ret-operand redirect target */
 #define RT_SCOPE_MAX 512

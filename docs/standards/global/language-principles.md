@@ -5,7 +5,10 @@ truth: `docs/specs/2026-11-03-language-design.md`.
 
 - **No tracing GC.** Reclamation is hybrid: scope arenas by default
   (bulk-freed at scope close), owned heap objects for data that escapes
-  or outlives its scope. Escaping data is explicit.
+  or outlives its scope. Escaping data is explicit. Loop bodies receive
+  an implicit per-iteration arena boundary when the checker can prove
+  no arena-capable value escapes; unproven loops keep whole-function
+  timing, and `scope {}` remains the explicit control.
 - **Memory safety is dynamic.** Ownership/borrow rules are enforced at
   runtime — both mutable-aliasing and dangling checks — on by default;
   `unsafe` only via explicit opt-out. Violations trap. One gap: an

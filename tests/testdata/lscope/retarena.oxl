@@ -1,0 +1,16 @@
+package main
+
+fn finda(n: int) -> str {
+    i := 0
+    for i < n {
+        if i * i > n {
+            return "hit " + itoa(i)
+        }
+        i = i + 1
+    }
+    return "none"
+}
+
+fn main() {
+    println(finda(50))
+}

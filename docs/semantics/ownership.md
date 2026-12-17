@@ -19,7 +19,12 @@ contract the typechecker, codegen, and runtime are built against.
   params, locals, temporaries — come from the enclosing scope's arena.
   Arena memory is bulk-freed when the scope closes. Arena objects may
   NOT escape their scope — the typechecker rejects returning arena
-  references or sending them up-scope. Assigning a scope-backed slice
+  references or sending them up-scope, and rejects direct stores of
+  parameter-derived arena-capable data into file-scope storage. This
+  check reads only the stored expression's own provenance. Call results
+  are not covered, so `saved = keep(v)` is not rejected when `keep`
+  returns its `str` parameter (call-result retention: #403). Assigning
+  a scope-backed slice
   to an outer struct field is NOT currently checked — storing one and
   accessing it after the scope closes reads freed storage.
   `new(T)` is the exception: it allocates via `rt_alloc_own` (owned
@@ -27,6 +32,43 @@ contract the typechecker, codegen, and runtime are built against.
   the scope closes — it lives until an explicit `rt_free` (extern C
   callers, or `rt_free` through the FFI surface) or process exit; the
   code generator does not emit handle-death reclamation today.
+
+### Implicit iteration scopes
+
+When the checker can prove that no arena-capable value escapes a `for`
+body, the lanes wrap each iteration in an implicit scope boundary.
+Loop temporaries are then bulk-freed at the end of that iteration rather
+than accumulating for the whole function. If escape analysis cannot
+prove the body safe — a write to outer or file-scope storage, a
+suspending operation, a closure capture, a spawn/select/defer, or an
+unproven callee — the loop keeps the previous whole-function timing.
+`scope {}` remains the explicit, stronger control.
+
+The boundary covers the loop body. Condition expressions are evaluated
+outside the per-iteration scope in the current emission, so allocations
+in a condition keep loop-level lifetime; keep conditions non-allocating
+when peak retention matters. Returning a value whose backing was
+allocated earlier in the same iteration makes the loop fail closed to
+whole-function timing rather than copying a dangling header out.
+
+A call argument is a transfer point for this analysis: unless the callee
+writes the value to outer or file-scope storage, arena-capable data
+passed as an argument is assumed not to be retained after the call.
+Callee result provenance is not yet interprocedural, so returning or
+storing a value derived from a callee result is fail-closed where the
+checker cannot prove it safe.
+
+Set `OXL_NO_IMPLICIT_SCOPE=1` in the compiler environment to disable
+implicit iteration scopes globally. The kill-switch preserves the old
+retention behavior for loops and is intended as a diagnostic escape
+hatch when triaging a suspected checker or emission bug. Return-time
+join/drain ordering for explicit `scope {}` is independent correctness
+machinery and is not disabled by the switch.
+
+Set `OXL_LOOP_SCOPES=1` in the compiler environment to print one audit
+row per loop with its verdict (`wrap`, `no-alloc`, or `bail`) and the
+reason for the verdict.
+
 - **Owned heap.** `own new(T)` (or the `own` keyword on an allocation)
   produces an `own T` handle valid until its owner dies. Ownership moves
   on assignment/argument/return; after a move the old handle is dead —

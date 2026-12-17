@@ -10,6 +10,8 @@ import "oxl/bootstrap/parser"
 
 import "std/collections"
 
+extern fn rt_getenv(name: str) -> str
+
 // ---------- ty helpers ----------
 fn ltyi(ck: ref check.Ck, t: int) -> int {
     if t < 0 || t >= len(ck.tyv) {
@@ -5103,10 +5105,15 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             lstmt_for(lx, cond, body)
         }
         parser.Node.Break => {
-            if lx.f.susp == 1 && len(lx.lsd) > 0 {
-                lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
-            }
+            // dead code has no live block — draining here would only
+            // materialize an orphan block and wire it into the CFG
             if lx.cur >= 0 {
+                if lx.f.susp == 1 && len(lx.lsd) > 0 {
+                    lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
+                }
+                if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
+                    lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
+                }
                 o2 := lop(k_bra())
                 o2.aux = lx.brk
                 lemit(lx, o2)
@@ -5115,10 +5122,13 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             lx.cur = -1
         }
         parser.Node.Continue => {
-            if lx.f.susp == 1 && len(lx.lsd) > 0 {
-                lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
-            }
             if lx.cur >= 0 {
+                if lx.f.susp == 1 && len(lx.lsd) > 0 {
+                    lscope_drain(lx, lx.lsd[len(lx.lsd) - 1])
+                }
+                if lx.f.susp != 1 && len(lx.iloops) > 0 && lx.iloops[len(lx.iloops) - 1] >= 0 {
+                    lisl_leave(lx, lx.iloops[len(lx.iloops) - 1])
+                }
                 o3 := lop(k_bra())
                 o3.aux = lx.cont
                 lemit(lx, o3)
@@ -5128,7 +5138,7 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
         }
         parser.Node.Scope{body} => {
             if lx.f.susp == 1 {
-                soff := lscope_open(lx)
+                soff := lscope_open(lx, 0)
                 lpush(lx)
                 lstmt(lx, body)
                 lpop(lx)
@@ -5169,11 +5179,31 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                 lsusp_ret(lx, vals)
                 return
             }
-            // defers drain BEFORE return operands evaluate (b5) —
-            // record where operand lowering begins (aux packs
-            // blk*1048576 + op index; both halves stay far under the
-            // int64 bound) so lfix_defer_returns inserts the deferr
-            // at that boundary, not after the operand ops
+            // operands lower while the iteration scope is still live —
+            // lisl_drain runs after the val loop below so an operand
+            // can't read arena memory the drain just released. Their
+            // allocations must still land in the scope that survives:
+            // redirect the allocation cursor to the parent of the outermost scope
+            // the drain closes. Defers
+            // still drain BEFORE operands (b5): aux packs
+            // blk*1048576 + op index marking where operand lowering
+            // begins so lfix_defer_returns inserts the deferr at that
+            // boundary, not after the operand ops
+            if len(lx.islots) > 0 {
+                ra := lslotaddr(lx, lx.islots[0])
+                rp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), ra), w64())
+                lrt(lx, "rt_scope_alloc_redirect", push(mkslice(int, 0), rp), 0)
+                // plain-fn parity with C/LLVM: close iteration-scope
+                // channels before defers and operands. join_wait is a
+                // no-op for implicit scopes because task ownership
+                // deliberately walks past them.
+                ci := len(lx.islots) - 1
+                for ci >= 0 {
+                    ca := lslotaddr(lx, lx.islots[ci])
+                    lrt(lx, "rt_scope_close_chans", push(mkslice(int, 0), ca), 0)
+                    ci = ci - 1
+                }
+            }
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)
             if lx.cur >= 0 {
@@ -5182,7 +5212,15 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
             vl := vals
             vi := 0
             for vl != nil {
+                vt0 := lty(lx, vl.v)
                 v := lexpr(lx, vl.v)
+                if vt0 >= 0 && vt0 < len(lx.ck.tyv) && lx.ck.tyv[vt0].k == check.k_void() {
+                    // void operand (`return side()` in a void fn) —
+                    // evaluate for effect; nothing rides the ret
+                    vl = vl.next
+                    vi = vi + 1
+                    continue
+                }
                 bv := -1
                 if vi == 0 && lx.f.retk == 2 && vl.next == nil {
                     // single pair-typed expr (a call): its second half
@@ -5213,6 +5251,9 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                 }
                 vl = vl.next
                 vi = vi + 1
+            }
+            if len(lx.islots) > 0 {
+                lisl_drain(lx, 0)
             }
             lemit(lx, o4)
             lx.cur = -1
@@ -5400,6 +5441,59 @@ fn lstmt_if(lx: mut L, cond: ref parser.Node, then: ref parser.Node, els: ref pa
     }
 }
 
+// implicit per-iteration scope verdict — same NList.lsc carrier the
+// C lane reads (check.oxl for_scope_verdict); native cannot import
+// codegen so it re-reads the field. Plain fns keep the RtScope in a
+// stack slot; susp fns get a frame slot via lscope_open.
+fn lfor_wrap(lx: mut L, body: ref parser.Node) -> int {
+    if lx.noisc == 1 {
+        return 0
+    }
+    w := 0
+    match body {
+        parser.Node.List{items} => {
+            if items != nil && items.lsc == 1 {
+                w = 1
+            }
+        }
+        _ => {
+        }
+    }
+    return w
+}
+
+// plain-fn iteration scope: stack slot + enter/leave calls. `islots`
+// tracks the open slots innermost-last — break/continue leave the
+// top only, ret drains all.
+fn lisl_open(lx: mut L) -> int {
+    s := lnewslot(lx, rt_scope_max())
+    a := lslotaddr(lx, s)
+    lrt(lx, "rt_scope_enter_iter", push(mkslice(int, 0), a), 0)
+    lx.islots = push(lx.islots, s)
+    return s
+}
+
+fn lisl_leave(lx: mut L, s: int) {
+    a := lslotaddr(lx, s)
+    lrt(lx, "rt_scope_leave", push(mkslice(int, 0), a), 0)
+}
+
+fn lisl_pop(lx: mut L) {
+    n := len(lx.islots)
+    if n == 0 {
+        return
+    }
+    lx.islots = lx.islots[0:n - 1]
+}
+
+fn lisl_drain(lx: mut L, from: int) {
+    j := len(lx.islots) - 1
+    for j >= from {
+        lisl_leave(lx, lx.islots[j])
+        j = j - 1
+    }
+}
+
 fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
     cb := lnewb(lx)
     bb := lnewb(lx)
@@ -5433,9 +5527,32 @@ fn lstmt_for(lx: mut L, cond: ref parser.Node, body: ref parser.Node) {
     if lx.f.susp == 1 {
         lx.lsd = push(lx.lsd, len(lx.sopen))
     }
+    iws := -1
+    iwo := -1
+    if lfor_wrap(lx, body) == 1 {
+        if lx.f.susp == 1 {
+            iwo = lscope_open(lx, 1)
+        } else {
+            iws = lisl_open(lx)
+        }
+    }
+    lx.iloops = push(lx.iloops, iws)
     lpush(lx)
     lstmt(lx, body)
     lpop(lx)
+    lx.iloops = lx.iloops[0:len(lx.iloops) - 1]
+    if iwo >= 0 {
+        lscope_pop_open(lx)
+        if lx.cur >= 0 {
+            lscope_close(lx, iwo)
+        }
+    }
+    if iws >= 0 {
+        lisl_pop(lx)
+        if lx.cur >= 0 {
+            lisl_leave(lx, iws)
+        }
+    }
     if lx.f.susp == 1 {
         lx.lsd = lx.lsd[0:len(lx.lsd) - 1]
     }
@@ -6331,6 +6448,12 @@ fn lower(r: own check.CkRes, testm: int, only: str) -> own LirProg {
     lx.sblk = mkslice(int, 0)
     lx.sopen = mkslice(int, 0)
     lx.lsd = mkslice(int, 0)
+    lx.islots = mkslice(int, 0)
+    lx.iloops = mkslice(int, 0)
+    lx.noisc = 0
+    if len(rt_getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        lx.noisc = 1
+    }
     lx.last2 = -1
     lx.drop_done = collections.map_new()
     lx.prog.globals = mkslice(LGlob, 0)

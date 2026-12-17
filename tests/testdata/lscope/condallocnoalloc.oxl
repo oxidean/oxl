@@ -1,0 +1,8 @@
+package main
+
+fn main() {
+    i := 0
+    for len(itoa(i)) < 2 {
+        i = i + 1
+    }
+}

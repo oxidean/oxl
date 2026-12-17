@@ -1,0 +1,8 @@
+package main
+
+import "std/time".{sleep_ms}
+
+fn main() {
+    println(itoa(time.unix()))
+    defer sleep_ms(1)
+}

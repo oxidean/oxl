@@ -1,0 +1,13 @@
+package main
+
+struct StrBox { v: str }
+
+let gsbox = StrBox{v: ""}
+
+fn saveit(v: str) {
+    gsbox.v = v
+}
+
+fn main() {
+    saveit("x")
+}

@@ -1,0 +1,18 @@
+package main
+
+fn early(xs: []int) -> int {
+    i := 0
+    for i < len(xs) {
+        s := itoa(xs[i])
+        if len(s) > 2 {
+            return len(s)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn main() {
+    xs := mkslice(int, 3)
+    println(itoa(early(xs)))
+}

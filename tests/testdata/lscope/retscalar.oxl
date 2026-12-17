@@ -1,0 +1,16 @@
+package main
+
+fn finds(n: int) -> int {
+    i := 0
+    for i < n {
+        if i * i > n {
+            return i
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn main() {
+    println(itoa(finds(50)))
+}

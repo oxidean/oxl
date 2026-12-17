@@ -969,8 +969,14 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_enter" {
         d = "void @rt_scope_enter(ptr)"
     }
+    if name == "rt_scope_enter_iter" {
+        d = "void @rt_scope_enter_iter(ptr)"
+    }
     if name == "rt_scope_leave" {
         d = "void @rt_scope_leave(ptr)"
+    }
+    if name == "rt_scope_join_wait" {
+        d = "void @rt_scope_join_wait(ptr)"
     }
     if name == "rt_scope_try" {
         d = "i32 @rt_scope_try(ptr)"
@@ -980,6 +986,21 @@ fn lrt_sig(name: str) -> str {
     }
     if name == "rt_scope_current" {
         d = "ptr @rt_scope_current()"
+    }
+    if name == "rt_scope_parent" {
+        d = "ptr @rt_scope_parent(ptr)"
+    }
+    if name == "rt_scope_set" {
+        d = "void @rt_scope_set(ptr)"
+    }
+    if name == "rt_scope_alloc_set" {
+        d = "void @rt_scope_alloc_set(ptr)"
+    }
+    if name == "rt_scope_alloc_redirect" {
+        d = "void @rt_scope_alloc_redirect(ptr)"
+    }
+    if name == "rt_alloc_taskarg" {
+        d = "ptr @rt_alloc_taskarg(i64)"
     }
     if name == "rt_scope_new" {
         d = "ptr @rt_scope_new()"
@@ -1031,6 +1052,9 @@ fn lrt_sig(name: str) -> str {
     }
     if name == "rt_scope_finish" {
         d = "i32 @rt_scope_finish(ptr)"
+    }
+    if name == "rt_scope_close_chans" {
+        d = "void @rt_scope_close_chans(ptr)"
     }
     if name == "rt_scope_propagate" {
         d = "void @rt_scope_propagate(ptr, i64)"
@@ -1685,6 +1709,31 @@ fn lpop_sopen(g: mut G) {
 // scope's tail, and a skipped rt_scope_leave leaves the runtime
 // treating the (entry-hoisted) slot as current: `continue` would
 // re-enter a scope it never left (seed gfscope_drain)
+// ret-operand allocation must land in the parent of the outermost
+// open scope — the drain frees everything nested inside it
+fn lret_redirect(g: mut G) {
+    if len(g.sopen) > 0 {
+        a := "%sc" + itoa(g.sopen[0])
+        if g.inframe == 1 {
+            a = lfscope_addr(g, g.sopen[0])
+        }
+        p := lcallrt(g, "ptr", "rt_scope_parent", "ptr " + a)
+        lcallrtv(g, "rt_scope_alloc_redirect", "ptr " + p)
+    }
+}
+
+// join-only half of a return drain for plain fns: children finish
+// before enclosing defers, while rt_scope_leave remains the finish
+// half after return operands have evaluated.
+fn lscope_join_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        lcallrtv(g, "rt_scope_join_wait", "ptr %sc" + itoa(g.sopen[j]))
+        lcallrtv(g, "rt_scope_close_chans", "ptr %sc" + itoa(g.sopen[j]))
+        j = j - 1
+    }
+}
+
 fn lscope_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {
@@ -3144,9 +3193,17 @@ fn ls(g: mut G, s: ref parser.Node) {
                     if len(pr2.tag) > 0 {
                         pa := lfpush(g, lfty(g, pr2.vt))
                         pe := lfpush(g, "i64")
-                        lfscope_drain(g, 0)
+                        // the call evaluates while every scope is live
+                        // and parks into _pa/_pe (frame slots) — the
+                        // drains can therefore follow it instead of
+                        // preceding the operand
+                        lret_redirect(g)
+                        lfscope_join_drain(g, 0)
                         ldefers(g)
                         lfsusp_go(g, vals.v, 3, pa, pe, pr2.vt)
+                        // a park forgets tls_scope — re-redirect for
+                        // the post-resume conversions
+                        lret_redirect(g)
                         vav := lload(g, lfty(g, pr2.vt), lfgep(g, pa))
                         cv := lconv_v(g, vals.v, vav, g.cret)
                         vev := lload(g, "i64", lfgep(g, pe))
@@ -3154,11 +3211,13 @@ fn ls(g: mut G, s: ref parser.Node) {
                         ra := linsv(g, rtag, "zeroinitializer", lty(g, g.cret), cv, 0)
                         rb := linsv(g, rtag, ra, "i64", vev, 1)
                         lstore(g, rtag, rb, lfresult_p(g))
+                        lfscope_finish_drain(g, 0)
                         lsusp_ret(g, "0")
                         return
                     }
                 }
-                lfscope_drain(g, 0)
+                lret_redirect(g)
+                lfscope_join_drain(g, 0)
                 ldefers(g)
                 if vals != nil && vals.next != nil {
                     lscan_susp(g, vals.v)
@@ -3189,15 +3248,25 @@ fn ls(g: mut G, s: ref parser.Node) {
                 } else if vals != nil {
                     lscan_susp(g, vals.v)
                     v := lx(g, vals.v)
-                    v = lconv_v(g, vals.v, v, g.cret)
-                    lstore(g, lty(g, g.cret), v, lfresult_p(g))
+                    if tyk(g, xty(g, vals.v)) == check.k_void() {
+                        // void operand: evaluate for effect — no
+                        // result slot exists to store it into
+                    } else {
+                        v = lconv_v(g, vals.v, v, g.cret)
+                        lstore(g, lty(g, g.cret), v, lfresult_p(g))
+                    }
                 }
+                lfscope_finish_drain(g, 0)
                 lsusp_ret(g, "0")
                 return
             }
-            lscope_drain(g, 0)
+            // defers and operands both allocate in the surviving
+            // scope — redirect before either runs
+            lret_redirect(g)
+            lscope_join_drain(g, 0)
             ldefers(g)
             if vals == nil {
+                lscope_drain(g, 0)
                 lt(g, "ret void")
             } else if g.retk == 2 && vals.next != nil {
                 v := lx(g, vals.v)
@@ -3207,6 +3276,7 @@ fn ls(g: mut G, s: ref parser.Node) {
                 rtag := "%o_ret_" + cname(g.cur)
                 a := linsv(g, rtag, "zeroinitializer", lty(g, g.cret), v, 0)
                 b := linsv(g, rtag, a, "i64", e2, 1)
+                lscope_drain(g, 0)
                 lt(g, "ret " + rtag + " " + b)
             } else if g.retk == 2 {
                 // `return paircall()` forwards — rewrap when the
@@ -3220,14 +3290,24 @@ fn ls(g: mut G, s: ref parser.Node) {
                     ev := lexv(g, "%" + tag, v, 1)
                     a := linsv(g, "%" + cur, "zeroinitializer", lty(g, g.cret), cv, 0)
                     b := linsv(g, "%" + cur, a, "i64", ev, 1)
+                    lscope_drain(g, 0)
                     lt(g, "ret %" + cur + " " + b)
                 } else {
+                    lscope_drain(g, 0)
                     lt(g, "ret %" + cur + " " + v)
                 }
             } else {
                 v := lx(g, vals.v)
-                v = lconv_v(g, vals.v, v, g.cret)
-                lt(g, "ret " + lty(g, g.cret) + " " + v)
+                if tyk(g, xty(g, vals.v)) == check.k_void() {
+                    // void operand (`return side()` in a void fn):
+                    // evaluate for effect — nothing to ret with
+                    lscope_drain(g, 0)
+                    lt(g, "ret void")
+                } else {
+                    v = lconv_v(g, vals.v, v, g.cret)
+                    lscope_drain(g, 0)
+                    lt(g, "ret " + lty(g, g.cret) + " " + v)
+                }
             }
         }
         parser.Node.If{cond, then, els} => {
@@ -3270,9 +3350,34 @@ fn ls(g: mut G, s: ref parser.Node) {
             lt(g, "br i1 " + c + ", label %" + bd + ", label %" + en)
             llb(g, bd)
             g.loops = push(g.loops, GLab{c: h, b: en, d: len(g.sopen)})
+            iw := -1
+            iwsp := ""
+            if gfor_wrap(g, body) == 1 {
+                if g.inframe == 1 {
+                    iw = len(g.sdecls)
+                    g.sdecls = push(g.sdecls, "sc" + itoa(iw))
+                    iwa := lfscope_addr(g, iw)
+                    lcallrtv(g, "rt_scope_enter_iter", "ptr " + iwa)
+                } else {
+                    iw = g.scopen
+                    g.scopen = g.scopen + 1
+                    iwsp = lscope_alloc(g, iw)
+                    lcallrtv(g, "rt_scope_enter_iter", "ptr " + iwsp)
+                }
+                g.sopen = push(g.sopen, iw)
+            }
             lenv_push(g)
             lblk(g, body)
             lenv_pop(g)
+            if iw >= 0 {
+                if g.inframe == 1 {
+                    gpop_sopen(g)
+                    lfscope_close(g, iw)
+                } else {
+                    lpop_sopen(g)
+                    lcallrtv(g, "rt_scope_leave", "ptr " + iwsp)
+                }
+            }
             g.loops = g.loops[0:len(g.loops) - 1]
             lfin(g, h)
             llb(g, en)
@@ -3872,7 +3977,7 @@ fn lspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
     g.inframe = save_frm
     // the env value — fills evaluate at the spawn site; lav_decl's
     // order leads with the adapted receiver for dotted calls
-    ep := lcallrt(g, "ptr", "rt_alloc", "i64 ptrtoint (ptr getelementptr (%o_spenv_" + sid + ", ptr null, i64 1) to i64)")
+    ep := lcallrt(g, "ptr", "rt_alloc_taskarg", "i64 ptrtoint (ptr getelementptr (%o_spenv_" + sid + ", ptr null, i64 1) to i64)")
     i = 0
     if sc != nil {
         fp := lgepf(g, "%o_spenv_" + sid, ep, 0)
@@ -5987,6 +6092,9 @@ fn lscope_count_stmt(g: mut G, s: ref parser.Node) -> int {
         }
         parser.Node.For{body} => {
             n = lscope_count_body(g, body)
+            if gfor_wrap(g, body) == 1 {
+                n = n + 1
+            }
         }
         parser.Node.Unsafe{body} => {
             n = lscope_count_body(g, body)
@@ -6013,6 +6121,13 @@ fn lscope_count_stmt(g: mut G, s: ref parser.Node) -> int {
         }
         parser.Node.ExprStmt{e} => {
             n = lscope_count_expr(g, e)
+        }
+        parser.Node.Match{e, arms} => {
+            // Statement-position matches normally arrive inside ExprStmt,
+            // but match-arm bodies can reach stmt lowering directly. Count
+            // through the expression walker either way: its arm recursion
+            // keeps frame scope slots sized for scopes in nested arm blocks.
+            n = lscope_count_expr(g, s)
         }
         parser.Node.Let{init} => {
             n = lscope_count_expr(g, init)
@@ -6161,11 +6276,10 @@ fn lfscope_addr(g: mut G, i: int) -> str {
     return p
 }
 
-// join+finish for frame scope i — parks on rt_scope_join_poll, then
-// teardown; a trapped child propagates to the enclosing tls scope.
+// join-only frame-scope close half — parks on rt_scope_join_poll.
 // The scope address recomputes at s_k — its operand regs were built
 // pre-park and can't be spelled across the resume boundary.
-fn lfscope_close(g: mut G, i: int) {
+fn lfscope_join(g: mut G, i: int) {
     k := g.staten
     g.staten = g.staten + 1
     g.states = push(g.states, k)
@@ -6179,6 +6293,10 @@ fn lfscope_close(g: mut G, i: int) {
     llb(g, pend)
     lsusp_ret(g, "1")
     llb(g, "st" + itoa(k))
+}
+
+// finish-only frame-scope close half after any join has completed.
+fn lfscope_finish(g: mut G, i: int) {
     a2 := lfscope_addr(g, i)
     e := lcallrt(g, "i32", "rt_scope_finish", "ptr " + a2)
     ez := lreg(g)
@@ -6194,6 +6312,33 @@ fn lfscope_close(g: mut G, i: int) {
     lcallrtv(g, "rt_scope_propagate", "ptr " + tl + ", i64 " + e64)
     lfin(g, cont)
     llb(g, cont)
+}
+
+// join+finish for frame scope i — normal scope exits keep the
+// combined operation; return paths split it around defers/operands.
+fn lfscope_close(g: mut G, i: int) {
+    lfscope_join(g, i)
+    lfscope_finish(g, i)
+}
+
+fn lfscope_join_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        lfscope_join(g, g.sopen[j])
+        // close this scope's chans before joining its parent; the
+        // finish half still owns arena reclamation after operands.
+        a := lfscope_addr(g, g.sopen[j])
+        lcallrtv(g, "rt_scope_close_chans", "ptr " + a)
+        j = j - 1
+    }
+}
+
+fn lfscope_finish_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        lfscope_finish(g, g.sopen[j])
+        j = j - 1
+    }
 }
 
 // close every open frame scope at depth `from` — break/continue/
@@ -7575,6 +7720,10 @@ fn emit_llvm(r: own check.CkRes, testm: int, abiov: int, only: str) -> str {
     g.lrtd = collections.map_new()
     g.lrtl = mkslice(str, 0)
     g.lscsz = ""
+    g.noisc = 0
+    if len(rt_getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        g.noisc = 1
+    }
     // G1 unit machinery — the .ll lane registers every band artifact
     // as a unit now, so the shared fields need their C-lane inits
     g.units = mkslice(GUnit, 0)

@@ -1,0 +1,20 @@
+package main
+
+fn getg() -> str {
+    return "global-result"
+}
+
+fn f(n: int) -> str {
+    out := ""
+    i := 0
+    for i < n {
+        m := getg()
+        out = m
+        i = i + 1
+    }
+    return out
+}
+
+fn main() {
+    println(f(3))
+}

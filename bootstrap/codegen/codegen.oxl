@@ -16,6 +16,8 @@ import "oxl/bootstrap/codegen/native"
 
 import "std/collections"
 
+extern fn rt_getenv(name: str) -> str
+
 // ---------- output accumulation ----------
 // `g.w` is the current line buffer; nested emitters (match block arms,
 // closures, frame bodies) swap it out and join captures with `wjoin`
@@ -200,6 +202,9 @@ struct G {
     states: []int, // resume labels used in this frame
     loops: []GLab, // (continue, break) label stack
     sopen: []int, // sdecls indices of scopes open at this emission point
+    iscp: []int, // implicit iter-scope ids open in plain ctx (innermost last)
+    iloop: []int, // per-enclosing-for marker: scope id or -1 (innermost last)
+    noisc: int, // OXL_NO_IMPLICIT_SCOPE kill-switch
     tmpn: int,
     scopen: int,
     cln: int,
@@ -3862,7 +3867,7 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
                 }
                 tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p;" + enter + " ((" + ret_c + " (*)(" + sig + "))a->a0.fp)(a->a0.env" + argl + ");" + leave + " return 0; }\n"
                 g.tramp = push(g.tramp, tr)
-                wln(g, "    { struct o_args_" + sid + "* a = rt_alloc(sizeof(struct o_args_" + sid + "));")
+                wln(g, "    { struct o_args_" + sid + "* a = rt_alloc_taskarg(sizeof(struct o_args_" + sid + "));")
                 if sc != nil {
                     wln(g, "      a->a_sc = (void*)" + gx(g, sc) + ";")
                 }
@@ -4032,7 +4037,7 @@ fn gspawn(g: mut G, sc: ref parser.Node, e: ref parser.Node, blocking: bool) {
             }
             tr = tr + "static void* l_tr_" + sid + "(void* _p) { struct o_args_" + sid + "* a = _p;" + enter + " " + body + leave + " return 0; }\n"
             g.tramp = push(g.tramp, tr)
-            wln(g, "    { struct o_args_" + sid + "* a = rt_alloc(sizeof(struct o_args_" + sid + "));")
+            wln(g, "    { struct o_args_" + sid + "* a = rt_alloc_taskarg(sizeof(struct o_args_" + sid + "));")
             if sc != nil {
                 wln(g, "      a->a_sc = (void*)" + gx(g, sc) + ";")
             }
@@ -4555,6 +4560,80 @@ fn glet2(g: mut G, names: str, call: ref parser.Node) {
     }
 }
 
+// `gfor_wrap` reads the checker's per-iteration verdict off the for
+// body's List head (NList.lsc — see check.oxl for_verdicts). 1 means
+// the body needs a fresh RtScope per iteration; anything else (0 =
+// bail, 2 = no-alloc, nil/empty body, non-List shape) falls through
+// to today's emission. OXL_NO_IMPLICIT_SCOPE kills the wrap corpus-wide.
+fn gfor_wrap(g: mut G, body: ref parser.Node) -> int {
+    if g.noisc == 1 {
+        return 0
+    }
+    w := 0
+    match body {
+        parser.Node.List{items} => {
+            if items != nil && items.lsc == 1 {
+                w = 1
+            }
+        }
+        _ => {
+        }
+    }
+    return w
+}
+
+// ret drains split join from finish: children of every open scope are
+// joined before enclosing defers run, but finish (which frees the arena)
+// happens only after return operands evaluate.
+fn gisc_join(g: mut G) {
+    k := len(g.iscp) - 1
+    for k >= 0 {
+        wln(g, "    rt_scope_join_wait(&_sc" + itoa(g.iscp[k]) + ");")
+        wln(g, "    rt_scope_close_chans(&_sc" + itoa(g.iscp[k]) + ");")
+        k = k - 1
+    }
+}
+
+fn gisc_drain(g: mut G) {
+    k := len(g.iscp) - 1
+    for k >= 0 {
+        wln(g, "    { int64_t _e = rt_scope_finish(&_sc" + itoa(g.iscp[k]) + ");")
+        wln(g, "      if (_e) rt_scope_propagate(tls_scope, _e); }")
+        k = k - 1
+    }
+}
+
+// `gisc_leave_top` leaves every scope opened inside the innermost
+// enclosing FOR, innermost-first through that loop's implicit scope —
+// an explicit scope's lexical braces cannot run their own leave on a
+// break/continue edge. A break/continue inside an unwrapped inner loop
+// (-1 marker) exits that inner loop, so an outer wrapped scope must
+// stay open (a premature leave would double-finish at the iteration tail).
+fn gisc_leave_top(g: mut G) {
+    if len(g.iloop) > 0 {
+        target := g.iloop[len(g.iloop) - 1]
+        if target >= 0 {
+            k := len(g.iscp) - 1
+            for k >= 0 {
+                wln(g, "    rt_scope_leave(&_sc" + itoa(g.iscp[k]) + ");")
+                if g.iscp[k] == target {
+                    break
+                }
+                k = k - 1
+            }
+        }
+    }
+}
+
+// pop the innermost for marker (mirror of gpop_loop)
+fn gpop_iloop(g: mut G) {
+    n := len(g.iloop)
+    if n == 0 {
+        return
+    }
+    g.iloop = g.iloop[0:n - 1]
+}
+
 fn gs(g: mut G, s: ref parser.Node) {
     if s == nil {
         return
@@ -4602,14 +4681,29 @@ fn gs(g: mut G, s: ref parser.Node) {
             gdefer(g, call)
         }
         parser.Node.Ret{vals} => {
+            // operands evaluate while every scope is still live, but
+            // their allocations must land in the parent of the
+            // outermost scope the drain closes — redirect the allocation cursor
+            // there first so the result backing survives the return
+            // defers and operands must both allocate in the
+            // surviving scope — redirect before either runs
+            if len(g.iscp) > 0 {
+                wln(g, "    rt_scope_alloc_redirect((void*)rt_scope_parent(&_sc" + itoa(g.iscp[0]) + "));")
+            }
+            gisc_join(g)
             gdefers(g)
             if vals == nil {
+                gisc_drain(g)
                 wln(g, "    return;")
             } else if g.retk == 2 && vals.next != nil {
                 v := gx(g, vals.v)
                 v = gconv_v(g, vals.v, v, g.cret)
                 e2 := gx(g, vals.next.v)
-                wln(g, "    return (struct o_ret_" + cname(g.cur) + "){ " + v + ", " + e2 + " };")
+                rvn := "_rv" + itoa(g.tmpn)
+                g.tmpn = g.tmpn + 1
+                wln(g, "    struct o_ret_" + cname(g.cur) + " " + rvn + " = (struct o_ret_" + cname(g.cur) + "){ " + v + ", " + e2 + " };")
+                gisc_drain(g)
+                wln(g, "    return " + rvn + ";")
             } else if g.retk == 2 {
                 // `return paircall()` forwards — rewrap when the
                 // callee's pair tag differs (seed o_vret_ -> o_ret_)
@@ -4617,15 +4711,38 @@ fn gs(g: mut G, s: ref parser.Node) {
                 tag := gpairsig(g, vals.v)
                 cur := "o_ret_" + cname(g.cur)
                 if len(tag) > 0 && tag != cur {
-                    cv := gconv_v(g, vals.v, "_fw.val", g.cret)
-                    wln(g, "    { struct " + tag + " _fw = " + v + "; return (struct " + cur + "){ " + cv + ", _fw.err }; }")
+                    fwn := "_fw" + itoa(g.tmpn)
+                    g.tmpn = g.tmpn + 1
+                    wln(g, "    struct " + tag + " " + fwn + " = " + v + ";")
+                    cv := gconv_v(g, vals.v, fwn + ".val", g.cret)
+                    gisc_drain(g)
+                    wln(g, "    return (struct " + cur + "){ " + cv + ", " + fwn + ".err };")
                 } else {
-                    wln(g, "    return " + v + ";")
+                    // same-tag forward: the operand is already the
+                    // pair struct — carry it whole, not as the scalar
+                    // value type
+                    rvn2 := "_rv" + itoa(g.tmpn)
+                    g.tmpn = g.tmpn + 1
+                    wln(g, "    struct " + cur + " " + rvn2 + " = " + v + ";")
+                    gisc_drain(g)
+                    wln(g, "    return " + rvn2 + ";")
                 }
             } else {
                 v := gx(g, vals.v)
-                v = gconv_v(g, vals.v, v, g.cret)
-                wln(g, "    return " + v + ";")
+                if tyk(g, g.cret) == check.k_void() {
+                    // void operand (`return side()` in a void fn):
+                    // evaluate for effect — no temporary can bind it
+                    wln(g, "    " + v + ";")
+                    gisc_drain(g)
+                    wln(g, "    return;")
+                } else {
+                    v = gconv_v(g, vals.v, v, g.cret)
+                    rvn3 := "_rv" + itoa(g.tmpn)
+                    g.tmpn = g.tmpn + 1
+                    wln(g, "    " + gcty(g, g.cret) + " " + rvn3 + " = " + v + ";")
+                    gisc_drain(g)
+                    wln(g, "    return " + rvn3 + ";")
+                }
             }
         }
         parser.Node.If{cond, then, els} => {
@@ -4651,23 +4768,43 @@ fn gs(g: mut G, s: ref parser.Node) {
             c := gx(g, cond)
             wln(g, "    while (" + c + ") {")
             check.env_push(g.env)
+            iid := -1
+            if gfor_wrap(g, body) == 1 {
+                iid = g.scopen
+                g.scopen = g.scopen + 1
+                wln(g, "    { RtScope _sc" + itoa(iid) + "; rt_scope_enter_iter(&_sc" + itoa(iid) + ");")
+                g.iscp = push(g.iscp, iid)
+            }
+            g.iloop = push(g.iloop, iid)
             gblk(g, body)
+            gpop_iloop(g)
+            if iid >= 0 {
+                g.iscp = g.iscp[0:len(g.iscp) - 1]
+                wln(g, "    rt_scope_leave(&_sc" + itoa(iid) + "); }")
+            }
             check.env_pop(g.env)
             wln(g, "    }")
         }
         parser.Node.Break => {
+            gisc_leave_top(g)
             wln(g, "    break;")
         }
         parser.Node.Continue => {
+            gisc_leave_top(g)
             wln(g, "    continue;")
         }
         parser.Node.Scope{body} => {
             id := g.scopen
             g.scopen = g.scopen + 1
             wln(g, "    { RtScope _sc" + itoa(id) + "; rt_scope_enter(&_sc" + itoa(id) + ");")
+            // explicit scopes join the same open-scope stack as
+            // implicit iteration scopes — a return inside drains and
+            // redirects across both kinds in nesting order
+            g.iscp = push(g.iscp, id)
             check.env_push(g.env)
             gblk(g, body)
             check.env_pop(g.env)
+            g.iscp = g.iscp[0:len(g.iscp) - 1]
             wln(g, "      rt_scope_leave(&_sc" + itoa(id) + "); }")
         }
         parser.Node.Spawn{e} => {
@@ -5348,16 +5485,25 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     g.hoistn = g.hoistn + 1
                     pe := gfslot(g, "_pe" + itoa(g.hoistn), "int64_t")
                     g.hoistn = g.hoistn + 1
-                    gfscope_drain(g, 0)
+                    // call args evaluate while every scope is still
+                    // live; the result lands in frame slots (park-safe)
+                    // so the drains can follow it
+                    gfret_redirect(g)
+                    gfscope_join_drain(g, 0)
                     gdefers(g)
                     gfsusp_call(g, vals.v, sn, 3, pa, pe, pr2.vt)
+                    // a park forgets tls_scope — re-redirect for the
+                    // post-resume conversions
+                    gfret_redirect(g)
                     cv2 := gconv_v(g, vals.v, "fr->" + pa, g.cret)
                     wln(g, "    fr->result = (struct o_ret_" + cname(g.cur) + "){ " + cv2 + ", fr->" + pe + " };")
+                    gfscope_finish_drain(g, 0)
                     gsusp_ret(g, "RT_READY")
                     return
                 }
             }
-            gfscope_drain(g, 0)
+            gfret_redirect(g)
+            gfscope_join_drain(g, 0)
             gdefers(g)
             if vals != nil {
                 if g.retk == 2 && vals.next != nil {
@@ -5377,10 +5523,17 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
                     }
                 } else {
                     v := gx(g, vals.v)
-                    v = gconv_v(g, vals.v, v, g.cret)
-                    wln(g, "    fr->result = " + v + ";")
+                    if tyk(g, g.cret) == check.k_void() {
+                        // void operand: evaluate for effect — frame
+                        // fns without a result can't bind it
+                        wln(g, "    " + v + ";")
+                    } else {
+                        v = gconv_v(g, vals.v, v, g.cret)
+                        wln(g, "    fr->result = " + v + ";")
+                    }
                 }
             }
+            gfscope_finish_drain(g, 0)
             gsusp_ret(g, "RT_READY")
         }
         parser.Node.If{cond, then, els} => {
@@ -5419,11 +5572,22 @@ fn gfstmt(g: mut G, s: ref parser.Node) {
             wln(g, "    " + lhead + ": ;")
             wln(g, "    if (!(" + c + ")) goto " + lend + ";")
             g.loops = push(g.loops, GLab{c: lhead, b: lend, d: len(g.sopen)})
+            i := -1
+            if gfor_wrap(g, body) == 1 {
+                i = len(g.sdecls)
+                g.sdecls = push(g.sdecls, "RtScope sc" + itoa(i) + ";")
+                wln(g, "    rt_scope_enter_iter(&fr->sc" + itoa(i) + ");")
+                g.sopen = push(g.sopen, i)
+            }
             check.env_push(g.env)
             check.env_push(g.fsl)
             gfblk(g, body)
             check.env_pop(g.fsl)
             check.env_pop(g.env)
+            if i >= 0 {
+                gpop_sopen(g)
+                gfscope_close(g, i)
+            }
             gpop_loop(g)
             wln(g, "    goto " + lhead + ";")
             wln(g, "    " + lend + ": ;")
@@ -5515,14 +5679,61 @@ fn gfscope_close(g: mut G, i: int) {
     wln(g, "      if (_e) rt_scope_propagate(tls_scope, _e); }")
 }
 
+// join one frame scope without finishing it: return paths need
+// children drained before defers while keeping scope arenas live for
+// operand evaluation.
+fn gfscope_join(g: mut G, i: int) {
+    k := g.staten
+    g.staten = g.staten + 1
+    g.states = push(g.states, k)
+    wln(g, "    fr->state = " + itoa(k) + ";")
+    wln(g, "    if (rt_scope_join_poll(&fr->sc" + itoa(i) + ", task) == RT_PENDING) { fr->cur_scope = tls_scope; tls_scope = saved; return RT_PENDING; }")
+    wln(g, "    s" + itoa(k) + ": ;")
+}
+
+fn gfscope_join_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        gfscope_join(g, g.sopen[j])
+        // the scope is joined but not finished: close its chans now so
+        // parent-scope workers parked on them can settle before the
+        // parent join below. The arena itself survives until operands
+        // have evaluated and gfscope_finish runs.
+        wln(g, "    rt_scope_close_chans(&fr->sc" + itoa(g.sopen[j]) + ");")
+        j = j - 1
+    }
+}
+
+// finish-only half of gfscope_close, after operand evaluation.
+fn gfscope_finish(g: mut G, i: int) {
+    wln(g, "    { int64_t _e = rt_scope_finish(&fr->sc" + itoa(i) + ");")
+    wln(g, "      if (_e) rt_scope_propagate(tls_scope, _e); }")
+}
+
+fn gfscope_finish_drain(g: mut G, from: int) {
+    j := len(g.sopen) - 1
+    for j >= from {
+        gfscope_finish(g, g.sopen[j])
+        j = j - 1
+    }
+}
+
 // close every frame scope open at stack depth `from`, innermost first —
-// break/continue/return exits route through this: a bare goto orphans
-// the scope's live children and leaks the frame-resident RtScope
+// break/continue exits route through this: a bare goto orphans the
+// scope's live children and leaks the frame-resident RtScope.
 fn gfscope_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {
         gfscope_close(g, g.sopen[j])
         j = j - 1
+    }
+}
+
+// ret-operand allocation must land in the parent of the outermost
+// open frame scope — the drain frees everything nested inside it
+fn gfret_redirect(g: mut G) {
+    if len(g.sopen) > 0 {
+        wln(g, "    rt_scope_alloc_redirect((void*)rt_scope_parent(&fr->sc" + itoa(g.sopen[0]) + "));")
     }
 }
 
@@ -6875,6 +7086,12 @@ fn emit(r: own check.CkRes, testm: int, only: str) -> str {
     g.states = mkslice(int, 0)
     g.loops = mkslice(GLab, 0)
     g.sopen = mkslice(int, 0)
+    g.iscp = mkslice(int, 0)
+    g.iloop = mkslice(int, 0)
+    g.noisc = 0
+    if len(rt_getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        g.noisc = 1
+    }
     g.tmpn = 0
     g.scopen = 0
     g.cln = 0

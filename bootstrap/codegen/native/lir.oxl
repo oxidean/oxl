@@ -253,6 +253,9 @@ struct L {
     sblk: []int,
     sopen: []int,
     lsd: []int, // sopen depth at each enclosing loop entry
+    islots: []int, // implicit iter-scope stack slots open in plain fns (innermost last)
+    iloops: []int, // per-enclosing-for marker: slot id or -1 (innermost last)
+    noisc: int, // OXL_NO_IMPLICIT_SCOPE kill-switch
     drop_done: own collections.Map, // synthesized l_drop_<n> names
     last2: int, // susp pair call: the err vreg produced at READY (-1 unset)
     fsize: int,

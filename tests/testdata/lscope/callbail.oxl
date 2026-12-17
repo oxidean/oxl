@@ -1,0 +1,18 @@
+package main
+
+struct LBox { items: []str }
+
+fn lsetf(b: mut LBox, v: str) {
+    b.items[0] = v
+}
+
+fn lwork(b: mut LBox) {
+    i := 0
+    for i < 10 {
+        s := "c" + "d"
+        lsetf(b, s)
+        i = i + 1
+    }
+}
+
+fn main() {}

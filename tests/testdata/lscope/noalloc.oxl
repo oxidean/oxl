@@ -1,0 +1,11 @@
+package main
+
+fn main() {
+    n := 0
+    i := 0
+    for i < 1000 {
+        n = n + i * 2
+        i = i + 1
+    }
+    println(itoa(n))
+}

@@ -107,9 +107,13 @@ wrap. Users must discover and hand-place `scope {}` today.
      store, map store, `push`/append, `+` concat assigned out.
      Scalar writes to outer names (counters, accumulators) are
      always safe.
-  2. `ret`/`brk`/`cont`/early-exit whose carried value's type
-     `may_hold_arena` (exits carrying scalars are fine and still
-     get the pre-jump leave).
+  2. `ret`/`brk`/`cont`/early-exit whose carried value is backed by
+     storage allocated earlier in the same iteration, or whose
+     arena-backed lifetime the return/edge-exit redirect cannot
+     preserve. Operand temporaries produced by the exit expression
+     itself are safe: the allocation cursor is redirected to the
+     surviving parent before defers and operand evaluation. Scalar
+     exits are fine and still get the pre-jump leave.
   3. `defer`, `spawn`, `go`, `goin`, `spawn_blocking`, `select`,
      `susp` ops inside the body — defer env records and task frames
      must outlive the iteration.
@@ -191,3 +195,38 @@ wrap. Users must discover and hand-place `scope {}` today.
   compiler itself — the driver's own loops get implicitly scoped;
   stage0 fixpoint + full suite is the gate. A driver-loop
   miscompile shows as a fixpoint break, not a silent skew.
+
+## Implementation amendment — callee effects and spawn ownership (#411)
+
+The v1 implementation closes the two review-deferred holes rather than
+leaving them as permanent gaps:
+
+- Exact static callees contribute to a monotone global-write effect
+  lattice. Direct file-scope writes of arena-capable data and writes
+  through writable parameter storage propagate transitively; opaque,
+  dynamic, extern, or unresolved callees fail closed. Writable-storage
+  provenance is a may-analysis through local handle copies, including
+  rebound slice/reference aliases, so `q := p` or `q = p` cannot launder
+  a callee's write to caller or file-scope storage. Loop verdicts are
+  rechecked after the fixpoint and cleared when an effect is possible.
+  `curscope`/`mkscope` observations propagate through the same lattice
+  because an implicit boundary would otherwise change source-visible
+  scope identity and named-scope parentage.
+- Implicit iteration scopes are runtime-marked through
+  `rt_scope_enter_iter`. Task creation walks past only those implicit
+  scopes when no explicit owner was requested, preserving the
+  pre-WI-0050 ownership shape without changing explicit `scope {}` or
+  `goin` semantics.
+- Scope arenas initialize lazily, so entering an iteration boundary
+  without allocating stays cheap.
+- Return cleanup separates the allocation cursor from the lexical
+  scope cursor. Return operands and defers allocate in the surviving
+  parent while cancellation continues to observe the live lexical
+  chain; frame tasks carry that allocation cursor independently across
+  park/resume edges, and task ownership follows it after a return
+  redirect.
+
+The broader call-arg retention contract remains: passing writable
+caller-owned memory to opaque code is not proof of non-retention, so
+opaque callees bail. This amendment supersedes the earlier “no rt.c
+changes required” binding for these runtime lifetime mechanisms.

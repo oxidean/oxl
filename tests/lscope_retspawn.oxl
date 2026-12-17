@@ -1,0 +1,26 @@
+package main
+
+let c: chan
+
+fn worker() {
+    msleep(50)
+    send(c, 41)
+}
+
+fn enqueue() -> int {
+    spawn worker()
+    return 7
+}
+
+fn f() -> int {
+    scope {
+        return enqueue()
+    }
+}
+
+fn main() {
+    c = mkchan()
+    x := f()
+    v := recv(c)
+    println(itoa(x + v))
+}

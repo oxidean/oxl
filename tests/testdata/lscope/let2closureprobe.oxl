@@ -1,0 +1,30 @@
+package main
+
+let l2gs: str = ""
+
+fn l2write() {
+    l2gs = itoa(1)
+}
+
+fn l2use(f: fn() -> int) -> [int, err] {
+    return f(), nil
+}
+
+fn l2run() {
+    [v, err] = l2use({ ||
+        i := 0
+        for i < 2 {
+            l2write()
+            i = i + 1
+        }
+        return 1
+    })
+    if err != nil {
+        exit(1)
+    }
+    println(v)
+}
+
+fn main() {
+    l2run()
+}

@@ -1,0 +1,27 @@
+package main
+
+let pg: []str = mkslice(str, 1)
+
+fn getpair() -> [[]str, err] {
+    return pg, nil
+}
+
+fn stash2() {
+    [v, err] = getpair()
+    if err != nil {
+        exit(1)
+    }
+    v[0] = "static"
+}
+
+fn helper2() {
+    i := 0
+    for i < 2 {
+        stash2()
+        i = i + 1
+    }
+}
+
+fn main() {
+    helper2()
+}

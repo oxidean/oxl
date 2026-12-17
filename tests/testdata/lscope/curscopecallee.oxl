@@ -1,0 +1,15 @@
+package main
+
+fn readscope() -> scope {
+    return curscope()
+}
+
+fn main() {
+    saved := curscope()
+    n := 0
+    for n < 1 {
+        println(itoa(7))
+        println(readscope() == saved)
+        n = n + 1
+    }
+}

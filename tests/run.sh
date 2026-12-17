@@ -543,7 +543,10 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/lscope_retredirect.oxl:lscope-retredirect" \
         "tests/lscope_retcurscope.oxl:lscope-retcurscope" \
         "tests/lscope_edgeexplicit.oxl:lscope-edgeexplicit" \
-        "tests/lscope_retscopechan.oxl:lscope-retscopechan"; do
+        "tests/lscope_retscopechan.oxl:lscope-retscopechan" \
+        "tests/lscope_runtime.oxl:lscope-runtime" \
+        "tests/lscope_spawn_owner.oxl:lscope-spawn-owner" \
+        "tests/lscope_retspawn.oxl:lscope-retspawn"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1

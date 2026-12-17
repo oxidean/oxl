@@ -1907,13 +1907,13 @@ fn x_encode_fn(e: mut Enc, f: native.LirFn, a: ref native.Alloc) {
             if o0.dst >= 0 && o0.dst < len(defcnt) {
                 defcnt[o0.dst] = defcnt[o0.dst] + 1
             }
-            if (o0.k == native.k_call() || o0.k == native.k_callv()) && o0.b >= 0 && o0.b < len(defcnt) {
+            if (o0.k == native.k_call() || o0.k == native.k_callv() || o0.k == native.k_calli()) && o0.b >= 0 && o0.b < len(defcnt) {
                 defcnt[o0.b] = defcnt[o0.b] + 1
             }
             if o0.a >= 0 && o0.a < len(e.usecnt) {
                 e.usecnt[o0.a] = e.usecnt[o0.a] + 1
             }
-            if o0.b >= 0 && o0.b < len(e.usecnt) && o0.k != native.k_bra() && o0.k != native.k_brc() && o0.k != native.k_call() && o0.k != native.k_callv() {
+            if o0.b >= 0 && o0.b < len(e.usecnt) && o0.k != native.k_bra() && o0.k != native.k_brc() && o0.k != native.k_call() && o0.k != native.k_callv() && o0.k != native.k_calli() {
                 e.usecnt[o0.b] = e.usecnt[o0.b] + 1
             }
             vi := 0

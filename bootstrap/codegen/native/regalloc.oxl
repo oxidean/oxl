@@ -108,7 +108,7 @@ fn positions(f: ref LirFn) -> []VPos {
                 mark_use(ps, o.b, pos)
             }
             // call family (retk2) carries its second result def in b
-            if (o.k == k_call() || o.k == k_callv()) && o.b >= 0 && o.b < f.nvreg {
+            if (o.k == k_call() || o.k == k_callv() || o.k == k_calli()) && o.b >= 0 && o.b < f.nvreg {
                 if ps[o.b].def < 0 {
                     ps[o.b].def = pos
                 }
@@ -383,7 +383,7 @@ fn lv_scanop(use: []int, def: []int, base: int, nv: int, o: LirOp) {
         lv_use(use, def, base, nv, o.v[k])
         k = k + 1
     }
-    if o.k == k_call() || o.k == k_callv() {
+    if o.k == k_call() || o.k == k_callv() || o.k == k_calli() {
         lv_def(def, base, nv, o.b)
     }
     lv_def(def, base, nv, o.dst)
@@ -870,7 +870,7 @@ fn split_spills(f: mut LirFn, is: []Interval, basev: int) -> int {
                 sd = o2.dst
                 o2.dst = fresh_v(f, f.vw[sd])
             }
-            if (o2.k == k_call() || o2.k == k_callv()) && o2.b >= 0 && is_spilled(spillof, o2.b) == 1 {
+            if (o2.k == k_call() || o2.k == k_callv() || o2.k == k_calli()) && o2.b >= 0 && is_spilled(spillof, o2.b) == 1 {
                 sb = o2.b
                 o2.b = fresh_v(f, f.vw[sb])
             }
@@ -985,7 +985,7 @@ fn count_defs(f: ref LirFn) -> []int {
             if o.dst >= 0 && o.dst < f.nvreg {
                 dc[o.dst] = dc[o.dst] + 1
             }
-            if (o.k == k_call() || o.k == k_callv()) && o.b >= 0 && o.b < f.nvreg {
+            if (o.k == k_call() || o.k == k_callv() || o.k == k_calli()) && o.b >= 0 && o.b < f.nvreg {
                 dc[o.b] = dc[o.b] + 1
             }
             j = j + 1
@@ -1274,7 +1274,7 @@ fn op_defines(o: LirOp, v: int) -> int {
     if o.dst == v {
         return 1
     }
-    if (o.k == k_call() || o.k == k_callv()) && o.b == v {
+    if (o.k == k_call() || o.k == k_callv() || o.k == k_calli()) && o.b == v {
         return 1
     }
     return 0
@@ -1284,7 +1284,7 @@ fn lv_backstep(live: []int, nv: int, o: LirOp) {
     if o.dst >= 0 && o.dst < nv {
         bs_put(live, 0, o.dst, 0)
     }
-    if (o.k == k_call() || o.k == k_callv()) && o.b >= 0 && o.b < nv {
+    if (o.k == k_call() || o.k == k_callv() || o.k == k_calli()) && o.b >= 0 && o.b < nv {
         bs_put(live, 0, o.b, 0)
     }
     if o.a >= 0 && o.a < nv {

@@ -18,9 +18,9 @@ oxl test  <pkg|file.oxl> --target llvm        # test_* fns, same `… ok` lines
 - `--target llvm` selects the LLVM emitter
   (`bootstrap/codegen/llvm.oxl`). The accepted `--target` set is
   `native`/`c`, `js`, `llvm`; anything else dies on
-  `unknown --target … (want native, js, or llvm)`. When no target is
-  given, Linux x86-64 hosts default to `native` and other hosts default
-  to `c`.
+  `unknown target … (want c, native, js, or llvm — flag or OXL_TARGET)`.
+  When no target is given, Linux x86-64 hosts default to `native` and
+  other hosts default to `c`.
 - `-o` names the binary — default `a.out` in the working directory
   (`.exe` appended on Windows).
 - `--triple <t>` / `--triple=<t>` — cross-compile: passes through to

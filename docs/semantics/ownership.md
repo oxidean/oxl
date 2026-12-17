@@ -32,6 +32,30 @@ contract the typechecker, codegen, and runtime are built against.
   the scope closes — it lives until an explicit `rt_free` (extern C
   callers, or `rt_free` through the FFI surface) or process exit; the
   code generator does not emit handle-death reclamation today.
+
+### Implicit iteration scopes
+
+When the checker can prove that no arena-capable value escapes a `for`
+body, the lanes wrap each iteration in an implicit scope boundary.
+Loop temporaries are then bulk-freed at the end of that iteration rather
+than accumulating for the whole function. If escape analysis cannot
+prove the body safe — a write to outer or file-scope storage, a
+suspending operation, a closure capture, a spawn/select/defer, or an
+unproven callee — the loop keeps the previous whole-function timing.
+`scope {}` remains the explicit, stronger control.
+
+The boundary covers the loop body. Condition expressions are evaluated
+outside the per-iteration scope in the current emission, so allocations
+in a condition keep loop-level lifetime; keep conditions non-allocating
+when peak retention matters. Returning a value whose backing was
+allocated earlier in the same iteration makes the loop fail closed to
+whole-function timing rather than copying a dangling header out.
+
+Set `OXL_NO_IMPLICIT_SCOPE=1` in the compiler environment to disable
+implicit iteration scopes globally. The kill-switch preserves the old
+retention behavior and is intended as a diagnostic escape hatch when
+triaging a suspected checker or emission bug.
+
 - **Owned heap.** `own new(T)` (or the `own` keyword on an allocation)
   produces an `own T` handle valid until its owner dies. Ownership moves
   on assignment/argument/return; after a move the old handle is dead —

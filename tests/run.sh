@@ -347,9 +347,17 @@ out=$("$TB/tests__os_test$EXE")
 grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
 sect "oxl test: check loop-scope verdicts"
+lscope_tests="test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scan_after test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_globalstoreprobes test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_writepathprobe test_lscope_loopcarriedprobe test_lscope_matchpayloadprobe test_lscope_fieldpropprobe test_lscope_matchcurscope test_lscope_indirectprobe test_lscope_pushglobalprobe test_lscope_pushparamprobe test_lscope_pushlocalprobe test_lscope_indexpropprobe test_lscope_indexfreshprobe test_lscope_enumctorprobe test_lscope_selfshadowprobe test_lscope_branchrestoreprobe test_lscope_susptargetprobe test_lscope_methodsuspprobe test_lscope_channelpubprobe test_lscope_spawnpubprobe test_lscope_globalinitprobe test_lscope_sendpubdirectprobe test_lscope_condcallprobe test_lscope_rootlessprobes test_lscope_retcarryprobes test_lscope_indexaliasprobe test_lscope_condallocnoalloc test_lscope_c_emit_wrap test_lscope_c_emit_noalloc test_lscope_c_emit_retcursor test_lscope_retain_direct test_lscope_retain_directstruct test_lscope_retain_copy test_lscope_retain_field test_lscope_retain_alias test_lscope_retain_sharedbacking test_lscope_retainlegal"
 out=$("$TB/tests__check_lscope_test$EXE")
-for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scan_after test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_globalstoreprobes test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_writepathprobe test_lscope_loopcarriedprobe test_lscope_matchpayloadprobe test_lscope_fieldpropprobe test_lscope_matchcurscope test_lscope_indirectprobe test_lscope_pushglobalprobe test_lscope_pushparamprobe test_lscope_pushlocalprobe test_lscope_indexpropprobe test_lscope_indexfreshprobe test_lscope_enumctorprobe test_lscope_selfshadowprobe test_lscope_branchrestoreprobe test_lscope_susptargetprobe test_lscope_methodsuspprobe test_lscope_channelpubprobe test_lscope_spawnpubprobe test_lscope_globalinitprobe test_lscope_sendpubdirectprobe test_lscope_condcallprobe test_lscope_rootlessprobes test_lscope_retcarryprobes test_lscope_indexaliasprobe test_lscope_condallocnoalloc test_lscope_c_emit_wrap test_lscope_c_emit_noalloc test_lscope_c_emit_retcursor test_lscope_retain_direct test_lscope_retain_directstruct test_lscope_retain_copy test_lscope_retain_field test_lscope_retain_alias test_lscope_retain_sharedbacking test_lscope_retainlegal; do
+for t in $lscope_tests; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL check-lscope: $out"; exit 1; }
+done
+# the emission assertions inside the test binary invert under the
+# kill-switch; running it once normally and once with the env set keeps
+# both the wrap and no-wrap branches live instead of compile-only.
+out_no=$(OXL_NO_IMPLICIT_SCOPE=1 "$TB/tests__check_lscope_test$EXE")
+for t in $lscope_tests; do
+    grep -q "$t ... ok" <<<"$out_no" || { echo "FAIL check-lscope noimplicit: $out_no"; exit 1; }
 done
 
 sect "loop-scope runtime drains"
@@ -374,6 +382,30 @@ out=$(with_timeout 20 "$RB/tests__lscope_retscopechan$EXE") && sc_rc=0 || sc_rc=
 OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-noscope$EXE" || { echo "FAIL lscope kill-switch build"; exit 1; }
 out=$("$scratch/lscope-noscope$EXE")
 [ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope kill-switch output: $out"; exit 1; }
+
+# RSS acceptance gate (Linux): the probe retains ~220MiB without the
+# implicit iteration boundary and stays far below the 64MiB ceiling with
+# it. ru_maxrss is the child's high-water mark; polling /proc races short
+# runs, so wait4 accounting is the reliable measurement here.
+if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
+    "$OXL" build tests/lscope_rss.oxl -o "$scratch/lscope-rss$EXE" || { echo "FAIL lscope rss build"; exit 1; }
+    if ! rss_kb=$(python3 - "$scratch/lscope-rss$EXE" <<'PYEOF'
+import resource
+import subprocess
+import sys
+
+p = subprocess.run([sys.argv[1]], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+if p.returncode != 0 or p.stdout != b"102888890\n":
+    sys.exit(1)
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+PYEOF
+); then
+        echo "FAIL lscope rss run/output"; exit 1
+    fi
+    case "$rss_kb" in ''|*[!0-9]*) echo "FAIL lscope rss measurement: $rss_kb"; exit 1 ;; esac
+    [ "$rss_kb" -lt 65536 ] || { echo "FAIL lscope rss: ${rss_kb}KiB >= 65536KiB"; exit 1; }
+    echo "  lscope rss: ${rss_kb}KiB (< 65536KiB ceiling)"
+fi
 
 sect "oxl test: native LIR + regalloc"
 out=$("$TB/tests__native_lir_test$EXE")
@@ -2988,6 +3020,16 @@ if command -v clang >/dev/null 2>&1; then
     }
     grep -q "llvm_abi_check ok" <<<"$out" || { echo "FAIL llvm abi: $out"; exit 1; }
     echo "  llvm abi: ok"
+    # loop-scope emission has a deliberate LLVM-lane gate too: the IR
+    # must call the iteration boundary when enabled and omit even the
+    # declaration under the kill-switch.
+    "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-llvm$EXE" --target llvm --emit-llvm >/dev/null 2>&1 || { echo "FAIL llvm lscope emit build"; exit 1; }
+    grep -q 'call void @rt_scope_enter_iter' "$scratch/lscope-llvm$EXE.ll" || { echo "FAIL llvm lscope: missing enter_iter"; exit 1; }
+    OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-llvm-no$EXE" --target llvm --emit-llvm >/dev/null 2>&1 || { echo "FAIL llvm lscope kill-switch build"; exit 1; }
+    if grep -q 'rt_scope_enter_iter' "$scratch/lscope-llvm-no$EXE.ll"; then
+        echo "FAIL llvm lscope kill-switch: enter_iter still emitted"; exit 1
+    fi
+    echo "  llvm lscope emission: ok"
 else
     echo "  clang not found — skipping llvm abi probe"
 fi

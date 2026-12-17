@@ -19,6 +19,6 @@ fn pick(c: bool) -> int {
 }
 
 fn main() {
-    println(pick(true))  // 7
+    println(pick(true)) // 7
     println(pick(false)) // 0
 }

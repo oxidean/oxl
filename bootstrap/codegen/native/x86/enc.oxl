@@ -2566,7 +2566,9 @@ fn mask_w(e: mut Enc, r: int, w: int) {
         return
     }
     if w == native.w32() {
-        eb(e, rex(0, 0, 0, r / 8))
+        // self-move through the 32-bit form zero-extends to 64; both
+        // reg and rm fields need the high-bit REX halves for r8+
+        eb(e, rex(0, r / 8, 0, r / 8))
         eb(e, 137)
         eb(e, modrm(3, r % 8, r % 8))
     }

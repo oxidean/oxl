@@ -58926,7 +58926,7 @@ void o_f_x86_mask_w(struct o_s_x86_Enc* e, int64_t r, int64_t w) {
     return;
     }
     if ((w == ({ RtFnv _fv = (RtFnv){ 0, (void*)o_fnv_wrap_native_w32 }; ((int64_t (*)(void*))_fv.fp)(_fv.env); }))) {
-    o_f_x86_eb(e, o_f_x86_rex(0LL, 0LL, 0LL, (r / 8LL)));
+    o_f_x86_eb(e, o_f_x86_rex(0LL, (r / 8LL), 0LL, (r / 8LL)));
     o_f_x86_eb(e, 137LL);
     o_f_x86_eb(e, o_f_x86_modrm(3LL, (r % 8LL), (r % 8LL)));
     }

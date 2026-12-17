@@ -227,6 +227,7 @@ int rt_scope_try(RtScope *s); /* join; return trap code without propagating */
 int rt_scope_join_poll(RtScope *s, RtTask *t); /* frame join: READY/PENDING */
 void rt_scope_join_wait(RtScope *s);
 int rt_scope_finish(RtScope *s);              /* post-join teardown -> err */
+void rt_scope_close_chans(RtScope *s);        /* early resource close: ret drains only */
 void rt_scope_propagate(RtScope *p, int64_t err); /* trap err -> parent (or abort) */
 void rt_sigpipe_ignore(void);                 /* SIGPIPE -> SIG_IGN (server write path) */
 void *rt_scope_new(void);                     /* heap scope: opaque size for lib code */

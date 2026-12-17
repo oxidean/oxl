@@ -1,0 +1,63 @@
+package main
+
+// Fresh-review regression probes: returning loop-local arena data must
+// bail, continue-state effects must survive loop exit, and pushing a
+// writable container must propagate its backing provenance.
+let rc_garr: []str = mkslice(str, 1)
+
+let rc_garr2: []str = mkslice(str, 1)
+
+fn retlocal() -> str {
+    i := 0
+    for i < 3 {
+        s := itoa(i)
+        if len(s) > 0 {
+            return s
+        }
+        i = i + 1
+    }
+    return "none"
+}
+
+fn continue_helper(flag: bool) {
+    a := mkslice(str, 1)
+    more := true
+    for more {
+        if flag {
+            a = rc_garr
+            more = false
+            continue
+        }
+        a = mkslice(str, 1)
+        more = false
+    }
+    a[0] = itoa(7)
+}
+
+fn continue_caller() {
+    i := 0
+    for i < 2 {
+        continue_helper(true)
+        i = i + 1
+    }
+}
+
+fn push_save() {
+    views := mkslice([]str, 0)
+    views = push(views, rc_garr2)
+    views[0][0] = itoa(7)
+}
+
+fn push_caller() {
+    i := 0
+    for i < 2 {
+        push_save()
+        i = i + 1
+    }
+}
+
+fn main() {
+    println(retlocal())
+    continue_caller()
+    push_caller()
+}

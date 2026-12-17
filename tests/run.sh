@@ -348,7 +348,7 @@ grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
 sect "oxl test: check loop-scope verdicts"
 out=$("$TB/tests__check_lscope_test$EXE")
-for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scan_after test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_globalstoreprobes test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_writepathprobe test_lscope_loopcarriedprobe test_lscope_matchpayloadprobe test_lscope_fieldpropprobe test_lscope_matchcurscope test_lscope_indirectprobe test_lscope_pushglobalprobe test_lscope_pushparamprobe test_lscope_pushlocalprobe test_lscope_indexpropprobe test_lscope_indexfreshprobe test_lscope_enumctorprobe test_lscope_selfshadowprobe test_lscope_branchrestoreprobe test_lscope_susptargetprobe test_lscope_methodsuspprobe test_lscope_channelpubprobe test_lscope_spawnpubprobe test_lscope_globalinitprobe test_lscope_sendpubdirectprobe test_lscope_condcallprobe test_lscope_rootlessprobes test_lscope_indexaliasprobe test_lscope_condallocnoalloc test_lscope_c_emit_wrap test_lscope_c_emit_noalloc test_lscope_c_emit_retcursor test_lscope_retain_direct test_lscope_retain_directstruct test_lscope_retain_copy test_lscope_retain_field test_lscope_retain_alias test_lscope_retain_sharedbacking test_lscope_retainlegal; do
+for t in test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scan_after test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_globalstoreprobes test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_writepathprobe test_lscope_loopcarriedprobe test_lscope_matchpayloadprobe test_lscope_fieldpropprobe test_lscope_matchcurscope test_lscope_indirectprobe test_lscope_pushglobalprobe test_lscope_pushparamprobe test_lscope_pushlocalprobe test_lscope_indexpropprobe test_lscope_indexfreshprobe test_lscope_enumctorprobe test_lscope_selfshadowprobe test_lscope_branchrestoreprobe test_lscope_susptargetprobe test_lscope_methodsuspprobe test_lscope_channelpubprobe test_lscope_spawnpubprobe test_lscope_globalinitprobe test_lscope_sendpubdirectprobe test_lscope_condcallprobe test_lscope_rootlessprobes test_lscope_retcarryprobes test_lscope_indexaliasprobe test_lscope_condallocnoalloc test_lscope_c_emit_wrap test_lscope_c_emit_noalloc test_lscope_c_emit_retcursor test_lscope_retain_direct test_lscope_retain_directstruct test_lscope_retain_copy test_lscope_retain_field test_lscope_retain_alias test_lscope_retain_sharedbacking test_lscope_retainlegal; do
     grep -q "$t ... ok" <<<"$out" || { echo "FAIL check-lscope: $out"; exit 1; }
 done
 
@@ -368,6 +368,9 @@ out=$(with_timeout 20 "$RB/tests__lscope_retspawn$EXE") && rs_rc=0 || rs_rc=$?
 out=$(with_timeout 20 "$RB/tests__lscope_retcurscope$EXE") && rc_rc=0 || rc_rc=$?
 [ "$rc_rc" = 0 ] || { echo "FAIL lscope return-curscope runtime rc: $rc_rc"; exit 1; }
 [ "$out" = "17" ] || { echo "FAIL lscope return-curscope runtime: $out"; exit 1; }
+out=$(with_timeout 20 "$RB/tests__lscope_retscopechan$EXE") && sc_rc=0 || sc_rc=$?
+[ "$sc_rc" = 0 ] || { echo "FAIL lscope return-scope-chan runtime rc: $sc_rc"; exit 1; }
+[ "$out" = "7" ] || { echo "FAIL lscope return-scope-chan runtime: $out"; exit 1; }
 OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-noscope$EXE" || { echo "FAIL lscope kill-switch build"; exit 1; }
 out=$("$scratch/lscope-noscope$EXE")
 [ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope kill-switch output: $out"; exit 1; }
@@ -497,7 +500,8 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/strcat_alias.oxl:strcat-alias" \
         "tests/lscope_nested.oxl:lscope-nested" \
         "tests/lscope_retredirect.oxl:lscope-retredirect" \
-        "tests/lscope_retcurscope.oxl:lscope-retcurscope"; do
+        "tests/lscope_retcurscope.oxl:lscope-retcurscope" \
+        "tests/lscope_retscopechan.oxl:lscope-retscopechan"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1

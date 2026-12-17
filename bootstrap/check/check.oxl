@@ -8891,6 +8891,28 @@ fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node
     }
 }
 
+// does a return operand mention a loop-local binding (or one of the
+// conservative aliases collected for it)? Used only after scalar
+// operands have been filtered out: for arena-capable data a mention is
+// enough because the operand can carry the header unchanged.
+fn lscope_retbound_hit(bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
+    bl := bound
+    for bl != nil {
+        if mentions(e, bl.v) == 1 {
+            return 1
+        }
+        bl = bl.next
+    }
+    al := alias
+    for al != nil {
+        if mentions(e, al.v) == 1 {
+            return 1
+        }
+        al = al.next
+    }
+    return 0
+}
+
 // the escape walk — 0 when the body is scope-safe, else a bail
 // reason code for the OXL_LOOP_SCOPES dump.
 fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, n: ref parser.Node) -> int {
@@ -8951,13 +8973,16 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
         parser.Node.Ret{vals} => {
             // Return operands are lifetime-safe when the lanes emit the
             // return redirect: allocation is retargeted to the surviving
-            // parent scope before the iteration drains. The value itself
-            // is therefore not an escape verdict — but it must not stop
-            // the scan either. Older control-flow handling returned a
-            // distinct arena-exit code here, which aborted the enclosing
-            // statement-list walk and hid later writes in the same body.
+            // parent scope before the iteration drains. A bare loop-local
+            // arena value is different — evaluating `return s` copies only
+            // its header, so the result still points into the iteration
+            // arena the drain is about to free. Scalar operands copy the
+            // value itself (`len(s)`, arithmetic) and remain eligible.
             vl := vals
             for vl != nil {
+                if lscope_scalar_expr(ck, env, vl.v) == 0 && lscope_retbound_hit(bound, alias, vl.v) == 1 {
+                    return 1
+                }
                 if lscope_expr_bails(ck, env, bound, alias, vl.v) == 1 {
                     return 1
                 }
@@ -10205,7 +10230,9 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             // iteration's fallthrough + continues — a false cond exits
             // from there) merged with each break exit
             vpr_restore(env, vhead)
-            epr_restore(env, ll_clone(epre))
+            // false-condition exits come from the converged head, which
+            // already unions entry + fallthrough + continue states
+            epr_restore(env, ll_clone(ephead))
             if post != nil {
                 borr_union(ck, env, post)
             }
@@ -10620,7 +10647,19 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
         parser.Node.Call{f, args} => {
             cn := callee_name(f)
             if cn == "push" && args != nil {
-                return eff_expr_bits(ck, env, args.v)
+                pb := eff_expr_bits(ck, env, args.v)
+                if args.next != nil {
+                    // storing a writable container header inside the
+                    // destination shares its backing too: `views[0][0]`
+                    // can write the pushed slice's elements, not just
+                    // the destination slice's own backing. Scalars and
+                    // strings copy no writable backing and stay out.
+                    et := lscope_arg_ty(ck, env, args.next.v)
+                    if et == -1 || et >= 0 && eff_writeback_ty(ck, et) == 1 {
+                        pb = pb | eff_expr_bits(ck, env, args.next.v)
+                    }
+                }
+                return pb
             }
             if len(cn) > 0 && enum_variant(ck, cn) >= 0 {
                 return eff_expr_bits_list(ck, env, args)

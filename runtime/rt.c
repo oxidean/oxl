@@ -2517,6 +2517,18 @@ static void scope_chans_teardown(RtScope *s) {
     }
 }
 
+/* return-drain resource half: close the scope's channels without
+ * touching its arena. Return paths split join from finish so operand
+ * memory stays live, but an inner scope's chan must still close before
+ * the parent scope joins — otherwise a parent-owned worker parked on
+ * that chan keeps the parent pending forever. The final rt_scope_finish
+ * calls scope_chans_teardown again, which is a no-op after the list was
+ * detached here. */
+void rt_scope_close_chans(RtScope *s) {
+    if (!s) return;
+    scope_chans_teardown(s);
+}
+
 /* frame-task sleep: the delay lives on a detached timer thread so it
  * never occupies a work-pool worker. The sleeper parks on its scope's
  * parked list as WK_SLEEP so scope_cancel_wake can claim+wake it — a

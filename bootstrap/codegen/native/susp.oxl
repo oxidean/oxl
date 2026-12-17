@@ -422,6 +422,11 @@ fn lscope_join_drain(lx: mut L, from: int) {
     j := len(lx.sopen) - 1
     for j >= from {
         lscope_join(lx, lx.sopen[j])
+        // joined but not finished: close chans before the parent join
+        // can wait on a worker parked behind one. Recompute the frame
+        // address post-park; operand vregs do not survive resume edges.
+        ca := lfld(lx, lx.sopen[j])
+        lrt(lx, "rt_scope_close_chans", push(mkslice(int, 0), ca), 0)
         j = j - 1
     }
 }

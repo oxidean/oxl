@@ -4589,6 +4589,7 @@ fn gisc_join(g: mut G) {
     k := len(g.iscp) - 1
     for k >= 0 {
         wln(g, "    rt_scope_join_wait(&_sc" + itoa(g.iscp[k]) + ");")
+        wln(g, "    rt_scope_close_chans(&_sc" + itoa(g.iscp[k]) + ");")
         k = k - 1
     }
 }
@@ -5683,6 +5684,11 @@ fn gfscope_join_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {
         gfscope_join(g, g.sopen[j])
+        // the scope is joined but not finished: close its chans now so
+        // parent-scope workers parked on them can settle before the
+        // parent join below. The arena itself survives until operands
+        // have evaluated and gfscope_finish runs.
+        wln(g, "    rt_scope_close_chans(&fr->sc" + itoa(g.sopen[j]) + ");")
         j = j - 1
     }
 }

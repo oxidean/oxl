@@ -369,6 +369,18 @@ fn test_lscope_rootlessprobes() {
     }
 }
 
+fn test_lscope_retcarryprobes() {
+    r := ckfx("retcarryprobes.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 4, "retcarry probes: expected return, continue, caller, and push caller loops")
+    if len(vs) == 4 {
+        testing.expect(vs[0] == 0, "returning a loop-local string header bails")
+        testing.expect(vs[1] == 0, "continue-carried backing keeps the inner loop conservative")
+        testing.expect(vs[2] == 0, "continue-state global provenance reaches the caller verdict")
+        testing.expect(vs[3] == 0, "pushing a writable container propagates backing provenance")
+    }
+}
+
 fn test_lscope_indexaliasprobe() {
     expect1("indexaliasprobe.oxl", 0, "slice backing provenance propagates through alias groups")
 }

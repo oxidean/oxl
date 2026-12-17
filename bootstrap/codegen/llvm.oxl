@@ -1053,6 +1053,9 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_finish" {
         d = "i32 @rt_scope_finish(ptr)"
     }
+    if name == "rt_scope_close_chans" {
+        d = "void @rt_scope_close_chans(ptr)"
+    }
     if name == "rt_scope_propagate" {
         d = "void @rt_scope_propagate(ptr, i64)"
     }
@@ -1726,6 +1729,7 @@ fn lscope_join_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {
         lcallrtv(g, "rt_scope_join_wait", "ptr %sc" + itoa(g.sopen[j]))
+        lcallrtv(g, "rt_scope_close_chans", "ptr %sc" + itoa(g.sopen[j]))
         j = j - 1
     }
 }
@@ -6314,6 +6318,10 @@ fn lfscope_join_drain(g: mut G, from: int) {
     j := len(g.sopen) - 1
     for j >= from {
         lfscope_join(g, g.sopen[j])
+        // close this scope's chans before joining its parent; the
+        // finish half still owns arena reclamation after operands.
+        a := lfscope_addr(g, g.sopen[j])
+        lcallrtv(g, "rt_scope_close_chans", "ptr " + a)
         j = j - 1
     }
 }

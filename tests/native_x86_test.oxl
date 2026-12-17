@@ -371,3 +371,60 @@ fn test_x86_fork6() {
     testing.expect(n >= 1, "fork-6: susp ops produce a carve diagnostic")
     testing.expect(findb(img.text, bb(bb(mkslice(byte, 0), 15), 11)) >= 0, "fork-6: ud2 emitted")
 }
+
+fn test_x86_w32_mask() {
+    // w32 enum tag as the 5th (r10d) call arg: mask_w's r64<-r32
+    // self-move needs REX.R+REX.B for r10 (45 89 d2). REX.B alone
+    // (41 89 d2) reads esi, so the caller would pass a garbage tag.
+    img := encfx("w32arg.oxl")
+    good := bb(bb(bb(mkslice(byte, 0), 69), 137), 210)
+    bad := bb(bb(bb(mkslice(byte, 0), 65), 137), 210)
+    testing.expect(findb(img.text, good) >= 0, "w32-mask: 45 89 d2 present")
+    testing.expect(findb(img.text, bad) < 0, "w32-mask: 41 89 d2 absent")
+}
+
+// Hand-built prog for a two-SSE pair call: param a (xmm0) stays live
+// across the call, so the first result lands in xmm1 and the second
+// in xmm2. x_call_ret must snapshot xmm1 into xmm15 before the dst
+// store overwrites it, then restore the second result from xmm15.
+fn mkretprog() -> own native.LirProg {
+    ops := mkslice(native.LirBlock, 1)
+    ops[0].id = 0
+    ops[0].succ = mkslice(int, 0)
+    ops[0].pred = mkslice(int, 0)
+    ops[0].ops = mkslice(native.LirOp, 0)
+    call := native.LirOp{k: native.k_call(), w: 1, dst: 1, a: -1, b: 2, aux: 2, s: "pair", v: mkslice(int, 0), vt: nil}
+    f1 := native.LirOp{k: native.k_fbin(), w: 0, dst: 3, a: 0, b: 1, aux: -1, s: "fadd", v: mkslice(int, 0), vt: nil}
+    f2 := native.LirOp{k: native.k_fbin(), w: 0, dst: 4, a: 3, b: 2, aux: -1, s: "fadd", v: mkslice(int, 0), vt: nil}
+    rv := push(mkslice(int, 0), 4)
+    ret := native.LirOp{k: native.k_ret(), w: 0, dst: -1, a: -1, b: -1, aux: -1, s: "", v: rv, vt: nil}
+    ops[0].ops = push(ops[0].ops, call)
+    ops[0].ops = push(ops[0].ops, f1)
+    ops[0].ops = push(ops[0].ops, f2)
+    ops[0].ops = push(ops[0].ops, ret)
+    vw := mkslice(int, 5)
+    i := 0
+    for i < 5 {
+        vw[i] = native.wf64()
+        i = i + 1
+    }
+    params := push(mkslice(int, 0), 0)
+    pw := push(mkslice(int, 0), native.wf64())
+    f := native.LirFn{qn: "main", params: params, pw: pw, retk: 1, rw: native.wf64(), rsz: 0, blocks: ops, nvreg: 5, vw: vw, susp: 0, nslot: 0, slotw: mkslice(int, 0), fbytes: 0}
+    p := new(native.LirProg)
+    p.fns = push(p.fns, f)
+    p.rodata = mkslice(str, 0)
+    p.diags = mkslice(str, 0)
+    p.vtabs = mkslice(native.LVTab, 0)
+    p.globals = mkslice(native.LGlob, 0)
+    return p
+}
+
+fn test_x86_call_ret2_fp() {
+    img := x86.encode_prog(mkretprog(), x86.x86_regfile())
+    // movsd xmm15,xmm1 = f2 44 0f 10 f9; movsd xmm2,xmm15 = f2 41 0f 10 d7
+    snap := bb(bb(bb(bb(bb(mkslice(byte, 0), 242), 68), 15), 16), 249)
+    restore := bb(bb(bb(bb(bb(mkslice(byte, 0), 242), 65), 15), 16), 215)
+    testing.expect(findb(img.text, snap) >= 0, "call-ret2-fp: xmm15 snapshot present")
+    testing.expect(findb(img.text, restore) >= 0, "call-ret2-fp: xmm15 restore present")
+}

@@ -31,12 +31,20 @@ fn ckfx(path: str) -> own check.CkRes {
 
 // every `for` body's verdict in `r`, in source order — read off the
 // body List head's lsc carrier.
+fn for_verdicts_list(l: ref parser.NList, acc: []int) -> []int {
+    for l != nil {
+        acc = for_verdicts(l.v, acc)
+        l = l.next
+    }
+    return acc
+}
+
 fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
     if n == nil {
         return acc
     }
     match n {
-        parser.Node.For{body} => {
+        parser.Node.For{cond, body} => {
             v := 0
             match body {
                 parser.Node.List{items} => {
@@ -48,23 +56,88 @@ fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
                 }
             }
             acc = push(acc, v)
+            acc = for_verdicts(cond, acc)
             return for_verdicts(body, acc)
         }
         parser.Node.List{items} => {
-            l := items
-            for l != nil {
-                acc = for_verdicts(l.v, acc)
-                l = l.next
-            }
-            return acc
+            return for_verdicts_list(items, acc)
         }
         parser.Node.Fn{body} => {
             return for_verdicts(body, acc)
         }
-        parser.Node.Let{init} => {
+        parser.Node.Closure{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Call{f, args} => {
+            acc = for_verdicts(f, acc)
+            return for_verdicts_list(args, acc)
+        }
+        parser.Node.Lit{obj, fields} => {
+            acc = for_verdicts(obj, acc)
+            return for_verdicts_list(fields, acc)
+        }
+        parser.Node.NamedField{val} => {
+            return for_verdicts(val, acc)
+        }
+        parser.Node.Field{obj} => {
+            return for_verdicts(obj, acc)
+        }
+        parser.Node.Un{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Bin{l, r} => {
+            acc = for_verdicts(l, acc)
+            return for_verdicts(r, acc)
+        }
+        parser.Node.Index{obj, idx} => {
+            acc = for_verdicts(obj, acc)
+            return for_verdicts(idx, acc)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            acc = for_verdicts(obj, acc)
+            acc = for_verdicts(lo, acc)
+            return for_verdicts(hi, acc)
+        }
+        parser.Node.As{e, ty} => {
+            acc = for_verdicts(e, acc)
+            return for_verdicts(ty, acc)
+        }
+        parser.Node.Match{e, arms} => {
+            acc = for_verdicts(e, acc)
+            return for_verdicts_list(arms, acc)
+        }
+        parser.Node.MArm{pat, body} => {
+            acc = for_verdicts(pat, acc)
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Pat{binds} => {
+            return for_verdicts_list(binds, acc)
+        }
+        parser.Node.PatLit{v} => {
+            return for_verdicts(v, acc)
+        }
+        parser.Node.Let{ty, init} => {
+            acc = for_verdicts(ty, acc)
             return for_verdicts(init, acc)
         }
-        parser.Node.If{then, els} => {
+        parser.Node.Bind{init} => {
+            return for_verdicts(init, acc)
+        }
+        parser.Node.Let2{call} => {
+            return for_verdicts(call, acc)
+        }
+        parser.Node.Assign{target, val} => {
+            acc = for_verdicts(target, acc)
+            return for_verdicts(val, acc)
+        }
+        parser.Node.ExprStmt{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Ret{vals} => {
+            return for_verdicts_list(vals, acc)
+        }
+        parser.Node.If{cond, then, els} => {
+            acc = for_verdicts(cond, acc)
             acc = for_verdicts(then, acc)
             return for_verdicts(els, acc)
         }
@@ -74,38 +147,28 @@ fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
         parser.Node.Unsafe{body} => {
             return for_verdicts(body, acc)
         }
-        parser.Node.Match{arms} => {
-            am := arms
-            for am != nil {
-                match am.v {
-                    parser.Node.MArm{body} => {
-                        acc = for_verdicts(body, acc)
-                    }
-                    _ => {
-                    }
-                }
-                am = am.next
-            }
-            return acc
-        }
-        parser.Node.Select{arms} => {
-            al := arms
-            for al != nil {
-                match al.v {
-                    parser.Node.SArm{body} => {
-                        acc = for_verdicts(body, acc)
-                    }
-                    _ => {
-                    }
-                }
-                al = al.next
-            }
-            return acc
-        }
-        parser.Node.ExprStmt{e} => {
+        parser.Node.Spawn{e} => {
             return for_verdicts(e, acc)
         }
-        parser.Node.Closure{body} => {
+        parser.Node.SpawnBlocking{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Go{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.GoIn{sc, e} => {
+            acc = for_verdicts(sc, acc)
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Defer{call} => {
+            return for_verdicts(call, acc)
+        }
+        parser.Node.Select{arms} => {
+            return for_verdicts_list(arms, acc)
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            acc = for_verdicts(ch, acc)
+            acc = for_verdicts(ms, acc)
             return for_verdicts(body, acc)
         }
         _ => {
@@ -372,12 +435,14 @@ fn test_lscope_rootlessprobes() {
 fn test_lscope_retcarryprobes() {
     r := ckfx("retcarryprobes.oxl")
     vs := verdicts(r)
-    testing.expect(len(vs) == 4, "retcarry probes: expected return, continue, caller, and push caller loops")
-    if len(vs) == 4 {
+    testing.expect(len(vs) == 6, "retcarry probes: expected return, continue, caller, push caller, shadow, and nested-match loops")
+    if len(vs) == 6 {
         testing.expect(vs[0] == 0, "returning a loop-local string header bails")
         testing.expect(vs[1] == 0, "continue-carried backing keeps the inner loop conservative")
         testing.expect(vs[2] == 0, "continue-state global provenance reaches the caller verdict")
         testing.expect(vs[3] == 0, "pushing a writable container propagates backing provenance")
+        testing.expect(vs[4] == 0, "returning a shadowing loop-local does not hide behind the outer scalar type")
+        testing.expect(vs[5] == 0, "expression-nested loop is reached by the post-fixpoint effect sweep")
     }
 }
 

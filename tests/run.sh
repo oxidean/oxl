@@ -3038,7 +3038,7 @@ fi
 # + clang) and L3 (driver --target llvm) gates — add a conformance
 # file once and both lanes pick it up; a missing marker case is a
 # suite bug, not a silent pass
-LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type shadow_callee shadow_probe"
+LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type shadow_callee shadow_probe lscope_retscopechan"
 llvm_fixture_marker() {
     case "$1" in
         conc_ping)      marker='bounces=' ;;
@@ -3064,6 +3064,7 @@ llvm_fixture_marker() {
         shadow_type)    marker='shadow type ok' ;;
         shadow_callee)  marker='shadow callee ok' ;;
         shadow_probe)   marker='shadow probe ok' ;;
+        lscope_retscopechan) marker='^7$' ;;
         zero_str)       marker='zero str ok' ;;
         susp_ownarg)    marker='susp ownarg ok' ;;
         spawn_forms)    marker='spawn forms ok' ;;

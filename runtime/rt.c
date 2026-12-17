@@ -2523,7 +2523,16 @@ static void scope_chans_teardown(RtScope *s) {
  * the parent scope joins — otherwise a parent-owned worker parked on
  * that chan keeps the parent pending forever. The final rt_scope_finish
  * calls scope_chans_teardown again, which is a no-op after the list was
- * detached here. */
+ * detached here.
+ *
+ * Ordering note: the close runs AFTER the scope's own join, never
+ * before it. Close-before-join would cut off children still
+ * communicating legitimately through the scope's chans — the join is
+ * the structured-concurrency contract. The symmetric orphan shape (a
+ * worker owned by the SAME scope parked on that scope's own chan with
+ * no sender left) deadlocks here exactly as it does on a normal
+ * join_scope exit: a child that can never finish is a program bug in
+ * the join model, consistent across exit paths. */
 void rt_scope_close_chans(RtScope *s) {
     if (!s) return;
     scope_chans_teardown(s);

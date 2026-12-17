@@ -1675,7 +1675,28 @@ fn sal_expr_groups(ck: mut Ck, env: ref Env, e: ref parser.Node) -> own IList {
             // `push(s, v)` may reuse s's spare capacity — the result can
             // share the input backing, so propagate its groups
             if callee_name(f) == "push" && args != nil && scope_of(env, "push") < 0 {
-                return sal_expr_groups(ck, env, args.v)
+                out := sal_expr_groups(ck, env, args.v)
+                if args.next != nil {
+                    // the pushed element's backing becomes reachable
+                    // through the container's slots — writes through
+                    // either one alias the other, so union its groups
+                    el := sal_expr_groups(ck, env, args.next.v)
+                    for el != nil {
+                        seen := false
+                        q := out
+                        for q != nil {
+                            if q.v == el.v {
+                                seen = true
+                            }
+                            q = q.next
+                        }
+                        if !seen {
+                            out = icons(el.v, out)
+                        }
+                        el = el.next
+                    }
+                }
+                return out
             }
             return nil
         }
@@ -8895,6 +8916,31 @@ fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node
 // conservative aliases collected for it)? Used only after scalar
 // operands have been filtered out: for arena-capable data a mention is
 // enough because the operand can carry the header unchanged.
+// the scalar exemption is only sound when the operand's classification
+// matches the identity actually returned. Bare loop-local names defeat
+// env resolution at verdict time: the body's scopes are already popped,
+// so env_get either finds nothing or — worse — an outer binding the
+// loop-local shadows, misclassifying an arena-carrying local as scalar.
+// Treat loop-bound/aliased names as non-scalar here (fail closed; this
+// matches today's behavior for unshadowed loop-locals, which env never
+// resolves either).
+fn lscope_ret_scalar_ok(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
+    match e {
+        parser.Node.Name{n} => {
+            if sl_has(bound, n) || sl_has(alias, n) {
+                return 0
+            }
+            return lscope_scalar_expr(ck, env, e)
+        }
+        parser.Node.Un{e} => {
+            return lscope_ret_scalar_ok(ck, env, bound, alias, e)
+        }
+        _ => {
+            return lscope_scalar_expr(ck, env, e)
+        }
+    }
+}
+
 fn lscope_retbound_hit(bound: ref SList, alias: ref SList, e: ref parser.Node) -> int {
     bl := bound
     for bl != nil {
@@ -8980,7 +9026,7 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
             // value itself (`len(s)`, arithmetic) and remain eligible.
             vl := vals
             for vl != nil {
-                if lscope_scalar_expr(ck, env, vl.v) == 0 && lscope_retbound_hit(bound, alias, vl.v) == 1 {
+                if lscope_ret_scalar_ok(ck, env, bound, alias, vl.v) == 0 && lscope_retbound_hit(bound, alias, vl.v) == 1 {
                     return 1
                 }
                 if lscope_expr_bails(ck, env, bound, alias, vl.v) == 1 {
@@ -9568,7 +9614,14 @@ fn lscope_global_clear(ck: mut Ck, n: ref parser.Node) {
 // clear wrap verdicts whose body calls a callee with a transitive
 // file-scope write. Like the susp sweep, this runs only after the
 // effect fixpoint and clearing is always safe.
-fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
+// unified post-fixpoint sweep traversal. Expression positions can
+// carry nested loops — match-arm blocks in expression position being
+// the witness — so the sweep must cover the full grammar exactly like
+// lscope_global_clear, or nested Fors escape the clearing pass and
+// lanes emit boundaries the post-fixpoint facts indict.
+// mode 1: clear verdicts on bodies that suspend; mode 2: clear
+// verdicts on bodies whose callees write file-scope or caller storage.
+fn lscope_sweep(ck: mut Ck, n: ref parser.Node, mode: int, caller: str, file: str) {
     if n == nil {
         return
     }
@@ -9577,87 +9630,166 @@ fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
             match body {
                 parser.Node.List{items} => {
                     if items != nil && items.lsc > 0 {
-                        // the condition executes every iteration too —
-                        // its call sites carry loop-carried provenance
-                        // after the fixed-point recheck above
-                        ck.lswhy = 0
-                        bad := lscope_eff_walk(ck, caller, file, cond)
-                        if bad == 0 {
-                            bad = lscope_eff_walk(ck, caller, file, body)
+                        if mode == 1 {
+                            if blk_susp_node(ck, body) {
+                                items.lsc = 0
+                                lscope_log_update(ck, items.lkey, 0, "suspending body")
+                            }
                         }
-                        if bad == 1 {
-                            items.lsc = 0
-                            reason := "callee may write file-scope or caller storage"
-                            if ck.lswhy == 2 {
-                                reason = "callee observes or creates scopes"
+                        if mode == 2 {
+                            // the condition executes every iteration too —
+                            // its call sites carry loop-carried provenance
+                            // after the fixed-point recheck above
+                            ck.lswhy = 0
+                            bad := lscope_eff_walk(ck, caller, file, cond)
+                            if bad == 0 {
+                                bad = lscope_eff_walk(ck, caller, file, body)
                             }
-                            if ck.lswhy == 3 {
-                                reason = "callee publishes values through channels or tasks"
+                            if bad == 1 {
+                                items.lsc = 0
+                                reason := "callee may write file-scope or caller storage"
+                                if ck.lswhy == 2 {
+                                    reason = "callee observes or creates scopes"
+                                }
+                                if ck.lswhy == 3 {
+                                    reason = "callee publishes values through channels or tasks"
+                                }
+                                if ck.lswhy == 4 {
+                                    reason = "callee effect is opaque"
+                                }
+                                lscope_log_update(ck, items.lkey, 0, reason)
                             }
-                            if ck.lswhy == 4 {
-                                reason = "callee effect is opaque"
-                            }
-                            lscope_log_update(ck, items.lkey, 0, reason)
                         }
                     }
                 }
                 _ => {
                 }
             }
-            lscope_recheck_eff(ck, caller, file, body)
+            lscope_sweep(ck, cond, mode, caller, file)
+            lscope_sweep(ck, body, mode, caller, file)
         }
         parser.Node.List{items} => {
             l := items
             for l != nil {
-                lscope_recheck_eff(ck, caller, file, l.v)
+                lscope_sweep(ck, l.v, mode, caller, file)
                 l = l.next
             }
         }
-        parser.Node.If{then, els} => {
-            lscope_recheck_eff(ck, caller, file, then)
-            lscope_recheck_eff(ck, caller, file, els)
+        parser.Node.Closure{body} => {
+            lscope_sweep(ck, body, mode, caller, file)
         }
-        parser.Node.Scope{body} => {
-            lscope_recheck_eff(ck, caller, file, body)
+        parser.Node.Call{f, args} => {
+            lscope_sweep(ck, f, mode, caller, file)
+            lscope_sweep_list(ck, args, mode, caller, file)
         }
-        parser.Node.Unsafe{body} => {
-            lscope_recheck_eff(ck, caller, file, body)
+        parser.Node.Lit{obj, fields} => {
+            lscope_sweep(ck, obj, mode, caller, file)
+            lscope_sweep_list(ck, fields, mode, caller, file)
         }
-        parser.Node.Match{arms} => {
-            am := arms
-            for am != nil {
-                match am.v {
-                    parser.Node.MArm{body} => {
-                        lscope_recheck_eff(ck, caller, file, body)
-                    }
-                    _ => {
-                    }
-                }
-                am = am.next
-            }
+        parser.Node.NamedField{val} => {
+            lscope_sweep(ck, val, mode, caller, file)
         }
-        parser.Node.Select{arms} => {
-            al := arms
-            for al != nil {
-                match al.v {
-                    parser.Node.SArm{body} => {
-                        lscope_recheck_eff(ck, caller, file, body)
-                    }
-                    _ => {
-                    }
-                }
-                al = al.next
-            }
+        parser.Node.Field{obj} => {
+            lscope_sweep(ck, obj, mode, caller, file)
+        }
+        parser.Node.Un{e} => {
+            lscope_sweep(ck, e, mode, caller, file)
+        }
+        parser.Node.Bin{l, r} => {
+            lscope_sweep(ck, l, mode, caller, file)
+            lscope_sweep(ck, r, mode, caller, file)
+        }
+        parser.Node.Index{obj, idx} => {
+            lscope_sweep(ck, obj, mode, caller, file)
+            lscope_sweep(ck, idx, mode, caller, file)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            lscope_sweep(ck, obj, mode, caller, file)
+            lscope_sweep(ck, lo, mode, caller, file)
+            lscope_sweep(ck, hi, mode, caller, file)
+        }
+        parser.Node.As{e, ty} => {
+            lscope_sweep(ck, e, mode, caller, file)
+            lscope_sweep(ck, ty, mode, caller, file)
+        }
+        parser.Node.Match{e, arms} => {
+            lscope_sweep(ck, e, mode, caller, file)
+            lscope_sweep_list(ck, arms, mode, caller, file)
+        }
+        parser.Node.MArm{pat, body} => {
+            lscope_sweep(ck, pat, mode, caller, file)
+            lscope_sweep(ck, body, mode, caller, file)
+        }
+        parser.Node.Pat{binds} => {
+            lscope_sweep_list(ck, binds, mode, caller, file)
+        }
+        parser.Node.PatLit{v} => {
+            lscope_sweep(ck, v, mode, caller, file)
+        }
+        parser.Node.Let{ty, init} => {
+            lscope_sweep(ck, ty, mode, caller, file)
+            lscope_sweep(ck, init, mode, caller, file)
+        }
+        parser.Node.Bind{init} => {
+            lscope_sweep(ck, init, mode, caller, file)
+        }
+        parser.Node.Assign{target, val} => {
+            lscope_sweep(ck, target, mode, caller, file)
+            lscope_sweep(ck, val, mode, caller, file)
         }
         parser.Node.ExprStmt{e} => {
-            lscope_recheck_eff(ck, caller, file, e)
+            lscope_sweep(ck, e, mode, caller, file)
         }
-        parser.Node.Closure{body} => {
-            lscope_recheck_eff(ck, caller, file, body)
+        parser.Node.If{cond, then, els} => {
+            lscope_sweep(ck, cond, mode, caller, file)
+            lscope_sweep(ck, then, mode, caller, file)
+            lscope_sweep(ck, els, mode, caller, file)
+        }
+        parser.Node.Scope{body} => {
+            lscope_sweep(ck, body, mode, caller, file)
+        }
+        parser.Node.Unsafe{body} => {
+            lscope_sweep(ck, body, mode, caller, file)
+        }
+        parser.Node.Spawn{e} => {
+            lscope_sweep(ck, e, mode, caller, file)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            lscope_sweep(ck, e, mode, caller, file)
+        }
+        parser.Node.Go{e} => {
+            lscope_sweep(ck, e, mode, caller, file)
+        }
+        parser.Node.GoIn{sc, e} => {
+            lscope_sweep(ck, sc, mode, caller, file)
+            lscope_sweep(ck, e, mode, caller, file)
+        }
+        parser.Node.Ret{vals} => {
+            lscope_sweep_list(ck, vals, mode, caller, file)
+        }
+        parser.Node.Defer{call} => {
+            lscope_sweep(ck, call, mode, caller, file)
+        }
+        parser.Node.Select{arms} => {
+            lscope_sweep_list(ck, arms, mode, caller, file)
+        }
+        parser.Node.SArm{body} => {
+            lscope_sweep(ck, body, mode, caller, file)
         }
         _ => {
         }
     }
+}
+
+fn lscope_sweep_list(ck: mut Ck, l: ref parser.NList, mode: int, caller: str, file: str) {
+    for l != nil {
+        lscope_sweep(ck, l.v, mode, caller, file)
+        l = l.next
+    }
+}
+
+fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
+    lscope_sweep(ck, n, 2, caller, file)
 }
 
 // post-fixpoint sweep: the verdict runs during check_items, before
@@ -9667,77 +9799,7 @@ fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
 // verdict on any body that suspends (fail-closed: clearing is always
 // safe — the lane just emits no boundary).
 fn lscope_recheck_susp(ck: mut Ck, n: ref parser.Node) {
-    if n == nil {
-        return
-    }
-    match n {
-        parser.Node.For{cond, body} => {
-            match body {
-                parser.Node.List{items} => {
-                    if items != nil && items.lsc > 0 {
-                        if blk_susp_node(ck, body) {
-                            items.lsc = 0
-                            lscope_log_update(ck, items.lkey, 0, "suspending body")
-                        }
-                    }
-                }
-                _ => {
-                }
-            }
-            lscope_recheck_susp(ck, body)
-        }
-        parser.Node.List{items} => {
-            l := items
-            for l != nil {
-                lscope_recheck_susp(ck, l.v)
-                l = l.next
-            }
-        }
-        parser.Node.If{then, els} => {
-            lscope_recheck_susp(ck, then)
-            lscope_recheck_susp(ck, els)
-        }
-        parser.Node.Scope{body} => {
-            lscope_recheck_susp(ck, body)
-        }
-        parser.Node.Unsafe{body} => {
-            lscope_recheck_susp(ck, body)
-        }
-        parser.Node.Match{arms} => {
-            am := arms
-            for am != nil {
-                match am.v {
-                    parser.Node.MArm{body} => {
-                        lscope_recheck_susp(ck, body)
-                    }
-                    _ => {
-                    }
-                }
-                am = am.next
-            }
-        }
-        parser.Node.Select{arms} => {
-            al := arms
-            for al != nil {
-                match al.v {
-                    parser.Node.SArm{body} => {
-                        lscope_recheck_susp(ck, body)
-                    }
-                    _ => {
-                    }
-                }
-                al = al.next
-            }
-        }
-        parser.Node.ExprStmt{e} => {
-            lscope_recheck_susp(ck, e)
-        }
-        parser.Node.Closure{body} => {
-            lscope_recheck_susp(ck, body)
-        }
-        _ => {
-        }
-    }
+    lscope_sweep(ck, n, 1, "", "")
 }
 
 // the verdict: 0 bail / 1 wrap / 2 no-alloc. Runtime-lifetime ops,

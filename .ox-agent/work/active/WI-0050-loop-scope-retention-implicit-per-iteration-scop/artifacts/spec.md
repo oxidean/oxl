@@ -213,8 +213,16 @@ leaving them as permanent gaps:
   scopes when no explicit owner was requested, preserving the
   pre-WI-0050 ownership shape without changing explicit `scope {}` or
   `goin` semantics.
+- Scope arenas initialize lazily, so entering an iteration boundary
+  without allocating stays cheap.
+- Return cleanup separates the allocation cursor from the lexical
+  scope cursor. Return operands and defers allocate in the surviving
+  parent while cancellation continues to observe the live lexical
+  chain; frame tasks carry that allocation cursor independently across
+  park/resume edges, and task ownership follows it after a return
+  redirect.
 
 The broader call-arg retention contract remains: passing writable
 caller-owned memory to opaque code is not proof of non-retention, so
 opaque callees bail. This amendment supersedes the earlier “no rt.c
-changes required” binding for the task-ownership marker only.
+changes required” binding for these runtime lifetime mechanisms.

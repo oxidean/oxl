@@ -311,8 +311,20 @@ static RtScope *task_owner_scope(RtScope *s) {
     return s;
 }
 
+/* task ownership follows the allocation cursor when a return redirect has
+ * separated it from the lexical cursor. Operands and defers run after the
+ * lexical scope's join has started, so a worker owned there would pin (and
+ * then settle through) memory the return finish is about to destroy; the
+ * allocation cursor already names the surviving owner. Normal execution
+ * keeps the cursors equal, so explicit scope ownership is unchanged. */
+static RtScope *task_owner_current(void) {
+    RtScope *s = tls_scope;
+    if (tls_alloc_scope && tls_alloc_scope != tls_scope) s = tls_alloc_scope;
+    return task_owner_scope(s);
+}
+
 void *rt_alloc_taskarg(int64_t size) {
-    return alloc_in(task_owner_scope(tls_scope), size, 0);
+    return alloc_in(task_owner_current(), size, 0);
 }
 
 /* ---- executor: frame-task work pool + blocking pool ----
@@ -356,6 +368,10 @@ struct RtTask {
     void *arg;
     RtScope *scope;
     RtScope *alloc_scope; /* frame tasks: allocation cursor saved across parks */
+    int alloc_redirect;   /* frame tasks: a ret redirect is active — the
+                           * lexical cursor restore must not infer normal
+                           * tracking from cursor equality */
+    RtScope *alloc_redirect_scope; /* outermost scope whose finish ends it */
     struct RtTask *next;  /* pool queue / chan wait queue link */
     int is_frame;
     int external;         /* driven by rt_run_root / blocking thread */
@@ -1298,7 +1314,7 @@ static void scope_pending_up(RtScope *s) {
 }
 
 void rt_spawn(void *(*fn)(void *), void *arg) {
-    RtScope *s = task_owner_scope(tls_scope);
+    RtScope *s = task_owner_current();
     scope_pending_up(s);
     if (!s) { /* outside scope: dedicated thread, nothing to join */
         RtTask *t = xmalloc(sizeof *t);
@@ -1320,7 +1336,7 @@ void rt_spawn(void *(*fn)(void *), void *arg) {
 /* blocking pool: tasks that may block in FFI run on dedicated threads --
  * a blocked worker can never starve the work pool */
 void rt_spawnb(void *(*fn)(void *), void *arg) {
-    RtScope *s = task_owner_scope(tls_scope);
+    RtScope *s = task_owner_current();
     scope_pending_up(s);
     RtTask *t = xmalloc(sizeof *t);
     memset(t, 0, sizeof *t);
@@ -1340,7 +1356,7 @@ RtFrame *rt_task_new(RtPoll poll, int64_t bytes) {
     t->poll = poll;
     t->is_frame = 1;
     task_ref(t); /* run ref — dropped at settle */
-    RtScope *os = task_owner_scope(tls_scope);
+    RtScope *os = task_owner_current();
     t->scope = os;
     t->alloc_scope = os;
     RtFrame *fr = (RtFrame *)(t + 1);
@@ -1355,9 +1371,12 @@ RtFrame *rt_task_new(RtPoll poll, int64_t bytes) {
  * it there. */
 RtFrame *rt_task_new_in(void *sv, RtPoll poll, int64_t bytes) {
     RtScope *save = tls_scope;
+    RtScope *asave = tls_alloc_scope;
     tls_scope = sv;
+    tls_alloc_scope = sv;
     RtFrame *fr = rt_task_new(poll, bytes);
     tls_scope = save;
+    tls_alloc_scope = asave;
     return fr;
 }
 
@@ -1484,9 +1503,13 @@ void *rt_scope_current(void) {
 void *rt_scope_lexical_current(void) { return (void *)tls_scope; }
 void rt_scope_set(void *s) {
     /* context switches move the allocation cursor only in the normal
-     * unredirected state. A ret redirect is an override and survives
-     * poll-driver cursor restores until its scopes drain. */
-    if (tls_alloc_scope == tls_scope) tls_alloc_scope = s;
+     * unredirected state. Equality of the two cursors is not enough to
+     * prove that state on a frame task: a return redirect whose target is
+     * the task owner makes both cursors equal before the lexical scope is
+     * restored. The task's explicit redirect bit distinguishes that case
+     * and keeps the override alive across park/resume. */
+    int redirected = tls_task && tls_task->is_frame && tls_task->alloc_redirect;
+    if (!redirected && tls_alloc_scope == tls_scope) tls_alloc_scope = s;
     tls_scope = s;
 }
 void *rt_scope_alloc_current(void) { return tls_alloc_scope; }
@@ -1499,6 +1522,23 @@ void rt_scope_alloc_set(void *s) { tls_alloc_scope = s; }
 void rt_scope_alloc_redirect(void *sv) {
     RtScope *proposed = sv;
     RtScope *cur = tls_alloc_scope;
+    if (tls_task && tls_task->is_frame && !tls_task->alloc_redirect) {
+        /* The emitter redirects before draining every open scope. At this
+         * point tls_scope is still inside that chain, so the child whose
+         * parent is the proposed survivor is the outermost scope being
+         * drained; its finish is the point where normal cursor tracking
+         * may resume. */
+        tls_task->alloc_redirect = 1;
+        tls_task->alloc_redirect_scope = NULL;
+        RtScope *rw = tls_scope;
+        while (rw) {
+            if (rw->parent == proposed) {
+                tls_task->alloc_redirect_scope = rw;
+                break;
+            }
+            rw = rw->parent;
+        }
+    }
     if (!proposed) { tls_alloc_scope = NULL; return; }
     if (cur) {
         RtScope *w = proposed;
@@ -1531,6 +1571,13 @@ static void scope_heap_free(RtScope *s) {
     s->heap = NULL;
 }
 
+static void scope_redirect_clear(RtScope *s) {
+    if (tls_task && tls_task->is_frame && tls_task->alloc_redirect_scope == s) {
+        tls_task->alloc_redirect = 0;
+        tls_task->alloc_redirect_scope = NULL;
+    }
+}
+
 static int join_scope(RtScope *s) {
     oxl_mu_lock(&s->mu);
     while (s->pending > 0) oxl_cv_wait(&s->cv, &s->mu);
@@ -1551,6 +1598,7 @@ static int join_scope(RtScope *s) {
     s->arena_owner = NULL;
     tls_scope = up;
     if (tls_alloc_scope == s) tls_alloc_scope = up;
+    scope_redirect_clear(s);
     if (ao) scope_done(ao);
     return err;
 }
@@ -1598,6 +1646,7 @@ int rt_scope_finish(RtScope *s) {
     s->arena_owner = NULL;
     tls_scope = up;
     if (tls_alloc_scope == s) tls_alloc_scope = up;
+    scope_redirect_clear(s);
     if (ao) scope_done(ao);
     return err;
 }

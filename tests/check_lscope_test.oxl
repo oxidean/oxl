@@ -150,7 +150,11 @@ fn test_lscope_defer() {
 }
 
 fn test_lscope_ret_arena() {
-    expect1("retarena.oxl", 0, "arena exit value bails")
+    expect1("retarena.oxl", 1, "arena exit value is preserved by the return redirect")
+}
+
+fn test_lscope_ret_scan_after() {
+    expect1("retscanafter.oxl", 0, "return expressions do not hide later loop-carried writes")
 }
 
 fn test_lscope_ret_scalar() {
@@ -322,8 +326,8 @@ fn test_lscope_selfshadowprobe() {
 fn test_lscope_branchrestoreprobe() {
     r := ckfx("branchrestoreprobe.oxl")
     bits := 0
-    if collections.map_has(r.ck.geff, "main.helper") {
-        [v, err] = collections.map_get(r.ck.geff, "main.helper")
+    if collections.map_has(r.ck.geff, "helper") {
+        [v, err] = collections.map_get(r.ck.geff, "helper")
         if err == nil {
             bits = v
         }
@@ -361,6 +365,18 @@ fn test_lscope_condcallprobe() {
 
 fn test_lscope_rootlessstoreprobe() {
     expect1("rootlessstoreprobe.oxl", 0, "rootless aggregate backing store propagates callee effects")
+}
+
+fn test_lscope_rootlesspushprobe() {
+    expect1("rootlesspushprobe.oxl", 0, "push through rootless aggregate backing propagates callee effects")
+}
+
+fn test_lscope_indexaliasprobe() {
+    expect1("indexaliasprobe.oxl", 0, "slice backing provenance propagates through alias groups")
+}
+
+fn test_lscope_condallocnoalloc() {
+    expect1("condallocnoalloc.oxl", 2, "condition allocations do not block the no-alloc verdict")
 }
 
 fn test_lscope_c_emit_wrap() {
@@ -462,4 +478,9 @@ fn test_lscope_retain_localfield() {
 
 fn test_lscope_retain_sharedbacking() {
     expect_retention_diags("retainsharedbacking.oxl", 1, "store through shared slice backing diags")
+}
+
+fn test_lscope_retain_overwrite() {
+    r := ckfx("retainoverwrite.oxl")
+    testing.expect(len(r.ck.diags) == 0, "definite overwrite clears stale param retention")
 }

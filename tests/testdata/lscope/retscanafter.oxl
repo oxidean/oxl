@@ -1,0 +1,19 @@
+package main
+
+fn scanafter(s: str) -> str {
+    r := s
+    i := find(r, " ")
+    for i > 0 {
+        q := substr(r, 0, i)
+        if q != "own" {
+            return r
+        }
+        r = substr(r, i + 1, len(r))
+        i = find(r, " ")
+    }
+    return r
+}
+
+fn main() {
+    println(scanafter("mut File"))
+}

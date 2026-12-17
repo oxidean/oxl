@@ -534,6 +534,7 @@ struct Ck {
     loops: own LoopSt, // innermost loop break/continue taint snapshots
     lslog: []LScopeLog, // OXL_LOOP_SCOPES rows pending post-fixpoint output
     lsnext: int, // next per-check loop identity for verdict-log updates
+    lswhy: int, // first callee-effect veto kind found by the postpass walk
     srep: own SalIAS, // slice-backing alias edges (newest first)
     sgid: int, // next slice-backing group id
     salfree: own SalIAS, // dead srep cells — recycled by salcell (own handles can't cross rt_free's FFI boundary, so the freelist is the drop path)
@@ -996,9 +997,11 @@ fn env_vprov_set(e: mut Env, n: str, p: int) {
 
 // writable-storage effect provenance uses the same "name|bits" shape:
 // bit 1 the binding may denote storage derived from a caller parameter,
-// bit 2 storage rooted in a file-scope global. Unlike vpr this is a
-// may-analysis for the callee-effect lattice — unknown/mixed joins stay
-// set because either side can carry the writable backing.
+// bit 2 storage rooted in a file-scope global. Bits 4/8 carry the same
+// param/global provenance for direct retention, tracked separately so a
+// scalar field does not poison an aggregate's arena-capable string fields.
+// Unlike vpr this is a may-analysis for the callee-effect lattice —
+// unknown/mixed joins stay set because either side can carry the backing.
 fn env_effprov(e: ref Env, n: str) -> int {
     i := scope_of(e, n)
     if i < 0 {
@@ -1816,6 +1819,44 @@ fn sal_taint_name(ck: mut Ck, env: mut Env, n: str, idx: int) {
     }
     for gs != nil {
         sal_taint_all(ck, env, gs.v, idx)
+        gs = gs.next
+    }
+}
+
+// merge callee-effect provenance into every live member of backing
+// group `g`. Storing a global/param slice header through one alias makes
+// the same backing visible through every other alias; without this join
+// a later write could look like clean local storage.
+fn sal_effprov_all(ck: mut Ck, env: mut Env, g: int, bits: int) {
+    if bits == 0 {
+        return
+    }
+    l := ck.srep
+    for l != nil {
+        if l.g == g {
+            sc := scope_of(env, l.m)
+            if sc == l.sc && sc >= 0 && env.scopes[sc].gen == l.gen {
+                env_effprov_set(env, l.m, env_effprov(env, l.m) | bits)
+            }
+        }
+        l = l.next
+    }
+}
+
+fn sal_effprov_name(ck: mut Ck, env: mut Env, n: str, bits: int) {
+    if bits == 0 {
+        return
+    }
+    gs := sal_groups(ck, env, n)
+    if gs == nil {
+        nt := env_get(ck, env, n)
+        if nt < 0 || ty_slice_k(ck, nt) != 1 {
+            return
+        }
+        gs = sal_ensure(ck, env, n)
+    }
+    for gs != nil {
+        sal_effprov_all(ck, env, gs.v, bits)
         gs = gs.next
     }
 }
@@ -5912,7 +5953,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
     let btail: own SList = nil
     let sjoin: own SalIAS = nil
     let varm: own BArmSt = nil
-    sbits := eff_expr_bits(ck, env, scrut)
+    sbits := eff_all_bits(ck, env, scrut, st)
     a := arms
     for a != nil {
         moved_restore(env, ll_clone(pre))
@@ -8362,7 +8403,10 @@ fn lscope_callarg_bails(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref S
     }
     rn := lscope_taint_root(e)
     if len(rn) == 0 {
-        return 0
+        // a rootless projection of an aggregate literal can still carry
+        // outer backing inside one field — `(Holder{items: garr}).items`.
+        // Fresh temporaries have no outer-backed leaves and remain safe.
+        return lscope_alias_hit(ck, env, bound, alias, e)
     }
     if sl_has(alias, rn) {
         return 1
@@ -8468,6 +8512,24 @@ fn lscope_alias_hit(ck: ref Ck, env: ref Env, bound: ref SList, acc: ref SList, 
         }
         parser.Node.As{e, ty} => {
             return lscope_alias_hit(ck, env, bound, acc, e)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_alias_hit(ck, env, bound, acc, obj)
+        }
+        parser.Node.Index{obj, idx} => {
+            if lscope_alias_hit(ck, env, bound, acc, obj) == 1 {
+                return 1
+            }
+            return lscope_alias_hit(ck, env, bound, acc, idx)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            if lscope_alias_hit(ck, env, bound, acc, obj) == 1 {
+                return 1
+            }
+            if lscope_alias_hit(ck, env, bound, acc, lo) == 1 {
+                return 1
+            }
+            return lscope_alias_hit(ck, env, bound, acc, hi)
         }
         parser.Node.Match{e, arms} => {
             // a value match can yield outer storage — `match flag {
@@ -8829,19 +8891,6 @@ fn lscope_aliases(ck: ref Ck, env: ref Env, bound: ref SList, n: ref parser.Node
     }
 }
 
-// an early exit whose carried value is arena-capable lets iteration
-// memory out (trigger 2); scalar exits are safe.
-fn lscope_ret_bails(ck: ref Ck, env: ref Env, vals: ref parser.NList) -> int {
-    vl := vals
-    for vl != nil {
-        if lscope_scalar_expr(ck, env, vl.v) == 0 {
-            return 1
-        }
-        vl = vl.next
-    }
-    return 0
-}
-
 // the escape walk — 0 when the body is scope-safe, else a bail
 // reason code for the OXL_LOOP_SCOPES dump.
 fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SList, n: ref parser.Node) -> int {
@@ -8900,9 +8949,13 @@ fn lscope_stmts_bail(ck: ref Ck, env: ref Env, bound: ref SList, alias: ref SLis
             return 0
         }
         parser.Node.Ret{vals} => {
-            if lscope_ret_bails(ck, env, vals) == 1 {
-                return 2
-            }
+            // Return operands are lifetime-safe when the lanes emit the
+            // return redirect: allocation is retargeted to the surviving
+            // parent scope before the iteration drains. The value itself
+            // is therefore not an escape verdict — but it must not stop
+            // the scan either. Older control-flow handling returned a
+            // distinct arena-exit code here, which aborted the enclosing
+            // statement-list walk and hid later writes in the same body.
             vl := vals
             for vl != nil {
                 if lscope_expr_bails(ck, env, bound, alias, vl.v) == 1 {
@@ -8989,9 +9042,6 @@ fn lscope_bail_reason(n: int) -> str {
     if n == 1 {
         return "outer aggregate write"
     }
-    if n == 2 {
-        return "arena exit value"
-    }
     if n == 3 {
         return "unparsed stmt"
     }
@@ -9011,8 +9061,9 @@ fn lscope_verdict_name(v: int) -> str {
 // exact call-site effect lookup for the postpass. Missing entries are
 // builtins/enum constructors, which need no user-callee summary; an
 // explicit opaque entry or a dangerous static callee fails closed.
-fn lscope_ceff_bad(ck: ref Ck, caller: str, file: str, f: ref parser.Node) -> int {
+fn lscope_ceff_bad(ck: mut Ck, caller: str, file: str, f: ref parser.Node) -> int {
     if f == nil {
+        ck.lswhy = 4
         return 1
     }
     named := 0
@@ -9027,6 +9078,7 @@ fn lscope_ceff_bad(ck: ref Ck, caller: str, file: str, f: ref parser.Node) -> in
         }
     }
     if named == 0 {
+        ck.lswhy = 4
         return 1
     }
     key := ceff_key(caller, file, f)
@@ -9035,29 +9087,35 @@ fn lscope_ceff_bad(ck: ref Ck, caller: str, file: str, f: ref parser.Node) -> in
     }
     [ci, cerr] = collections.map_get(ck.ceffm, key)
     if cerr != nil || ci < 0 || ci >= len(ck.ceffv) {
+        ck.lswhy = 4
         return 1
     }
     ce := ck.ceffv[ci]
     if ce.kind == 1 || ce.kind == 3 {
+        ck.lswhy = 4
         return 1
     }
     bits := geff_bits(ck, ce.qn)
-    if (bits & 1) != 0 {
-        return 1
-    }
-    if (bits & 2) != 0 && (ce.args & 7) != 0 {
-        return 1
-    }
     if (bits & 4) != 0 {
+        ck.lswhy = 2
         return 1
     }
     if (bits & 8) != 0 {
+        ck.lswhy = 3
+        return 1
+    }
+    if (bits & 1) != 0 {
+        ck.lswhy = 1
+        return 1
+    }
+    if (bits & 2) != 0 && (ce.args & 7) != 0 {
+        ck.lswhy = 1
         return 1
     }
     return 0
 }
 
-fn lscope_eff_list(ck: ref Ck, caller: str, file: str, items: ref parser.NList) -> int {
+fn lscope_eff_list(ck: mut Ck, caller: str, file: str, items: ref parser.NList) -> int {
     l := items
     for l != nil {
         if lscope_eff_walk(ck, caller, file, l.v) == 1 {
@@ -9071,7 +9129,7 @@ fn lscope_eff_list(ck: ref Ck, caller: str, file: str, items: ref parser.NList) 
 // find calls in a loop body whose transitive callee effect cannot
 // rule out file-scope retention. Unknown shapes fail closed, but the
 // ordinary leaf nodes are explicit so scalar code doesn't.
-fn lscope_eff_walk(ck: ref Ck, caller: str, file: str, n: ref parser.Node) -> int {
+fn lscope_eff_walk(ck: mut Ck, caller: str, file: str, n: ref parser.Node) -> int {
     if n == nil {
         return 0
     }
@@ -9127,6 +9185,7 @@ fn lscope_eff_walk(ck: ref Ck, caller: str, file: str, n: ref parser.Node) -> in
         parser.Node.Call{f, args} => {
             cn := callee_name(f)
             if cn == "curscope" || cn == "mkscope" {
+                ck.lswhy = 2
                 return 1
             }
             if lscope_ceff_bad(ck, caller, file, f) == 1 {
@@ -9306,6 +9365,7 @@ fn lscope_eff_walk(ck: ref Ck, caller: str, file: str, n: ref parser.Node) -> in
             return lscope_eff_walk(ck, caller, file, body)
         }
         _ => {
+            ck.lswhy = 4
             return 1
         }
     }
@@ -9491,17 +9551,28 @@ fn lscope_recheck_eff(ck: mut Ck, caller: str, file: str, n: ref parser.Node) {
         parser.Node.For{cond, body} => {
             match body {
                 parser.Node.List{items} => {
-                    if items != nil && items.lsc == 1 {
+                    if items != nil && items.lsc > 0 {
                         // the condition executes every iteration too —
                         // its call sites carry loop-carried provenance
                         // after the fixed-point recheck above
+                        ck.lswhy = 0
                         bad := lscope_eff_walk(ck, caller, file, cond)
                         if bad == 0 {
                             bad = lscope_eff_walk(ck, caller, file, body)
                         }
                         if bad == 1 {
                             items.lsc = 0
-                            lscope_log_update(ck, items.lkey, 0, "callee may write file-scope storage")
+                            reason := "callee may write file-scope or caller storage"
+                            if ck.lswhy == 2 {
+                                reason = "callee observes or creates scopes"
+                            }
+                            if ck.lswhy == 3 {
+                                reason = "callee publishes values through channels or tasks"
+                            }
+                            if ck.lswhy == 4 {
+                                reason = "callee effect is opaque"
+                            }
+                            lscope_log_update(ck, items.lkey, 0, reason)
                         }
                     }
                 }
@@ -9644,9 +9715,9 @@ fn lscope_recheck_susp(ck: mut Ck, n: ref parser.Node) {
     }
 }
 
-// the verdict: 0 bail / 1 wrap / 2 no-alloc. Order: runtime-lifetime
-// ops bail outright, closures bail (v1), alloc-free bodies skip the
-// boundary, and the escape walk decides the rest.
+// the verdict: 0 bail / 1 wrap / 2 no-alloc. Runtime-lifetime ops,
+// suspension, and closures bail outright; the escape walk decides
+// safety first, then alloc-free bodies skip the boundary.
 fn for_scope_verdict(ck: mut Ck, cond: ref parser.Node, body: ref parser.Node, env: ref Env) -> int {
     // the condition is inside the iteration too: its allocations need
     // the boundary, and its calls are part of the escape/effect scan
@@ -9659,18 +9730,22 @@ fn for_scope_verdict(ck: mut Ck, cond: ref parser.Node, body: ref parser.Node, e
     if lscope_has_closure(cond) == 1 || lscope_has_closure(body) == 1 {
         return 0
     }
-    if lscope_may_alloc(ck, env, cond) == 0 && lscope_may_alloc(ck, env, body) == 0 {
-        return 2
-    }
     bound := lscope_binds(body, nil)
     alias := lscope_aliases(ck, env, bound, body, nil)
     if lscope_expr_bails(ck, env, bound, alias, cond) == 1 {
         return 0
     }
-    if lscope_stmts_bail(ck, env, bound, alias, body) == 0 {
-        return 1
+    if lscope_stmts_bail(ck, env, bound, alias, body) == 1 {
+        return 0
     }
-    return 0
+    // emitters evaluate the condition before entering the iteration
+    // scope, so only body allocations benefit from the boundary. Keep
+    // this cheap verdict behind the escape scan: a condition can still
+    // write caller/global backing while the body itself allocates nothing.
+    if lscope_may_alloc(ck, env, body) == 0 {
+        return 2
+    }
+    return 1
 }
 
 fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
@@ -9693,7 +9768,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 assignable(ck, want, it)
                 t = want
             }
-            pbits := eff_expr_bits(ck, env, init)
+            pbits := eff_all_bits(ck, env, init, t)
             env_set(env, name, t, lo, hi)
             env_effprov_set(env, name, env_effprov(env, name) | pbits)
             if ty_vbound(ck, t) || t >= 0 && (ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
@@ -9831,7 +9906,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 if ty_vbound(ck, tt) || tt >= 0 && (ck.tyv[tt].k == k_ref() || ck.tyv[tt].k == k_mut()) {
                     env_vprov_set(env, idn, vpv)
                 }
-                eff_bind_scan(ck, env, idn, val)
+                eff_bind_scan(ck, env, idn, val, tt)
                 sal_bind(ck, env, idn, tt, val)
             }
         }
@@ -10162,6 +10237,12 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                         }
                         lkey = items.lkey
                         items.lsc = lsv
+                    } else {
+                        // empty bodies have no cons cell to carry lkey/lsc.
+                        // They still get distinct audit rows; zero emission
+                        // state means they can never wrap.
+                        ck.lsnext = ck.lsnext + 1
+                        lkey = ck.lsnext
                     }
                 }
                 _ => {
@@ -10244,7 +10325,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             t := expr(ck, init, env)
             bs := ck.et
             // decl span is the name token itself — `lo` is its offset
-            pbits := eff_expr_bits(ck, env, init)
+            pbits := eff_all_bits(ck, env, init, t)
             env_set(env, name, t, lo, lo + len(name))
             env_effprov_set(env, name, env_effprov(env, name) | pbits)
             if ty_vbound(ck, t) || t >= 0 && (ck.tyv[t].k == k_ref() || ck.tyv[t].k == k_mut()) {
@@ -10555,15 +10636,15 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
     }
 }
 
-fn eff_bind_scan(ck: ref Ck, env: mut Env, name: str, init: ref parser.Node) {
+fn eff_bind_scan(ck: ref Ck, env: mut Env, name: str, init: ref parser.Node, tt: int) {
     if len(name) == 0 || name == "_" {
         return
     }
-    // Merge rather than replace: branch snapshots do not restore epr,
-    // so clearing on one arm would forget the other arm's writable
-    // backing. The bits are a may-analysis — once a binding can denote
-    // caller/global storage it stays conservative until shadowed.
-    env_effprov_set(env, name, env_effprov(env, name) | eff_expr_bits(ck, env, init))
+    // A bare overwrite is definite on this path: the old value no longer
+    // reaches the binding, so replace both writable-backing and retention
+    // facts. Control-flow joins still union the path states afterwards,
+    // which keeps a maybe-overwritten binding conservative.
+    env_effprov_set(env, name, eff_all_bits(ck, env, init, tt))
 }
 
 fn eff_param_rooted(ck: ref Ck, env: ref Env, n: str) -> int {
@@ -10767,7 +10848,7 @@ fn eff_writeback_ty(ck: ref Ck, t: int) -> int {
     return eff_writeback_ty_d(ck, t, 0, memo)
 }
 
-fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: ref parser.Node, vt: int) {
+fn eff_field_prop_scan(ck: mut Ck, env: mut Env, target: ref parser.Node, val: ref parser.Node, vt: int) {
     if target == nil {
         return
     }
@@ -10784,6 +10865,7 @@ fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: r
                     out = out | 2
                 }
                 env_effprov_set(env, rn, env_effprov(env, rn) | out)
+                sal_effprov_name(ck, env, rn, out)
             }
         }
         parser.Node.Index{obj} => {
@@ -10798,6 +10880,7 @@ fn eff_field_prop_scan(ck: ref Ck, env: mut Env, target: ref parser.Node, val: r
                     out = out | 2
                 }
                 env_effprov_set(env, rn, env_effprov(env, rn) | out)
+                sal_effprov_name(ck, env, rn, out)
             }
         }
         _ => {
@@ -10849,6 +10932,36 @@ fn eff_ty_field(ck: ref Ck, t: int, name: str) -> int {
     return ffind(ck.structsv[si].fields, name)
 }
 
+// direct-retention provenance of one root. Direct parameters count only
+// when their own type can retain arena memory; locals read the shifted
+// retention bits recorded at bind time. Writable-backing bits 1/2 are
+// deliberately not read here — a scalar param field may carry those
+// without making a neighboring static string retention-sensitive.
+fn eff_retention_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
+    bits := 0
+    if is_param_binding(ck, env, n) == 1 {
+        t := env_get(ck, env, n)
+        if t < 0 || retention_may_hold(ck, t) == 1 {
+            bits = bits | 1
+        }
+    }
+    ep := env_effprov(env, n)
+    if (ep & 4) != 0 {
+        bits = bits | 1
+    }
+    if (ep & 8) != 0 {
+        bits = bits | 2
+    }
+    return bits
+}
+
+// combined provenance stored in epr: bits 1/2 describe writable backing,
+// bits 4/8 are the retention bits shifted left by two (the language has
+// no shift operator).
+fn eff_all_bits(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> int {
+    return eff_expr_bits(ck, env, e) | eff_retention_bits(ck, env, e, t) * 4
+}
+
 // retention provenance of a stored value, narrowed by the destination type.
 // Unlike writable-backing provenance this is user-facing: a scalar field in
 // an aggregate literal must not poison the whole literal just because a
@@ -10862,7 +10975,7 @@ fn eff_retention_bits(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> i
     }
     rn := lscope_taint_root(e)
     if len(rn) > 0 {
-        return eff_name_bits(ck, env, rn)
+        return eff_retention_name_bits(ck, env, rn)
     }
     match e {
         parser.Node.Lit{fields} => {

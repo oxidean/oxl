@@ -34,8 +34,8 @@ analysis lands with zero emitted-code delta.
    exact verdict is stored (`1` wrap, `2` no-alloc); bail and
    nil/empty bodies read as 0 — fail-closed, zero-copy, no lookup
    plumbing. Only `1` activates lane emission.
-4. **Coverage instrumentation** — `--dump-loop-scopes` debug flag
-   prints per-loop verdicts (file:line → verdict + bail reason);
+4. **Coverage instrumentation** — `OXL_LOOP_SCOPES=1` enables the
+   per-loop verdict dump (file:line → verdict + bail reason);
    run over tests/fixtures + std/ + bootstrap/ to produce the
    coverage table (data for the spec's acceptance #5).
 5. Gate: suite green with verdict computed-but-unread (dead

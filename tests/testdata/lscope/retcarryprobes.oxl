@@ -74,12 +74,13 @@ fn retshadow() -> str {
     return "none"
 }
 
-// a loop nested in an expression position (match block arm in a let
-// initializer) must still be reached by the post-fixpoint clearing
+// a loop nested in an expression position (match block arm in a defer
+// operand) must still be reached by the post-fixpoint clearing
 // sweeps: nm_work's file-scope write is unknown when the loop's verdict
-// first computes, so only the sweep can clear it.
+// first computes, so only the sweep can clear it. (A `let` initializer
+// is no longer available here — void bindings are diagnostics.)
 fn nestedmatch(c: int) {
-    x := match c {
+    defer match c {
         1 => {
             i := 0
             for i < 3 {

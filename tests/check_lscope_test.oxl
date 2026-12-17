@@ -432,6 +432,10 @@ fn test_lscope_rootlessprobes() {
     }
 }
 
+fn test_lscope_let2closureprobe() {
+    expect1("let2closureprobe.oxl", 0, "post-fixpoint sweep descends into pair-binding call operands")
+}
+
 fn test_lscope_retcarryprobes() {
     r := ckfx("retcarryprobes.oxl")
     vs := verdicts(r)

@@ -327,6 +327,14 @@ fn test_lscope_writepathprobe() {
     expect1("writepathprobe.oxl", 0, "indexed write through a value-struct param propagates callee effects")
 }
 
+fn test_lscope_callretprobe() {
+    expect1("callretprobe.oxl", 0, "call results preserve writable backing provenance")
+}
+
+fn test_lscope_callretpairprobe() {
+    expect1("callretpairprobe.oxl", 0, "pair-return call results preserve writable backing provenance")
+}
+
 fn test_lscope_loopcarriedprobe() {
     r := ckfx("loopcarriedprobe.oxl")
     vs := verdicts(r)

@@ -1000,6 +1000,9 @@ fn env_vprov_set(e: mut Env, n: str, p: int) {
 // bit 2 storage rooted in a file-scope global. Bits 4/8 carry the same
 // param/global provenance for direct retention, tracked separately so a
 // scalar field does not poison an aggregate's arena-capable string fields.
+// Bits 16/32 are the opaque call-result form of the same param/global
+// backing facts: they make loop effect analysis fail closed without
+// treating every local call result as definite file-scope storage.
 // Unlike vpr this is a may-analysis for the callee-effect lattice —
 // unknown/mixed joins stay set because either side can carry the backing.
 fn env_effprov(e: ref Env, n: str) -> int {
@@ -7968,6 +7971,19 @@ fn lscope_pure_builtin(n: str) -> int {
     return 0
 }
 
+// builtins whose result retains argument backing — `box`/`value_of`/
+// `new`/`mkshared` hand the arg to a returned cell, the shared-cell
+// accessors return stored values, `send`/`try_send`/`sset` deliver the
+// arg into a chan/shared destination, and `mkscope`/`curscope` vend
+// scope handles rooted in arena memory. Scalar results are filtered
+// later by the destination-type gate in `eff_stash_bits`.
+fn lscope_stash_builtin(n: str) -> int {
+    if n == "box" || n == "value_of" || n == "value_of_mut" || n == "new" || n == "mkshared" || n == "sget" || n == "scas" || n == "sadd" || n == "sjoin" || n == "sset" || n == "send" || n == "try_send" || n == "mkscope" || n == "curscope" {
+        return 1
+    }
+    return 0
+}
+
 fn lscope_jstr(e: ref parser.Node) -> int {
     match e {
         parser.Node.JStr(_) => {
@@ -9967,6 +9983,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             }
             if an != "_" {
                 env_set(env, an, val_ty, lo, hi)
+                env_effprov_set(env, an, env_effprov(env, an) | eff_all_bits(ck, env, call, val_ty))
                 if ty_vbound(ck, val_ty) {
                     // the pair slot carries the call's arg-translated
                     // provenance, not a blanket param-derived mark
@@ -10785,7 +10802,7 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
         }
         parser.Node.Call{f, args} => {
             cn := callee_name(f)
-            if cn == "push" && args != nil {
+            if cn == "push" && args != nil && !callee_shadowed(ck, f) {
                 pb := eff_expr_bits(ck, env, args.v)
                 if args.next != nil {
                     // storing a writable container header inside the
@@ -10800,7 +10817,7 @@ fn eff_expr_bits(ck: ref Ck, env: ref Env, e: ref parser.Node) -> int {
                 }
                 return pb
             }
-            if len(cn) > 0 && enum_variant(ck, cn) >= 0 {
+            if len(cn) > 0 && enum_variant(ck, cn) >= 0 && !callee_shadowed(ck, f) {
                 return eff_expr_bits_list(ck, env, args)
             }
             return 0
@@ -10888,11 +10905,11 @@ fn eff_push_scan(ck: mut Ck, env: ref Env, dst: ref parser.Node, elemty: int) {
     if len(ck.cur_fn) == 0 || dst == nil || may_hold_arena(ck, elemty) == 0 {
         return
     }
-    bits := eff_expr_bits(ck, env, dst)
-    if (bits & 2) != 0 {
+    bits := eff_expr_bits(ck, env, dst) | eff_call_result_bits(ck, dst, -1)
+    if (bits & 2) != 0 || (bits & 32) != 0 {
         geff_mark(ck, ck.cur_fn, 1)
     }
-    if (bits & 1) != 0 {
+    if (bits & 1) != 0 || (bits & 16) != 0 {
         geff_mark(ck, ck.cur_fn, 2)
     }
 }
@@ -10918,11 +10935,11 @@ fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, 
         // Rootless projections can still write shared backing copied into
         // a literal (Holder{items: garr}.items[0] = x). Fresh-local
         // projections carry no bits, so only proven backing is opaque here.
-        bits := eff_expr_bits(ck, env, target)
-        if (bits & 2) != 0 && may_hold_arena(ck, tt) == 1 {
+        bits := eff_expr_bits(ck, env, target) | eff_call_result_bits(ck, target, -1)
+        if ((bits & 2) != 0 || (bits & 32) != 0) && may_hold_arena(ck, tt) == 1 {
             geff_mark(ck, ck.cur_fn, 1)
         }
-        if (bits & 1) != 0 {
+        if (bits & 1) != 0 || (bits & 16) != 0 {
             geff_mark(ck, ck.cur_fn, 2)
         }
         return
@@ -10930,7 +10947,21 @@ fn eff_assign_scan(ck: mut Ck, env: ref Env, target: ref parser.Node, idn: str, 
     if eff_global_path_write(ck, env, rt, target) == 1 && may_hold_arena(ck, tt) == 1 {
         geff_mark(ck, ck.cur_fn, 1)
     }
-    if eff_param_rooted(ck, env, rt) == 1 {
+    rbits := eff_name_bits(ck, env, rt)
+    if (rbits & 32) != 0 && may_hold_arena(ck, tt) == 1 {
+        rt2 := env_get(ck, env, rt)
+        crosses := 1
+        if rt2 >= 0 && rt2 < len(ck.tyv) {
+            rk := ck.tyv[rt2].k
+            if (rk == k_struct() || rk == k_enum()) && eff_target_crosses(target) == 0 {
+                crosses = 0
+            }
+        }
+        if crosses == 1 {
+            geff_mark(ck, ck.cur_fn, 1)
+        }
+    }
+    if eff_param_rooted(ck, env, rt) == 1 || (rbits & 16) != 0 {
         pt := env_get(ck, env, rt)
         if eff_param_path_write_ty(ck, pt, target) == 1 {
             geff_mark(ck, ck.cur_fn, 2)
@@ -11034,13 +11065,19 @@ fn eff_field_prop_scan(ck: mut Ck, env: mut Env, target: ref parser.Node, val: r
         parser.Node.Field{obj} => {
             rn := lscope_taint_root(obj)
             if len(rn) > 0 && scope_of(env, rn) >= 0 {
-                bits := eff_expr_bits(ck, env, val)
+                bits := eff_all_bits(ck, env, val, vt)
                 out := 0
                 if (bits & 1) != 0 && may_hold_arena(ck, vt) == 1 {
                     out = out | 1
                 }
                 if (bits & 2) != 0 && eff_writeback_ty(ck, vt) == 1 {
                     out = out | 2
+                }
+                if (bits & 16) != 0 && may_hold_arena(ck, vt) == 1 {
+                    out = out | 16
+                }
+                if (bits & 32) != 0 && eff_writeback_ty(ck, vt) == 1 {
+                    out = out | 32
                 }
                 env_effprov_set(env, rn, env_effprov(env, rn) | out)
                 sal_effprov_name(ck, env, rn, out)
@@ -11049,13 +11086,19 @@ fn eff_field_prop_scan(ck: mut Ck, env: mut Env, target: ref parser.Node, val: r
         parser.Node.Index{obj} => {
             rn := lscope_taint_root(obj)
             if len(rn) > 0 && scope_of(env, rn) >= 0 {
-                bits := eff_expr_bits(ck, env, val)
+                bits := eff_all_bits(ck, env, val, vt)
                 out := 0
                 if (bits & 1) != 0 && may_hold_arena(ck, vt) == 1 {
                     out = out | 1
                 }
                 if (bits & 2) != 0 && eff_writeback_ty(ck, vt) == 1 {
                     out = out | 2
+                }
+                if (bits & 16) != 0 && may_hold_arena(ck, vt) == 1 {
+                    out = out | 16
+                }
+                if (bits & 32) != 0 && eff_writeback_ty(ck, vt) == 1 {
+                    out = out | 32
                 }
                 env_effprov_set(env, rn, env_effprov(env, rn) | out)
                 sal_effprov_name(ck, env, rn, out)
@@ -11133,11 +11176,112 @@ fn eff_retention_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
     return bits
 }
 
-// combined provenance stored in epr: bits 1/2 describe writable backing,
-// bits 4/8 are the retention bits shifted left by two (the language has
-// no shift operator).
+// combined provenance stored in epr: bits 1/2 describe definite writable
+// backing, bits 4/8 are the retention bits shifted left by two, and bits
+// 16/32 describe opaque call-result backing (the language has no shift
+// operator).
+// user-call results may alias writable backing reached from their
+// arguments or file scope; until return provenance is interprocedural,
+// a non-scalar result copies both param and global provenance into the
+// destination. Fresh builtins and enum literals are handled structurally
+// by eff_expr_bits and stay narrow. Projections and aggregate literals
+// recurse so `getg().items` cannot launder the call through one node.
+fn eff_call_result_bits_list(ck: ref Ck, l: ref parser.NList, t: int) -> int {
+    bits := 0
+    for l != nil {
+        bits = bits | eff_call_result_bits(ck, l.v, t)
+        l = l.next
+    }
+    return bits
+}
+
+fn eff_call_result_bits(ck: ref Ck, e: ref parser.Node, t: int) -> int {
+    if e == nil {
+        return 0
+    }
+    if t >= 0 && eff_writeback_ty(ck, t) == 0 {
+        return 0
+    }
+    match e {
+        parser.Node.Lit{fields} => {
+            return eff_call_result_bits_list(ck, fields, -1)
+        }
+        parser.Node.NamedField{val} => {
+            return eff_call_result_bits(ck, val, -1)
+        }
+        parser.Node.As{e} => {
+            return eff_call_result_bits(ck, e, t)
+        }
+        parser.Node.Field{obj} => {
+            return eff_call_result_bits(ck, obj, t)
+        }
+        parser.Node.Index{obj, idx} => {
+            return eff_call_result_bits(ck, obj, t)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            return eff_call_result_bits(ck, obj, t)
+        }
+        parser.Node.Match{arms} => {
+            bits := 0
+            am := arms
+            for am != nil {
+                match am.v {
+                    parser.Node.MArm{body} => {
+                        bits = bits | eff_call_result_bits(ck, body, t)
+                    }
+                    _ => {
+                    }
+                }
+                am = am.next
+            }
+            return bits
+        }
+        parser.Node.Call{f, args} => {
+            cn := callee_name(f)
+            if cn == "recv" {
+                return 48
+            }
+            if !callee_shadowed(ck, f) && (cn == "push" || is_builtin(cn) || len(cn) > 0 && enum_variant(ck, cn) >= 0) {
+                return eff_call_result_bits_list(ck, args, -1)
+            }
+            return 48
+        }
+        parser.Node.List{items} => {
+            return eff_call_result_bits_list(ck, items, t)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
+// definite arg-backing bits for stash builtins. Kept out of
+// `eff_expr_bits` so the result type can gate the union: `value_of`
+// on an int box or `try_send`'s bool status must not inherit slice
+// provenance they cannot carry.
+fn eff_stash_bits(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> int {
+    if e == nil {
+        return 0
+    }
+    match e {
+        parser.Node.Call{f, args} => {
+            cn := callee_name(f)
+            if len(cn) == 0 || callee_shadowed(ck, f) || lscope_stash_builtin(cn) == 0 {
+                return 0
+            }
+            if t >= 0 && eff_writeback_ty(ck, t) == 0 {
+                return 0
+            }
+            return eff_expr_bits_list(ck, env, args)
+        }
+        _ => {
+            return 0
+        }
+    }
+}
+
 fn eff_all_bits(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> int {
-    return eff_expr_bits(ck, env, e) | eff_retention_bits(ck, env, e, t) * 4
+    return eff_expr_bits(ck, env, e) | eff_call_result_bits(ck, e, t) | eff_retention_bits(ck, env, e, t) * 4 | eff_stash_bits(ck, env, e, t)
 }
 
 // retention provenance of a stored value, narrowed by the destination type.
@@ -11299,16 +11443,16 @@ fn eff_arg_class(ck: ref Ck, env: ref Env, e: ref parser.Node, t: int) -> int {
     } else {
         // rootless field/index/slice projections of composite literals can
         // still carry a param/global backing through one field
-        bits = eff_expr_bits(ck, env, e)
+        bits = eff_expr_bits(ck, env, e) | eff_call_result_bits(ck, e, t)
     }
     // bit 4 records presence of any writable backing, even one with no
     // current param/global provenance. Loop rechecks use it fail-closed:
     // a clean local can become loop-carried global storage on the backedge.
     out := 4
-    if (bits & 1) != 0 {
+    if (bits & 1) != 0 || (bits & 16) != 0 {
         out = out | 2
     }
-    if (bits & 2) != 0 {
+    if (bits & 2) != 0 || (bits & 32) != 0 {
         out = out | 1
     }
     return out
@@ -12789,6 +12933,11 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
                             }
                             blo := parser.nhi(ch) + 1
                             env_set(env, bind, bt, blo, blo + len(bind))
+                            pb := 0
+                            if eff_writeback_ty(ck, bt) == 1 {
+                                pb = 48
+                            }
+                            env_effprov_set(env, bind, env_effprov(env, bind) | pb)
                         }
                     }
                 }

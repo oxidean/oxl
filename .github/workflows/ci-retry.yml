@@ -6,7 +6,9 @@ name: ci-retry
 # stays up long enough to mark the in-flight step `cancelled` and
 # upload logs carrying a runner-loss marker — a real suite failure
 # completes every step, with exactly the failing one concluding
-# `failure`. This watcher reruns failed jobs only when a failed leg
+# `failure`. A third shape needs no log at all: hosted-queue eviction
+# cancels macOS jobs before runner assignment (zero steps). This
+# watcher reruns failed jobs only when a failed leg
 # shows a dead-step shape, and only for the first two attempts — a
 # persistently red run is a human's problem, not a retry loop's.
 
@@ -46,12 +48,19 @@ jobs:
             exit 0
           fi
           # a leg that dies before its first step reports steps:null —
-          # count it as dead alongside unconcluded steps
+          # count it as dead alongside unconcluded steps. A job cancelled
+          # with ZERO steps never acquired a runner at all — the hosted
+          # macOS queue evicts starved jobs ~15-20min in (empty
+          # runner_name); that is infra loss too, not a real cancel.
+          # Mid-flight cancels (timeout kills) keep their steps and stay
+          # manual — a rerun would likely re-hit the same cap.
           jobs_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs?per_page=100")
           dead=$(printf '%s' "$jobs_json" | jq '
               ([.jobs[] | select(.conclusion == "failure" and .steps == null)] | length)
               + ([.jobs[] | select(.conclusion == "failure") | (.steps // [])[]
-                  | select(.conclusion == null)] | length)')
+                  | select(.conclusion == null)] | length)
+              + ([.jobs[] | select(.conclusion == "cancelled"
+                    and (((.steps // []) | length) == 0))] | length)')
           # shutdown-signal deaths (#354) DO upload logs and mark the
           # in-flight step `cancelled` rather than leaving it
           # unconcluded — count the leg as dead only when the job log

@@ -49,8 +49,8 @@ directly with no `cc` invocation — and is the basis for making
 ## Known gaps (being worked)
 
 - **Retention**: `concat`/`lines` peak RSS 2GB/6GB vs ~16MB —
-  per-iteration arena scoping (ships with the loop-scope work) +
-  a quadratic `strcat` in the runtime; both tracked.
+  per-iteration arena scoping (implemented by the loop-scope work) +
+  a quadratic `strcat` in the runtime; the strcat gap is still tracked.
 - **Scheduler round-trips**: ~45µs per rendezvous vs go's ~0.24µs.
 - **Map throughput**: ~2.5× behind go on set/get/del.
 - **Native ALU regression**: native is currently *slower* than the

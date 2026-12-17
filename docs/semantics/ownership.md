@@ -51,10 +51,23 @@ when peak retention matters. Returning a value whose backing was
 allocated earlier in the same iteration makes the loop fail closed to
 whole-function timing rather than copying a dangling header out.
 
+A call argument is a transfer point for this analysis: unless the callee
+writes the value to outer or file-scope storage, arena-capable data
+passed as an argument is assumed not to be retained after the call.
+Callee result provenance is not yet interprocedural, so returning or
+storing a value derived from a callee result is fail-closed where the
+checker cannot prove it safe.
+
 Set `OXL_NO_IMPLICIT_SCOPE=1` in the compiler environment to disable
 implicit iteration scopes globally. The kill-switch preserves the old
-retention behavior and is intended as a diagnostic escape hatch when
-triaging a suspected checker or emission bug.
+retention behavior for loops and is intended as a diagnostic escape
+hatch when triaging a suspected checker or emission bug. Return-time
+join/drain ordering for explicit `scope {}` is independent correctness
+machinery and is not disabled by the switch.
+
+Set `OXL_LOOP_SCOPES=1` in the compiler environment to print one audit
+row per loop with its verdict (`wrap`, `no-alloc`, or `bail`) and the
+reason for the verdict.
 
 - **Owned heap.** `own new(T)` (or the `own` keyword on an allocation)
   produces an `own T` handle valid until its owner dies. Ownership moves

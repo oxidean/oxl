@@ -5193,6 +5193,16 @@ fn lstmt(lx: mut L, n: ref parser.Node) {
                 ra := lslotaddr(lx, lx.islots[0])
                 rp := lrt(lx, "rt_scope_parent", push(mkslice(int, 0), ra), w64())
                 lrt(lx, "rt_scope_alloc_redirect", push(mkslice(int, 0), rp), 0)
+                // plain-fn parity with C/LLVM: close iteration-scope
+                // channels before defers and operands. join_wait is a
+                // no-op for implicit scopes because task ownership
+                // deliberately walks past them.
+                ci := len(lx.islots) - 1
+                for ci >= 0 {
+                    ca := lslotaddr(lx, lx.islots[ci])
+                    lrt(lx, "rt_scope_close_chans", push(mkslice(int, 0), ca), 0)
+                    ci = ci - 1
+                }
             }
             o4 := lop(k_ret())
             o4.v = mkslice(int, 0)

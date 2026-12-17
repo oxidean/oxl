@@ -7555,33 +7555,40 @@ fn lscope_pat_binds(pat: ref parser.Node, acc: own SList) -> own SList {
     }
 }
 
+fn lscope_binds_list(l: ref parser.NList, acc: own SList) -> own SList {
+    for l != nil {
+        acc = lscope_binds(l.v, acc)
+        l = l.next
+    }
+    return acc
+}
+
 fn lscope_binds(n: ref parser.Node, acc: own SList) -> own SList {
     if n == nil {
         return acc
     }
     match n {
         parser.Node.List{items} => {
-            l := items
-            for l != nil {
-                acc = lscope_binds(l.v, acc)
-                l = l.next
-            }
-            return acc
+            return lscope_binds_list(items, acc)
         }
-        parser.Node.Let{name} => {
-            return scons(name, acc)
+        parser.Node.Let{name, ty, init} => {
+            acc = scons(name, acc)
+            acc = lscope_binds(ty, acc)
+            return lscope_binds(init, acc)
         }
-        parser.Node.Bind{name} => {
-            return scons(name, acc)
+        parser.Node.Bind{name, init} => {
+            acc = scons(name, acc)
+            return lscope_binds(init, acc)
         }
-        parser.Node.Let2{names} => {
+        parser.Node.Let2{names, call} => {
             i := find(names, ",")
             if i >= 0 {
                 acc = scons(substr(names, 0, i), acc)
                 acc = scons(substr(names, i + 1, len(names)), acc)
-                return acc
+            } else {
+                acc = scons(names, acc)
             }
-            return scons(names, acc)
+            return lscope_binds(call, acc)
         }
         parser.Node.Scope{body} => {
             return lscope_binds(body, acc)
@@ -7589,44 +7596,103 @@ fn lscope_binds(n: ref parser.Node, acc: own SList) -> own SList {
         parser.Node.Unsafe{body} => {
             return lscope_binds(body, acc)
         }
-        parser.Node.If{then, els} => {
+        parser.Node.If{cond, then, els} => {
+            acc = lscope_binds(cond, acc)
             acc = lscope_binds(then, acc)
             return lscope_binds(els, acc)
         }
-        parser.Node.For{body} => {
+        parser.Node.For{cond, body} => {
+            acc = lscope_binds(cond, acc)
             return lscope_binds(body, acc)
         }
-        parser.Node.Match{arms} => {
-            am := arms
-            for am != nil {
-                match am.v {
-                    parser.Node.MArm{pat, body} => {
-                        acc = lscope_pat_binds(pat, acc)
-                        acc = lscope_binds(body, acc)
-                    }
-                    _ => {
-                    }
-                }
-                am = am.next
-            }
-            return acc
+        parser.Node.Match{e, arms} => {
+            acc = lscope_binds(e, acc)
+            return lscope_binds_list(arms, acc)
+        }
+        parser.Node.MArm{pat, body} => {
+            acc = lscope_pat_binds(pat, acc)
+            acc = lscope_binds(pat, acc)
+            return lscope_binds(body, acc)
+        }
+        parser.Node.Pat{binds} => {
+            return lscope_binds_list(binds, acc)
+        }
+        parser.Node.PatLit{v} => {
+            return lscope_binds(v, acc)
         }
         parser.Node.Select{arms} => {
-            al := arms
-            for al != nil {
-                match al.v {
-                    parser.Node.SArm{bind, body} => {
-                        if len(bind) > 0 {
-                            acc = scons(bind, acc)
-                        }
-                        acc = lscope_binds(body, acc)
-                    }
-                    _ => {
-                    }
-                }
-                al = al.next
+            return lscope_binds_list(arms, acc)
+        }
+        parser.Node.SArm{ch, bind, ms, body} => {
+            if len(bind) > 0 {
+                acc = scons(bind, acc)
             }
-            return acc
+            acc = lscope_binds(ch, acc)
+            acc = lscope_binds(ms, acc)
+            return lscope_binds(body, acc)
+        }
+        parser.Node.Call{f, args} => {
+            acc = lscope_binds(f, acc)
+            return lscope_binds_list(args, acc)
+        }
+        parser.Node.Lit{obj, fields} => {
+            acc = lscope_binds(obj, acc)
+            return lscope_binds_list(fields, acc)
+        }
+        parser.Node.NamedField{val} => {
+            return lscope_binds(val, acc)
+        }
+        parser.Node.Field{obj} => {
+            return lscope_binds(obj, acc)
+        }
+        parser.Node.Un{e} => {
+            return lscope_binds(e, acc)
+        }
+        parser.Node.Bin{l, r} => {
+            acc = lscope_binds(l, acc)
+            return lscope_binds(r, acc)
+        }
+        parser.Node.Index{obj, idx} => {
+            acc = lscope_binds(obj, acc)
+            return lscope_binds(idx, acc)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            acc = lscope_binds(obj, acc)
+            acc = lscope_binds(lo, acc)
+            return lscope_binds(hi, acc)
+        }
+        parser.Node.As{e, ty} => {
+            acc = lscope_binds(e, acc)
+            return lscope_binds(ty, acc)
+        }
+        parser.Node.Assign{target, val} => {
+            acc = lscope_binds(target, acc)
+            return lscope_binds(val, acc)
+        }
+        parser.Node.ExprStmt{e} => {
+            return lscope_binds(e, acc)
+        }
+        parser.Node.Ret{vals} => {
+            return lscope_binds_list(vals, acc)
+        }
+        parser.Node.Spawn{e} => {
+            return lscope_binds(e, acc)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            return lscope_binds(e, acc)
+        }
+        parser.Node.Go{e} => {
+            return lscope_binds(e, acc)
+        }
+        parser.Node.GoIn{sc, e} => {
+            acc = lscope_binds(sc, acc)
+            return lscope_binds(e, acc)
+        }
+        parser.Node.Defer{call} => {
+            return lscope_binds(call, acc)
+        }
+        parser.Node.Closure{body} => {
+            return lscope_binds(body, acc)
         }
         _ => {
             return acc
@@ -9563,6 +9629,9 @@ fn lscope_global_clear(ck: mut Ck, n: ref parser.Node) {
         parser.Node.Bind{init} => {
             lscope_global_clear(ck, init)
         }
+        parser.Node.Let2{call} => {
+            lscope_global_clear(ck, call)
+        }
         parser.Node.Assign{target, val} => {
             lscope_global_clear(ck, target)
             lscope_global_clear(ck, val)
@@ -9733,6 +9802,9 @@ fn lscope_sweep(ck: mut Ck, n: ref parser.Node, mode: int, caller: str, file: st
         parser.Node.Bind{init} => {
             lscope_sweep(ck, init, mode, caller, file)
         }
+        parser.Node.Let2{call} => {
+            lscope_sweep(ck, call, mode, caller, file)
+        }
         parser.Node.Assign{target, val} => {
             lscope_sweep(ck, target, mode, caller, file)
             lscope_sweep(ck, val, mode, caller, file)
@@ -9822,7 +9894,7 @@ fn for_scope_verdict(ck: mut Ck, cond: ref parser.Node, body: ref parser.Node, e
     if lscope_expr_bails(ck, env, bound, alias, cond) == 1 {
         return 0
     }
-    if lscope_stmts_bail(ck, env, bound, alias, body) == 1 {
+    if lscope_stmts_bail(ck, env, bound, alias, body) != 0 {
         return 0
     }
     // emitters evaluate the condition before entering the iteration

@@ -135,7 +135,7 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
     /* several tasks can share one scope arena — the bump must be an
      * atomic claim or two allocs can land on the same offset */
     int64_t off = -1;
-    if (!own && s) {
+    if (!own && s && !s->dead) {
         char *abuf = __atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE);
         if (!abuf) {
             /* lazy arena: rt_scope_enter leaves arena_buf NULL so a
@@ -176,7 +176,7 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
         h->hscope = NULL;
         /* non-own allocs that miss the arena are still scope-lived:
          * track them so join_scope frees them with the arena */
-        if (!own && s) {
+        if (!own && s && !s->dead) {
             oxl_mu_lock(&s->mu);
             h->hscope = s;
             h->hnext = s->heap;
@@ -259,9 +259,12 @@ int64_t rt_scope_sizeof(void) {
     return (int64_t)sizeof(RtScope);
 }
 
-void rt_scope_enter(RtScope *s) {
+static int task_alloc_redirected(void);
+
+static void rt_scope_enter_impl(RtScope *s, int implicit) {
     RtScope *old = tls_scope;
     memset(s, 0, sizeof *s);
+    s->implicit = implicit;
     s->parent = old;
     oxl_mu_init(&s->mu, NULL);
     oxl_cv_init(&s->cv, NULL);
@@ -294,12 +297,15 @@ void rt_scope_enter(RtScope *s) {
      * lexical cursor. When a ret redirect moved it to an ancestor the
      * two differ, and inner enter/leave pairs inside the operand must
      * not erase that override. */
-    if (tls_alloc_scope == old) tls_alloc_scope = s;
+    if (!task_alloc_redirected() && tls_alloc_scope == old) tls_alloc_scope = s;
+}
+
+void rt_scope_enter(RtScope *s) {
+    rt_scope_enter_impl(s, 0);
 }
 
 void rt_scope_enter_iter(RtScope *s) {
-    rt_scope_enter(s);
-    s->implicit = 1;
+    rt_scope_enter_impl(s, 1);
 }
 
 /* async ownership boundary: implicit iteration scopes are reclamation
@@ -1501,6 +1507,10 @@ void *rt_scope_current(void) {
  * redirects: cancellation must walk every still-linked explicit scope
  * before the frame that owns it can be released. */
 void *rt_scope_lexical_current(void) { return (void *)tls_scope; }
+static int task_alloc_redirected(void) {
+    return tls_task && tls_task->is_frame && tls_task->alloc_redirect;
+}
+
 void rt_scope_set(void *s) {
     /* context switches move the allocation cursor only in the normal
      * unredirected state. Equality of the two cursors is not enough to
@@ -1593,6 +1603,7 @@ static int join_scope(RtScope *s) {
     strcap_flush(s); /* capacity entries die before their buffers */
     scope_heap_free(s);
     free(s->arena_buf); /* bulk-free: the arena story */
+    s->arena_buf = NULL;
     RtScope *ao = s->arena_owner; /* the join drops the arena hold too —
         the owner's inline drain can free s's struct inside scope_done */
     s->arena_owner = NULL;
@@ -1642,6 +1653,7 @@ int rt_scope_finish(RtScope *s) {
     strcap_flush(s); /* capacity entries die before their buffers */
     scope_heap_free(s);
     free(s->arena_buf);
+    s->arena_buf = NULL;
     RtScope *ao = s->arena_owner;
     s->arena_owner = NULL;
     tls_scope = up;

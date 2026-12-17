@@ -97,10 +97,25 @@ fn nm_work() {
     rc_garr[0] = itoa(1)
 }
 
+enum ROpt { RV(str), RN, }
+
+fn retmatch() -> str {
+    i := 0
+    for i < 3 {
+        e := ROpt.RV("m" + itoa(i))
+        return match e {
+            ROpt.RV(y) => y
+            _ => "none"
+        }
+    }
+    return "none"
+}
+
 fn main() {
     println(retlocal())
     continue_caller()
     push_caller()
     println(retshadow())
     nestedmatch(1)
+    println(retmatch())
 }

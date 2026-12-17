@@ -435,14 +435,15 @@ fn test_lscope_rootlessprobes() {
 fn test_lscope_retcarryprobes() {
     r := ckfx("retcarryprobes.oxl")
     vs := verdicts(r)
-    testing.expect(len(vs) == 6, "retcarry probes: expected return, continue, caller, push caller, shadow, and nested-match loops")
-    if len(vs) == 6 {
+    testing.expect(len(vs) == 7, "retcarry probes: expected return, continue, caller, push caller, shadow, nested-match, and return-match loops")
+    if len(vs) == 7 {
         testing.expect(vs[0] == 0, "returning a loop-local string header bails")
         testing.expect(vs[1] == 0, "continue-carried backing keeps the inner loop conservative")
         testing.expect(vs[2] == 0, "continue-state global provenance reaches the caller verdict")
         testing.expect(vs[3] == 0, "pushing a writable container propagates backing provenance")
         testing.expect(vs[4] == 0, "returning a shadowing loop-local does not hide behind the outer scalar type")
         testing.expect(vs[5] == 0, "expression-nested loop is reached by the post-fixpoint effect sweep")
+        testing.expect(vs[6] == 0, "returning an expression-position match payload bind bails")
     }
 }
 

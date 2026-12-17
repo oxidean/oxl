@@ -6122,6 +6122,13 @@ fn lscope_count_stmt(g: mut G, s: ref parser.Node) -> int {
         parser.Node.ExprStmt{e} => {
             n = lscope_count_expr(g, e)
         }
+        parser.Node.Match{e, arms} => {
+            // Statement-position matches normally arrive inside ExprStmt,
+            // but match-arm bodies can reach stmt lowering directly. Count
+            // through the expression walker either way: its arm recursion
+            // keeps frame scope slots sized for scopes in nested arm blocks.
+            n = lscope_count_expr(g, s)
+        }
         parser.Node.Let{init} => {
             n = lscope_count_expr(g, init)
         }

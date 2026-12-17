@@ -1549,7 +1549,15 @@ void rt_scope_alloc_redirect(void *sv) {
             rw = rw->parent;
         }
     }
-    if (!proposed) { tls_alloc_scope = NULL; return; }
+    if (!proposed) {
+        /* The root task has no surviving parent scope. Keeping the
+         * draining scope here would hand back memory its finish is about
+         * to free, so root returns fall back to unscoped heap instead.
+         * That memory is bounded by the root result's lifetime; scoped
+         * tasks always propose their owner/parent rather than NULL. */
+        tls_alloc_scope = NULL;
+        return;
+    }
     if (cur) {
         RtScope *w = proposed;
         while (w) {

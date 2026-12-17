@@ -359,6 +359,13 @@ out_no=$(OXL_NO_IMPLICIT_SCOPE=1 "$TB/tests__check_lscope_test$EXE")
 for t in $lscope_tests; do
     grep -q "$t ... ok" <<<"$out_no" || { echo "FAIL check-lscope noimplicit: $out_no"; exit 1; }
 done
+# A bail verdict is a zero-emission-delta promise, not merely an output
+# parity promise: the representative call-arg bail fixture must emit the
+# same C with and without the implicit-scope machinery enabled.
+"$CGENEXE" tests/testdata/lscope/callbail.oxl > "$scratch/lscope-bail.c" 2>/dev/null || { echo "FAIL lscope bail emit"; exit 1; }
+OXL_NO_IMPLICIT_SCOPE=1 "$CGENEXE" tests/testdata/lscope/callbail.oxl > "$scratch/lscope-bail-no.c" 2>/dev/null || { echo "FAIL lscope bail kill-switch emit"; exit 1; }
+cmp -s "$scratch/lscope-bail.c" "$scratch/lscope-bail-no.c" || { echo "FAIL lscope bail emission differs under kill-switch"; exit 1; }
+echo "  lscope bail emission parity: ok"
 
 sect "loop-scope runtime drains"
 out=$("$RB/tests__lscope_runtime$EXE")
@@ -367,6 +374,8 @@ out=$("$RB/tests__lscope_nested$EXE")
 [ "$out" = "$(printf '70\n40\n22')" ] || { echo "FAIL lscope nested runtime: $out"; exit 1; }
 out=$("$RB/tests__lscope_retredirect$EXE")
 [ "$out" = "hit 7" ] || { echo "FAIL lscope nested return redirect: $out"; exit 1; }
+out=$("$RB/tests__lscope_edgeexplicit$EXE")
+[ "$out" = "24" ] || { echo "FAIL lscope edge explicit scope: $out"; exit 1; }
 out=$(with_timeout 20 "$RB/tests__lscope_spawn_owner$EXE") && so_rc=0 || so_rc=$?
 [ "$so_rc" = 0 ] || { echo "FAIL lscope spawn owner runtime rc: $so_rc"; exit 1; }
 [ "$out" = "42" ] || { echo "FAIL lscope spawn owner runtime: $out"; exit 1; }
@@ -533,10 +542,22 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/lscope_nested.oxl:lscope-nested" \
         "tests/lscope_retredirect.oxl:lscope-retredirect" \
         "tests/lscope_retcurscope.oxl:lscope-retcurscope" \
+        "tests/lscope_edgeexplicit.oxl:lscope-edgeexplicit" \
         "tests/lscope_retscopechan.oxl:lscope-retscopechan"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
+    # Native loop-scope emission is observable in the object symbol table:
+    # the boundary must be referenced when enabled and absent under the
+    # kill-switch. Runtime parity alone cannot catch a missing boundary —
+    # it changes retention, not program output.
+    "$OXL" build --target native --emit-obj tests/lscope_runtime.oxl -o "$scratch/lscope-native$EXE" >/dev/null 2>&1 || { echo "FAIL native lscope emit build"; exit 1; }
+    nm -u "$scratch/lscope-native$EXE.o" 2>/dev/null | grep -q 'rt_scope_enter_iter' || { echo "FAIL native lscope: missing enter_iter reference"; exit 1; }
+    OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build --target native --emit-obj tests/lscope_runtime.oxl -o "$scratch/lscope-native-no$EXE" >/dev/null 2>&1 || { echo "FAIL native lscope kill-switch build"; exit 1; }
+    if nm -u "$scratch/lscope-native-no$EXE.o" 2>/dev/null | grep -q 'rt_scope_enter_iter'; then
+        echo "FAIL native lscope kill-switch: enter_iter still emitted"; exit 1
+    fi
+    echo "  native lscope emission: ok"
     # framesusp must not merely parity-match: matching timeouts or wrong
     # output are failures. Require rc 0 and the exact result on both lanes.
     "$OXL" build --target c tests/testdata/lscope/framesusp.oxl -o "$scratch/framesusp-c$EXE" || { echo "FAIL framesusp c build"; exit 1; }
@@ -3038,7 +3059,7 @@ fi
 # + clang) and L3 (driver --target llvm) gates — add a conformance
 # file once and both lanes pick it up; a missing marker case is a
 # suite bug, not a silent pass
-LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type shadow_callee shadow_probe lscope_retscopechan"
+LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type shadow_callee shadow_probe lscope_retscopechan framesusp"
 llvm_fixture_marker() {
     case "$1" in
         conc_ping)      marker='bounces=' ;;
@@ -3065,6 +3086,7 @@ llvm_fixture_marker() {
         shadow_callee)  marker='shadow callee ok' ;;
         shadow_probe)   marker='shadow probe ok' ;;
         lscope_retscopechan) marker='^7$' ;;
+        framesusp)      marker='^17$' ;;
         zero_str)       marker='zero str ok' ;;
         susp_ownarg)    marker='susp ownarg ok' ;;
         spawn_forms)    marker='spawn forms ok' ;;
@@ -3085,6 +3107,12 @@ llvm_fixture_marker() {
         *)                  marker='' ;;
     esac
 }
+llvm_fixture_src() {
+    case "$1" in
+        framesusp) printf '%s' 'tests/testdata/lscope/framesusp.oxl' ;;
+        *)         printf '%s' "tests/$1.oxl" ;;
+    esac
+}
 
 sect "llvm lane (l2)"
 # L2 conformance gate: the concurrency whitelist plus the non-conc
@@ -3103,7 +3131,7 @@ if command -v clang >/dev/null 2>&1; then
         local f="$1" marker out
         llvm_fixture_marker "$f"
         [ -n "$marker" ] || { echo "FAIL llvm lane $f: no marker in the shared table"; return 1; }
-        "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
+        "$CGENEXE" --emit llvm "$(llvm_fixture_src "$f")" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
         clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; return 1; }
         out=$(with_timeout 60 "$scratch/$f$EXE" 2>&1) || { echo "FAIL llvm lane $f: $out"; return 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL llvm lane $f marker '$marker': $out"; return 1; }
@@ -3158,7 +3186,7 @@ if command -v clang >/dev/null 2>&1; then
         local f="$1" marker out
         llvm_fixture_marker "$f"
         [ -n "$marker" ] || { echo "FAIL llvm l3 $f: no marker in the shared table"; return 1; }
-        out=$(with_timeout 180 "$OXL" run --target llvm "tests/$f.oxl" 2>&1) || { echo "FAIL llvm l3 $f: $out"; return 1; }
+        out=$(with_timeout 180 "$OXL" run --target llvm "$(llvm_fixture_src "$f")" 2>&1) || { echo "FAIL llvm l3 $f: $out"; return 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL llvm l3 $f marker '$marker': $out"; return 1; }
         echo "  llvm l3 run: $f ok"
     }

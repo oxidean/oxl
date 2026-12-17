@@ -4603,14 +4603,25 @@ fn gisc_drain(g: mut G) {
     }
 }
 
-// `gisc_leave_top` leaves the innermost enclosing FOR's implicit
-// scope only — a break/continue inside an unwrapped inner loop
-// (-1 marker) exits that inner loop, so an outer wrapped scope
-// must stay open (a premature leave would double-finish at the
-// iteration tail).
+// `gisc_leave_top` leaves every scope opened inside the innermost
+// enclosing FOR, innermost-first through that loop's implicit scope —
+// an explicit scope's lexical braces cannot run their own leave on a
+// break/continue edge. A break/continue inside an unwrapped inner loop
+// (-1 marker) exits that inner loop, so an outer wrapped scope must
+// stay open (a premature leave would double-finish at the iteration tail).
 fn gisc_leave_top(g: mut G) {
-    if len(g.iloop) > 0 && g.iloop[len(g.iloop) - 1] >= 0 {
-        wln(g, "    rt_scope_leave(&_sc" + itoa(g.iloop[len(g.iloop) - 1]) + ");")
+    if len(g.iloop) > 0 {
+        target := g.iloop[len(g.iloop) - 1]
+        if target >= 0 {
+            k := len(g.iscp) - 1
+            for k >= 0 {
+                wln(g, "    rt_scope_leave(&_sc" + itoa(g.iscp[k]) + ");")
+                if g.iscp[k] == target {
+                    break
+                }
+                k = k - 1
+            }
+        }
     }
 }
 

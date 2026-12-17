@@ -107,9 +107,13 @@ wrap. Users must discover and hand-place `scope {}` today.
      store, map store, `push`/append, `+` concat assigned out.
      Scalar writes to outer names (counters, accumulators) are
      always safe.
-  2. `ret`/`brk`/`cont`/early-exit whose carried value's type
-     `may_hold_arena` (exits carrying scalars are fine and still
-     get the pre-jump leave).
+  2. `ret`/`brk`/`cont`/early-exit whose carried value is backed by
+     storage allocated earlier in the same iteration, or whose
+     arena-backed lifetime the return/edge-exit redirect cannot
+     preserve. Operand temporaries produced by the exit expression
+     itself are safe: the allocation cursor is redirected to the
+     surviving parent before defers and operand evaluation. Scalar
+     exits are fine and still get the pre-jump leave.
   3. `defer`, `spawn`, `go`, `goin`, `spawn_blocking`, `select`,
      `susp` ops inside the body — defer env records and task frames
      must outlive the iteration.

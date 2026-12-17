@@ -1122,7 +1122,7 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
                 bi := len(lx.f.blocks[lx.cur].ops) - 1
                 if bi >= 0 {
                     lo := lx.f.blocks[lx.cur].ops[bi]
-                    if lo.k == k_call() || lo.k == k_callv() {
+                    if lo.k == k_call() || lo.k == k_callv() || lo.k == k_calli() {
                         errv = lo.b
                     }
                 }

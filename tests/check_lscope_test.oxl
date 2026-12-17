@@ -436,6 +436,16 @@ fn test_lscope_let2closureprobe() {
     expect1("let2closureprobe.oxl", 0, "post-fixpoint sweep descends into pair-binding call operands")
 }
 
+fn test_lscope_sarmclosureprobe() {
+    r := ckfx("sarmclosureprobe.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 2, "select-arm probe: expected channel and timeout loops")
+    if len(vs) == 2 {
+        testing.expect(vs[0] == 0, "post-fixpoint sweep descends into select channel operands")
+        testing.expect(vs[1] == 0, "post-fixpoint sweep descends into select timeout operands")
+    }
+}
+
 fn test_lscope_retcarryprobes() {
     r := ckfx("retcarryprobes.oxl")
     vs := verdicts(r)

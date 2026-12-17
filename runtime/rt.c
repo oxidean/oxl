@@ -649,7 +649,7 @@ static void scope_teardown(RtScope *s) {
     strcap_flush(s); /* capacity entries die before their buffers */
     scope_heap_free(s);
     free(s->arena_buf);
-    s->arena_buf = NULL;
+    __atomic_store_n(&s->arena_buf, NULL, __ATOMIC_RELEASE);
     /* the arena-owner hold: dropping it can drain the owner inline —
      * freeing the arena s's struct sits in — so nothing may read s
      * after this. Callers needing s->owner capture it beforehand. */
@@ -1603,7 +1603,7 @@ static int join_scope(RtScope *s) {
     strcap_flush(s); /* capacity entries die before their buffers */
     scope_heap_free(s);
     free(s->arena_buf); /* bulk-free: the arena story */
-    s->arena_buf = NULL;
+    __atomic_store_n(&s->arena_buf, NULL, __ATOMIC_RELEASE);
     RtScope *ao = s->arena_owner; /* the join drops the arena hold too —
         the owner's inline drain can free s's struct inside scope_done */
     s->arena_owner = NULL;
@@ -1653,7 +1653,7 @@ int rt_scope_finish(RtScope *s) {
     strcap_flush(s); /* capacity entries die before their buffers */
     scope_heap_free(s);
     free(s->arena_buf);
-    s->arena_buf = NULL;
+    __atomic_store_n(&s->arena_buf, NULL, __ATOMIC_RELEASE);
     RtScope *ao = s->arena_owner;
     s->arena_owner = NULL;
     tls_scope = up;

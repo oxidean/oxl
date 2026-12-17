@@ -7519,8 +7519,9 @@ fn may_hold_arena(ck: ref Ck, t: int) -> int {
     return may_hold_arena_d(ck, t, 0, memo)
 }
 
-// names bound anywhere inside `n` (closure bodies excluded — they
-// scope their own bindings) — the loop-local set of the verdict walk.
+// names bound anywhere inside `n` — the loop-local set of the verdict
+// walk. Closure bodies are traversed too: any closure inside the loop
+// already forces a bail verdict, so the extra names cannot widen a wrap.
 // payload binds in a match pattern: the parser builds `E.V(x)` binds
 // as Node.Name entries in Pat.binds and a bare-ident arm pattern as a
 // top-level PatBind — collect both shapes
@@ -9672,7 +9673,9 @@ fn lscope_global_clear(ck: mut Ck, n: ref parser.Node) {
         parser.Node.Select{arms} => {
             lscope_global_clear_list(ck, arms)
         }
-        parser.Node.SArm{body} => {
+        parser.Node.SArm{ch, ms, body} => {
+            lscope_global_clear(ck, ch)
+            lscope_global_clear(ck, ms)
             lscope_global_clear(ck, body)
         }
         _ => {
@@ -9845,7 +9848,9 @@ fn lscope_sweep(ck: mut Ck, n: ref parser.Node, mode: int, caller: str, file: st
         parser.Node.Select{arms} => {
             lscope_sweep_list(ck, arms, mode, caller, file)
         }
-        parser.Node.SArm{body} => {
+        parser.Node.SArm{ch, ms, body} => {
+            lscope_sweep(ck, ch, mode, caller, file)
+            lscope_sweep(ck, ms, mode, caller, file)
             lscope_sweep(ck, body, mode, caller, file)
         }
         _ => {

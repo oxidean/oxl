@@ -19,18 +19,18 @@ separately; stdout must match byte-for-byte before timing counts.
 
 ## Baseline (2026-12-18, Linux x86_64)
 
-go1.26.5, rustc 1.100.0-nightly, oxl dev (language 0.3). Times in ms unless noted.
+go1.27.5, rustc 1.100.1, oxl v0.40.0. Times in ms unless noted.
 
 | bench | oxl-c | oxl-native | go | rust |
 |---|---|---|---|---|
-| fib(32) | 14.8 | 13.5 | 8.04 | 4.45 |
-| loops (2M alu) | 1.47 | 3.01 | 2.3 | 1.54 |
-| slicechurn (500k push) | 9.93 | 9.11 | 10.1 | 2.09 |
-| mapops (200k set/get/del) | 511 | 532 | 40.4 | 45.8 |
-| concat (20k append) | 1.95 | 1.94 | 216 | 0.71 |
-| lines (10k split) | 1301 | 1315 | 2.19 | 0.96 |
-| chanping (20k rendezvous) | 952 | 955 | 4.8 | 818 |
-| hello (startup) | 0.31 | 0.36 | 1.14 | 0.4 |
+| fib(32) | 19.8 | 8.48 | 9.62 | 5.31 |
+| loops (2M alu) | 1.32 | 6.95 | 1.86 | 1.39 |
+| slicechurn (500k push) | 10.7 | 11.3 | 8.9 | 1.79 |
+| mapops (200k set/get/del) | 1620 | 1534 | 63.7 | 59.7 |
+| concat (20k append) | 1.95 | 2.14 | 114 | 0.68 |
+| lines (10k split) | 1211 | 1194 | 1.71 | 0.91 |
+| chanping (20k rendezvous) | 133 | 145 | 6.5 | 99.1 |
+| hello (startup) | 0.27 | 0.29 | 0.7 | 0.34 |
 
 ## Build times
 

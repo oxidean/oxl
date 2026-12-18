@@ -178,7 +178,7 @@ jobs:
       - name: latest rust
         run: |
           set -eu
-          rustup toolchain install stable --profile minimal -y
+          rustup toolchain install stable --profile minimal
           rustup default stable
       - name: build stage-0 seed
         run: bash scripts/stage0.sh

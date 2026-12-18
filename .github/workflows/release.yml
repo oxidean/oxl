@@ -215,7 +215,7 @@ jobs:
           curl -fsSL "https://go.dev/dl/${GOV}.linux-amd64.tar.gz" -o /tmp/go.tgz
           sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go.tgz
           export PATH="/usr/local/go/bin:$PATH"
-          rustup toolchain install stable --profile minimal -y
+          rustup toolchain install stable --profile minimal
           rustup default stable
           go version && rustc --version
           bash scripts/stage0.sh

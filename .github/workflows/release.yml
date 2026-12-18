@@ -190,6 +190,47 @@ jobs:
           fi
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
 
+      # Refresh the docs performance baseline for this release. The bench
+      # must finish before the bump commit below: performance.mdx rides
+      # the same docs-manifest-bump PR, so the tagged tree — and therefore
+      # this version's docs bundle — carries numbers measured on the
+      # release commit. bench/results/ stays gitignored (run outputs are
+      # artifacts, not source); the record uploads as a workflow artifact
+      # instead. Never blocks a release: a bench or baseline failure
+      # leaves the previous baseline in place (continue-on-error, and
+      # files are only staged on full success).
+      - name: bench baseline
+        id: benchbase
+        if: steps.v.outputs.do_tool == 'true' && github.ref_type != 'tag'
+        continue-on-error: true
+        env:
+          RELEASE_TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -eu
+          [ -f docs/site/performance.mdx ] || { echo "no docs/site/performance.mdx — skipping baseline refresh"; exit 0; }
+          # latest stable go + rust — the baseline compares the release
+          # head against current toolchains, not the runner image's pins
+          GOV=$(curl -fsSL 'https://go.dev/dl/?mode=json' | python3 -c 'import json,sys; print(next(r["version"] for r in json.load(sys.stdin) if r.get("stable")))')
+          echo "installing go $GOV"
+          curl -fsSL "https://go.dev/dl/${GOV}.linux-amd64.tar.gz" -o /tmp/go.tgz
+          sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go.tgz
+          export PATH="/usr/local/go/bin:$PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          go version && rustc --version
+          bash scripts/stage0.sh
+          bash bench/run.sh
+          python3 bench/update_baseline.py --oxl-label "oxl $RELEASE_TAG"
+          git add docs/site/performance.mdx
+      - name: upload bench record
+        if: steps.benchbase.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bench-baseline-${{ steps.v.outputs.tag }}
+          path: bench/results/
+          if-no-files-found: warn
+          retention-days: 90
+
       # The docs bundle packs from the tagged tree and the packer gates the
       # manifest version against the tag, so an auto-release must tag a
       # commit whose docs/site/manifest.yaml already declares it. main is
@@ -284,7 +325,7 @@ jobs:
           if [ -z "$pr" ]; then
             gh pr create --base main --head "$branch" \
               --title "chore(release): bump docs manifest to $ver" \
-              --body "Automated docs-manifest sync for $TAG — the docs bundle packs from the tagged tree and gates on manifest.version == tag." \
+              --body "Automated docs-manifest sync for $TAG — the docs bundle packs from the tagged tree and gates on manifest.version == tag. May also carry a refreshed docs/site/performance.mdx baseline measured by the bench step." \
               || { echo "::error::gh pr create failed for $branch"; exit 1; }
             # gh pr create prints only the URL — re-read the number via list.
             pr="$(resolve_pr)" || { echo "::error::post-create bump PR lookup failed for $branch"; exit 1; }

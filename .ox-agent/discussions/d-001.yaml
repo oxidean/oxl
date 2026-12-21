@@ -1,0 +1,16 @@
+schema_version: 1
+thread_id: d-001
+summary_version: 1
+status: active
+source_hash: sha256:6cbcf55a191d911eefcee80877669ae624a3f4c070875751623ae8b18da77a13
+summarized_messages: []
+title: 'WI-0052: mapops regression to ~12x behind go'
+messages:
+    - at: "2026-12-21T13:20:05Z"
+      author: agent
+      body: 'WI-0052: mapops regression to ~12x behind go'
+      sha256: 8a99f346abf201388d6087e3e8116173ec6eb717e826b6660889e84e98401d03
+    - at: "2026-12-21T13:20:12Z"
+      author: agent
+      body: 'Fresh baseline (2026-12-18, bench/results/20261218-165029.json from the v0.40.0 release) shows mapops (200k set/get/del) at 1620ms oxl-c / 1534ms oxl-native vs 63.7ms go / 59.7ms rust — roughly 12-25x behind, regressed from ~2.5x on the 2026-12-15 baseline. Both oxl lanes regressed together, which points at the runtime map implementation or a shared lowering change rather than one backend. Suspects in the WI-0052 window: #412 native x86 emission tightening, the rt_strcap/own-freelist work, or map lowering. Reproduce: OXL=target/oxl bash bench/run.sh --reps 5, then bisect bench/results/*.json across 2026-12-15..18.'
+      sha256: 4a352459f40796cb88a866b704505256cc0e3ce1766ef5ca40f248e25b16b375

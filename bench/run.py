@@ -16,6 +16,7 @@ Methodology (binding, ADR-0036):
 Usage: bench/run.py [--all] [--reps N] [--oxl PATH] [--out DIR]
 """
 
+import concurrent.futures
 import json
 import os
 import platform
@@ -35,6 +36,7 @@ EXTENDED = ["matmul", "tree", "splitjoin", "fmt", "json", "spawnscale"]
 
 OXL = os.environ.get("OXL") or os.path.join(REPO, "target", "oxl")
 N_REPS = 5
+JOBS = 8  # parallel build/verify workers; timed runs stay serial
 
 
 def toolchain_versions():
@@ -48,6 +50,8 @@ def toolchain_versions():
         "go": grab(["go", "version"]),
         "rustc": grab(["rustc", "--version"]),
         "host": platform.platform() + " " + platform.machine(),
+        "host_short": platform.system() + " " + platform.machine(),
+        "head_sha": grab(["git", "-C", REPO, "rev-parse", "HEAD"]),
     }
 
 
@@ -97,11 +101,12 @@ def build_one(cmd, cold, name, lane):
     return ok, ms, note
 
 
-def one_bench(name, reps):
-    """Build all lanes, verify byte-equal, time. Returns per-lane dict."""
+def bench_build(name):
+    """Build every lane for one bench (cold then warm). Parallel-safe —
+    build wall-times are recorded but contend with sibling builds, so
+    treat them as approximate on multi-bench runs."""
     lanes = build_cmds(name)
     res = {}
-    # --- build (cold then warm) ---
     for lane, (cmd, _) in lanes.items():
         entry = {"status": "ok"}
         ok, cold_ms, note = build_one(cmd, True, name, lane)
@@ -115,7 +120,13 @@ def one_bench(name, reps):
         entry["build_warm_ms"] = round(statistics.median(warm), 1)
         entry["size_bytes"] = os.path.getsize(cmd[cmd.index("-o") + 1])
         res[lane] = entry
-    # --- correctness gate: byte-equal stdout across OK lanes ---
+    return res
+
+
+def bench_verify(name, res):
+    """Byte-equal stdout gate across OK lanes — runs each binary once.
+    Not timed; safe to run concurrently with other benches."""
+    lanes = build_cmds(name)
     outs = {}
     for lane, (cmd, _) in lanes.items():
         if res[lane]["status"] != "ok":
@@ -133,7 +144,13 @@ def one_bench(name, reps):
         elif out != ref:
             res[lane] = {"status": "fail", "reason": "stdout differs from reference lane",
                          "got": out[:200].decode("utf-8", "replace")}
-    # --- timed runs ---
+    return res, outs
+
+
+def bench_time(name, res, outs, reps):
+    """Timed runs — MUST stay serial across benches: concurrent timed
+    loops contend for CPU and corrupt the medians the baseline records."""
+    lanes = build_cmds(name)
     for lane, (cmd, _) in lanes.items():
         if res[lane]["status"] != "ok":
             continue
@@ -175,6 +192,7 @@ def render_table(record):
 
 
 def main():
+    global JOBS
     reps = N_REPS
     benches = list(CORE)
     args = sys.argv[1:]
@@ -182,16 +200,40 @@ def main():
         benches += [b for b in EXTENDED if os.path.exists(os.path.join(CORPUS, b + ".oxl"))]
     if "--reps" in args:
         reps = int(args[args.index("--reps") + 1])
+    if "--jobs" in args:
+        JOBS = int(args[args.index("--jobs") + 1])
     os.makedirs(BINDIR, exist_ok=True)
     os.makedirs(RESULTS, exist_ok=True)
 
     record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-              "methodology": "median-of-%d warmup-dropped, min alongside, per-child wait4 RSS, cold+warm builds, byte-equal gate (ADR-0036)" % reps,
+              "methodology": "median-of-%d warmup-dropped, min alongside, per-child wait4 RSS, cold+warm builds, byte-equal gate (ADR-0036); builds+verify parallel, timed runs serial" % reps,
               "toolchains": toolchain_versions(),
               "benches": {}}
+
+    # Phase A+B parallel: builds and the byte-equal gate don't need a
+    # quiet machine. Timers inside build_one contend across workers —
+    # build_*_ms are approximate under --jobs > 1.
+    built = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as ex:
+        futs = {ex.submit(bench_build, n): n for n in benches}
+        for fut in concurrent.futures.as_completed(futs):
+            n = futs[fut]
+            built[n] = fut.result()
+            sys.stderr.write("built %s\n" % n)
+    verified = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as ex:
+        futs = {ex.submit(bench_verify, n, built[n]): n for n in benches}
+        for fut in concurrent.futures.as_completed(futs):
+            n = futs[fut]
+            res, outs = fut.result()
+            verified[n] = (res, outs)
+            sys.stderr.write("verified %s\n" % n)
+
+    # Phase C serial: timed runs must not overlap — see bench_time.
     for name in benches:
         sys.stderr.write("bench %s ...\n" % name)
-        record["benches"][name] = one_bench(name, reps)
+        res, outs = verified[name]
+        record["benches"][name] = bench_time(name, res, outs, reps)
 
     ts = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     path = os.path.join(RESULTS, ts + ".json")

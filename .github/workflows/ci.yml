@@ -165,6 +165,21 @@ jobs:
           persist-credentials: false
       - name: system deps (linux)
         run: sudo apt-get update && sudo apt-get install -y sqlite3 libsqlite3-dev
+      # latest stable go + rust — the report compares oxl against current
+      # toolchains, not whatever the runner image happens to pin
+      - name: latest go
+        run: |
+          set -eu
+          v=$(curl -fsSL 'https://go.dev/dl/?mode=json' | python3 -c 'import json,sys; print(next(r["version"] for r in json.load(sys.stdin) if r.get("stable")))')
+          echo "installing $v"
+          curl -fsSL "https://go.dev/dl/${v}.linux-amd64.tar.gz" -o /tmp/go.tgz
+          sudo rm -rf /usr/local/go && sudo tar -C /usr/local -xzf /tmp/go.tgz
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+      - name: latest rust
+        run: |
+          set -eu
+          rustup toolchain install stable --profile minimal
+          rustup default stable
       - name: build stage-0 seed
         run: bash scripts/stage0.sh
       - name: toolchains

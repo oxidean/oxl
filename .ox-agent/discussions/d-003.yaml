@@ -1,0 +1,16 @@
+schema_version: 1
+thread_id: d-003
+summary_version: 1
+status: active
+source_hash: sha256:79ca036f530aadb8199a2ff6d459bfde7ff4e63825358d71fc84547998838ac3
+summarized_messages: []
+title: 'WI-0054: macOS CI budget — evidence and options'
+messages:
+    - at: "2026-12-21T13:20:22Z"
+      author: agent
+      body: 'WI-0054: macOS CI budget — evidence and options'
+      sha256: dea9c9a706f391ef7946df1847d77309ff53a74b6cd1c20846a6959fc88e7a92
+    - at: "2026-12-21T13:20:28Z"
+      author: agent
+      body: 'Evidence: main''s macos-latest build-test leg now runs ~65-75min (PR #423 rerun: 1h14m49s; #425: 1h5m52s) against a 150min timeout-minutes cap in ci.yml — headroom is shrinking as the suite grows. PR #396 timed out twice at the same point (llvm lane l4 -> t2 driver), though that case is compounded by WI-0050''s checker slowdown (see d-002). Options: (a) raise macOS timeout to ~180-240min — buys time but hides growth; (b) split the suite — matrix the llvm/self-host lanes across two macOS jobs; (c) mark slow sections continue-on-error with a scheduled full run; (d) attack compile time via WI-0053. Note ubuntu leg is ~28-39min and windows ~40-48min, so this is macOS-runner-specific slowness (~2-3x).'
+      sha256: 8d2d54b1693044fc2d8be63ddcc332800b45157f99b732b8a709f28b278a146c

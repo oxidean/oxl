@@ -1,0 +1,12 @@
+package main
+
+fn main() {
+    acc := ""
+    i := 0
+    for i < 10 {
+        println(acc)
+        s := "x" + itoa(i)
+        println(s)
+        i = i + 1
+    }
+}

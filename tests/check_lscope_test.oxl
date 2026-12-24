@@ -1,0 +1,554 @@
+package main
+
+// WI-0050 P50.1 — implicit per-iteration scoping: checker escape
+// verdict per `for` body (ADR-0035). The verdict travels on the body
+// List's head cons (`NList.lsc`): 1 marks a scope-safe wrap loop,
+// 2 the no-alloc carve-out, and 0 bail. These tests assert the verdicts on the
+// tests/testdata/lscope fixtures — emission itself is unchanged at
+// this stage (lanes consume the carrier in P50.2+).
+import "std/os"
+
+import "std/strings"
+
+import "std/testing"
+
+import "std/collections"
+
+import "oxl/bootstrap/check"
+
+import "oxl/bootstrap/codegen"
+
+import "oxl/bootstrap/parser"
+
+fn ckfx(path: str) -> own check.CkRes {
+    r := check.check_file("tests/testdata/lscope/" + path, 1)
+    testing.expect(r != nil, "check " + path + ": nil result")
+    if r != nil {
+        testing.expect(len(r.ck.diags) == 0, "check " + path + ": " + itoa(len(r.ck.diags)) + " diags")
+    }
+    return r
+}
+
+// every `for` body's verdict in `r`, in source order — read off the
+// body List head's lsc carrier.
+fn for_verdicts_list(l: ref parser.NList, acc: []int) -> []int {
+    for l != nil {
+        acc = for_verdicts(l.v, acc)
+        l = l.next
+    }
+    return acc
+}
+
+fn for_verdicts(n: ref parser.Node, acc: []int) -> []int {
+    if n == nil {
+        return acc
+    }
+    match n {
+        parser.Node.For{cond, body} => {
+            v := 0
+            match body {
+                parser.Node.List{items} => {
+                    if items != nil {
+                        v = items.lsc
+                    }
+                }
+                _ => {
+                }
+            }
+            acc = push(acc, v)
+            acc = for_verdicts(cond, acc)
+            return for_verdicts(body, acc)
+        }
+        parser.Node.List{items} => {
+            return for_verdicts_list(items, acc)
+        }
+        parser.Node.Fn{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Closure{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Call{f, args} => {
+            acc = for_verdicts(f, acc)
+            return for_verdicts_list(args, acc)
+        }
+        parser.Node.Lit{obj, fields} => {
+            acc = for_verdicts(obj, acc)
+            return for_verdicts_list(fields, acc)
+        }
+        parser.Node.NamedField{val} => {
+            return for_verdicts(val, acc)
+        }
+        parser.Node.Field{obj} => {
+            return for_verdicts(obj, acc)
+        }
+        parser.Node.Un{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Bin{l, r} => {
+            acc = for_verdicts(l, acc)
+            return for_verdicts(r, acc)
+        }
+        parser.Node.Index{obj, idx} => {
+            acc = for_verdicts(obj, acc)
+            return for_verdicts(idx, acc)
+        }
+        parser.Node.Slice{obj, lo, hi} => {
+            acc = for_verdicts(obj, acc)
+            acc = for_verdicts(lo, acc)
+            return for_verdicts(hi, acc)
+        }
+        parser.Node.As{e, ty} => {
+            acc = for_verdicts(e, acc)
+            return for_verdicts(ty, acc)
+        }
+        parser.Node.Match{e, arms} => {
+            acc = for_verdicts(e, acc)
+            return for_verdicts_list(arms, acc)
+        }
+        parser.Node.MArm{pat, body} => {
+            acc = for_verdicts(pat, acc)
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Pat{binds} => {
+            return for_verdicts_list(binds, acc)
+        }
+        parser.Node.PatLit{v} => {
+            return for_verdicts(v, acc)
+        }
+        parser.Node.Let{ty, init} => {
+            acc = for_verdicts(ty, acc)
+            return for_verdicts(init, acc)
+        }
+        parser.Node.Bind{init} => {
+            return for_verdicts(init, acc)
+        }
+        parser.Node.Let2{call} => {
+            return for_verdicts(call, acc)
+        }
+        parser.Node.Assign{target, val} => {
+            acc = for_verdicts(target, acc)
+            return for_verdicts(val, acc)
+        }
+        parser.Node.ExprStmt{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Ret{vals} => {
+            return for_verdicts_list(vals, acc)
+        }
+        parser.Node.If{cond, then, els} => {
+            acc = for_verdicts(cond, acc)
+            acc = for_verdicts(then, acc)
+            return for_verdicts(els, acc)
+        }
+        parser.Node.Scope{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Unsafe{body} => {
+            return for_verdicts(body, acc)
+        }
+        parser.Node.Spawn{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.SpawnBlocking{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Go{e} => {
+            return for_verdicts(e, acc)
+        }
+        parser.Node.GoIn{sc, e} => {
+            acc = for_verdicts(sc, acc)
+            return for_verdicts(e, acc)
+        }
+        parser.Node.Defer{call} => {
+            return for_verdicts(call, acc)
+        }
+        parser.Node.Select{arms} => {
+            return for_verdicts_list(arms, acc)
+        }
+        parser.Node.SArm{ch, ms, body} => {
+            acc = for_verdicts(ch, acc)
+            acc = for_verdicts(ms, acc)
+            return for_verdicts(body, acc)
+        }
+        _ => {
+            return acc
+        }
+    }
+}
+
+fn verdicts(r: own check.CkRes) -> []int {
+    acc := mkslice(int, 0)
+    i := 0
+    for i < len(r.items) {
+        acc = for_verdicts(r.items[i].node, acc)
+        i = i + 1
+    }
+    return acc
+}
+
+fn expect1(path: str, want: int, tag: str) {
+    r := ckfx(path)
+    vs := verdicts(r)
+    testing.expect(len(vs) == 1, tag + ": expected 1 loop")
+    if len(vs) == 1 {
+        testing.expect(vs[0] == want, tag + ": verdict " + itoa(vs[0]) + " != " + itoa(want))
+    }
+}
+
+fn test_lscope_noalloc() {
+    expect1("noalloc.oxl", 2, "scalar loop skips boundary")
+}
+
+fn test_lscope_wrap() {
+    expect1("wrap.oxl", 1, "alloc loop without escapes wraps")
+}
+
+fn test_lscope_outer_write() {
+    expect1("outerwrite.oxl", 0, "outer str write bails")
+}
+
+fn test_lscope_defer() {
+    expect1("deferbail.oxl", 0, "defer in body bails")
+}
+
+fn test_lscope_ret_arena() {
+    expect1("retarena.oxl", 1, "arena exit value is preserved by the return redirect")
+}
+
+fn test_lscope_ret_scan_after() {
+    expect1("retscanafter.oxl", 0, "return expressions do not hide later loop-carried writes")
+}
+
+fn test_lscope_ret_scalar() {
+    expect1("retscalar.oxl", 2, "scalar exit body has no allocs")
+}
+
+fn test_lscope_closure() {
+    expect1("closurebail.oxl", 0, "closure capture bails")
+}
+
+fn test_lscope_call_mut() {
+    expect1("callbail.oxl", 0, "mut-handle call arg bails")
+}
+
+fn test_lscope_alias() {
+    expect1("alias.oxl", 0, "mut borrow alias bails")
+}
+
+fn test_lscope_read_call() {
+    expect1("readcall.oxl", 1, "immutable outer read wraps")
+}
+
+fn test_lscope_view_alias() {
+    expect1("viewalias.oxl", 0, "reslice view into outer bails")
+}
+
+fn test_lscope_frame_ctx() {
+    expect1("framesusp.oxl", 1, "susp fn loop without susp ops wraps")
+}
+
+fn test_lscope_ret_call() {
+    expect1("retcall.oxl", 1, "scalar call results in ret still wrap")
+}
+
+fn test_lscope_call_alias() {
+    expect1("callalias.oxl", 0, "bound name from opaque call result is not loop-local")
+}
+
+fn test_lscope_match_val() {
+    expect1("matchval.oxl", 0, "value-match arm yielding a bound name bails")
+}
+
+fn test_lscope_as_callarg() {
+    expect1("ascallbail.oxl", 0, "direct as-payload call arg keeps outer backing visible")
+}
+
+fn test_lscope_match_callarg() {
+    expect1("matchargbail.oxl", 0, "direct value-match call arg forwarding outer backing bails")
+}
+
+fn test_lscope_as_match_callarg() {
+    expect1("asmatchargbail.oxl", 0, "as-wrapped value-match call arg forwarding outer backing bails")
+}
+
+fn test_lscope_ret_outer() {
+    expect1("retouterbail.oxl", 0, "callee result rooted in outer storage is not loop-local")
+}
+
+fn test_lscope_globalstoreprobes() {
+    r := ckfx("globalstoreprobes.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 3, "global-store probes: expected direct, transitive, and container loops")
+    if len(vs) == 3 {
+        testing.expect(vs[0] == 0, "callee store into a file-scope str bails")
+        testing.expect(vs[1] == 0, "transitive callee store into a file-scope str bails")
+        testing.expect(vs[2] == 0, "callee write through a file-scope container bails")
+    }
+}
+
+fn test_lscope_curscope() {
+    expect1("curscope.oxl", 0, "curscope observation bails")
+}
+
+fn test_lscope_curscope_callee() {
+    expect1("curscopecallee.oxl", 0, "callee curscope observation bails")
+}
+
+fn test_lscope_globalboxprobe() {
+    expect1("globalboxprobe.oxl", 0, "callee store through a mut struct param bails")
+}
+
+fn test_lscope_globalaliasprobe() {
+    expect1("globalaliasprobe.oxl", 0, "callee store through a local mut alias bails")
+}
+
+fn test_lscope_globalslicealiasprobe() {
+    expect1("globalslicealiasprobe.oxl", 0, "callee store through a slice alias bails")
+}
+
+fn test_lscope_globalsliceassignprobe() {
+    expect1("globalsliceassignprobe.oxl", 0, "callee store through a reassigned slice alias bails")
+}
+
+fn test_lscope_globalsliceargaliasprobe() {
+    expect1("globalsliceargaliasprobe.oxl", 0, "global-rooted slice alias as a callee arg bails")
+}
+
+fn test_lscope_globalsliceparamaliasprobe() {
+    expect1("globalsliceparamaliasprobe.oxl", 0, "param-rooted slice alias propagates through callees")
+}
+
+fn test_lscope_spawn_owner_verdict() {
+    expect1("spawnowner.oxl", 1, "no-arg callee spawn still wraps")
+}
+
+fn test_lscope_writepathprobe() {
+    expect1("writepathprobe.oxl", 0, "indexed write through a value-struct param propagates callee effects")
+}
+
+fn test_lscope_callretprobe() {
+    expect1("callretprobe.oxl", 0, "call results preserve writable backing provenance")
+}
+
+fn test_lscope_callretpairprobe() {
+    expect1("callretpairprobe.oxl", 0, "pair-return call results preserve writable backing provenance")
+}
+
+fn test_lscope_loopcarriedprobe() {
+    r := ckfx("loopcarriedprobe.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 2, "loop-carried probe: expected helper and caller loops")
+    if len(vs) == 2 {
+        testing.expect(vs[0] == 0, "loop-carried writable backing stays fail-closed in the helper")
+        testing.expect(vs[1] == 0, "loop-carried callee global write propagates to the caller")
+    }
+}
+
+fn test_lscope_matchpayloadprobe() {
+    expect1("matchpayloadprobe.oxl", 0, "enum payload binds carry scrutinee backing")
+}
+
+fn test_lscope_fieldpropprobe() {
+    expect1("fieldpropprobe.oxl", 0, "aggregate field assignment carries writable backing")
+}
+
+fn test_lscope_matchcurscope() {
+    expect1("matchcurscope.oxl", 0, "expression-wrapped match arms reach the final curscope veto")
+}
+
+fn test_lscope_indirectprobe() {
+    expect1("indirectprobe.oxl", 0, "indexed fn-value calls are opaque to the effect walk")
+}
+
+fn test_lscope_pushglobalprobe() {
+    expect1("pushglobalprobe.oxl", 0, "push into file-scope slice backing propagates callee effects")
+}
+
+fn test_lscope_pushparamprobe() {
+    expect1("pushparamprobe.oxl", 0, "push through param slice backing propagates callee effects")
+}
+
+fn test_lscope_pushlocalprobe() {
+    expect1("pushlocalprobe.oxl", 1, "push into a fresh local slice does not seed callee effects")
+}
+
+fn test_lscope_indexpropprobe() {
+    expect1("indexpropprobe.oxl", 0, "slice element store propagates global backing")
+}
+
+fn test_lscope_indexfreshprobe() {
+    expect1("indexfreshprobe.oxl", 1, "fresh slice element backing still wraps")
+}
+
+fn test_lscope_enumctorprobe() {
+    expect1("enumctorprobe.oxl", 0, "positional enum constructor propagates payload backing")
+}
+
+fn test_lscope_selfshadowprobe() {
+    expect1("selfshadowprobe.oxl", 0, "initializer provenance reads through same-named shadowing")
+}
+
+fn test_lscope_branchrestoreprobe() {
+    r := ckfx("branchrestoreprobe.oxl")
+    bits := 0
+    if collections.map_has(r.ck.geff, "helper") {
+        [v, err] = collections.map_get(r.ck.geff, "helper")
+        if err == nil {
+            bits = v
+        }
+    }
+    testing.expect((bits & 2) == 0, "branch-local effect provenance restores before sibling arms")
+}
+
+fn test_lscope_susptargetprobe() {
+    expect1("susptargetprobe.oxl", 0, "suspending assignment target index bails")
+}
+
+fn test_lscope_methodsuspprobe() {
+    expect1("methodsuspprobe.oxl", 0, "resolved method suspension bails")
+}
+
+fn test_lscope_channelpubprobe() {
+    expect1("channelpubprobe.oxl", 0, "transitive channel publication bails")
+}
+
+fn test_lscope_spawnpubprobe() {
+    expect1("spawnpubprobe.oxl", 0, "transitive spawn publication bails")
+}
+
+fn test_lscope_globalinitprobe() {
+    expect1("globalinitprobe.oxl", 0, "global initializer loops stay unwrapped")
+}
+
+fn test_lscope_sendpubdirectprobe() {
+    expect1("sendpubdirectprobe.oxl", 0, "direct channel publication in a loop bails")
+}
+
+fn test_lscope_condcallprobe() {
+    expect1("condcallprobe.oxl", 0, "loop-condition call effects update with loop-carried backing")
+}
+
+fn test_lscope_rootlessprobes() {
+    r := ckfx("rootlessprobes.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 3, "rootless probes: expected projection, push, and store loops")
+    if len(vs) == 3 {
+        testing.expect(vs[0] == 0, "rootless aggregate field projection preserves writable backing")
+        testing.expect(vs[1] == 0, "push through rootless aggregate backing propagates callee effects")
+        testing.expect(vs[2] == 0, "rootless aggregate backing store propagates callee effects")
+    }
+}
+
+fn test_lscope_let2closureprobe() {
+    expect1("let2closureprobe.oxl", 0, "post-fixpoint sweep descends into pair-binding call operands")
+}
+
+fn test_lscope_sarmclosureprobe() {
+    r := ckfx("sarmclosureprobe.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 2, "select-arm probe: expected channel and timeout loops")
+    if len(vs) == 2 {
+        testing.expect(vs[0] == 0, "post-fixpoint sweep descends into select channel operands")
+        testing.expect(vs[1] == 0, "post-fixpoint sweep descends into select timeout operands")
+    }
+}
+
+fn test_lscope_retcarryprobes() {
+    r := ckfx("retcarryprobes.oxl")
+    vs := verdicts(r)
+    testing.expect(len(vs) == 7, "retcarry probes: expected return, continue, caller, push caller, shadow, nested-match, and return-match loops")
+    if len(vs) == 7 {
+        testing.expect(vs[0] == 0, "returning a loop-local string header bails")
+        testing.expect(vs[1] == 0, "continue-carried backing keeps the inner loop conservative")
+        testing.expect(vs[2] == 0, "continue-state global provenance reaches the caller verdict")
+        testing.expect(vs[3] == 0, "pushing a writable container propagates backing provenance")
+        testing.expect(vs[4] == 0, "returning a shadowing loop-local does not hide behind the outer scalar type")
+        testing.expect(vs[5] == 0, "expression-nested loop is reached by the post-fixpoint effect sweep")
+        testing.expect(vs[6] == 0, "returning an expression-position match payload bind bails")
+    }
+}
+
+fn test_lscope_indexaliasprobe() {
+    expect1("indexaliasprobe.oxl", 0, "slice backing provenance propagates through alias groups")
+}
+
+fn test_lscope_condallocnoalloc() {
+    expect1("condallocnoalloc.oxl", 2, "condition allocations do not block the no-alloc verdict")
+}
+
+fn test_lscope_c_emit_wrap() {
+    out := codegen.emit(ckfx("wrap.oxl"), 0, "")
+    if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        testing.expect(!strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap kill-switch: no implicit enter")
+        testing.expect(!strings.contains(out, "rt_scope_leave(&_sc"), "C wrap kill-switch: no implicit leave")
+    } else {
+        testing.expect(strings.contains(out, "rt_scope_enter_iter(&_sc"), "C wrap: implicit enter emitted")
+        testing.expect(strings.contains(out, "rt_scope_leave(&_sc"), "C wrap: implicit leave emitted")
+    }
+}
+
+fn test_lscope_c_emit_noalloc() {
+    out := codegen.emit(ckfx("noalloc.oxl"), 0, "")
+    testing.expect(!strings.contains(out, "rt_scope_enter_iter(&_sc"), "C scalar loop: no implicit enter")
+    testing.expect(!strings.contains(out, "rt_scope_leave(&_sc"), "C scalar loop: no implicit leave")
+}
+
+fn test_lscope_c_emit_retcursor() {
+    out := codegen.emit(ckfx("retallocscalar.oxl"), 0, "")
+    if len(os.getenv("OXL_NO_IMPLICIT_SCOPE")) > 0 {
+        testing.expect(!strings.contains(out, "rt_scope_alloc_redirect((void*)rt_scope_parent"), "C kill-switch: no return allocation redirect")
+    } else {
+        testing.expect(strings.contains(out, "rt_scope_alloc_redirect((void*)rt_scope_parent"), "C ret: allocation cursor redirected")
+        testing.expect(!strings.contains(out, "rt_scope_set(rt_scope_parent"), "C ret: lexical scope not redirected")
+    }
+}
+
+// #403 — call-arg retention contract, direct-store enforcement:
+// param-derived arena data stored into file-scope storage diags;
+// static/locally-built values and non-arena types stay legal.
+fn expect_retention_diags(path: str, want: int, tag: str) {
+    r := check.check_file("tests/testdata/lscope/" + path, 1)
+    testing.expect(r != nil, "check " + path + ": nil result")
+    if r != nil {
+        n := 0
+        i := 0
+        for i < len(r.ck.diags) {
+            d := r.ck.diags[i]
+            if strings.contains(d.msg, "file-scope storage") {
+                n = n + 1
+            }
+            i = i + 1
+        }
+        testing.expect(n == want, tag + ": " + itoa(n) + " retention diags != " + itoa(want))
+    }
+}
+
+fn test_lscope_retain_direct() {
+    expect_retention_diags("retaindirect.oxl", 1, "direct param store into a global str diags")
+}
+
+fn test_lscope_retain_directstruct() {
+    expect_retention_diags("retaindirectstruct.oxl", 1, "direct param store into a global struct field still diags")
+}
+
+fn test_lscope_retain_copy() {
+    expect_retention_diags("retaincopy.oxl", 1, "copy-propagated param store into a global str diags")
+}
+
+fn test_lscope_retain_field() {
+    expect_retention_diags("retainfield.oxl", 1, "param store into a global struct field diags")
+}
+
+fn test_lscope_retain_alias() {
+    expect_retention_diags("retainalias.oxl", 1, "param store through a global alias diags")
+}
+
+fn test_lscope_retain_sharedbacking() {
+    expect_retention_diags("retainsharedbacking.oxl", 1, "store through shared slice backing diags")
+}
+
+fn test_lscope_retainlegal() {
+    r := ckfx("retainlegal.oxl")
+    testing.expect(len(r.ck.diags) == 0, "legal retention regressions stay diagnostic-free")
+}

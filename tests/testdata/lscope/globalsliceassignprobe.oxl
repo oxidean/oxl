@@ -1,0 +1,21 @@
+package main
+
+let gs = mkslice(str, 1)
+
+fn mutate(b: []str) {
+    q := mkslice(str, 0)
+    q = b
+    q[0] = itoa(7)
+}
+
+fn save() {
+    mutate(gs)
+}
+
+fn main() {
+    n := 0
+    for n < 1 {
+        save()
+        n = n + 1
+    }
+}

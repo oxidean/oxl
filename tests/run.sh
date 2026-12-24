@@ -361,6 +361,76 @@ sect "oxl test: os"
 out=$("$TB/tests__os_test$EXE")
 grep -q "test_file ... ok" <<<"$out" || { echo "FAIL os: $out"; exit 1; }
 
+sect "oxl test: check loop-scope verdicts"
+lscope_tests="test_lscope_noalloc test_lscope_wrap test_lscope_outer_write test_lscope_defer test_lscope_ret_arena test_lscope_ret_scan_after test_lscope_ret_scalar test_lscope_closure test_lscope_call_mut test_lscope_alias test_lscope_read_call test_lscope_view_alias test_lscope_frame_ctx test_lscope_ret_call test_lscope_call_alias test_lscope_match_val test_lscope_as_callarg test_lscope_match_callarg test_lscope_as_match_callarg test_lscope_ret_outer test_lscope_globalstoreprobes test_lscope_curscope test_lscope_curscope_callee test_lscope_globalboxprobe test_lscope_globalaliasprobe test_lscope_globalslicealiasprobe test_lscope_globalsliceassignprobe test_lscope_globalsliceargaliasprobe test_lscope_globalsliceparamaliasprobe test_lscope_spawn_owner_verdict test_lscope_writepathprobe test_lscope_callretprobe test_lscope_callretpairprobe test_lscope_loopcarriedprobe test_lscope_matchpayloadprobe test_lscope_fieldpropprobe test_lscope_matchcurscope test_lscope_indirectprobe test_lscope_pushglobalprobe test_lscope_pushparamprobe test_lscope_pushlocalprobe test_lscope_indexpropprobe test_lscope_indexfreshprobe test_lscope_enumctorprobe test_lscope_selfshadowprobe test_lscope_branchrestoreprobe test_lscope_susptargetprobe test_lscope_methodsuspprobe test_lscope_channelpubprobe test_lscope_spawnpubprobe test_lscope_globalinitprobe test_lscope_sendpubdirectprobe test_lscope_condcallprobe test_lscope_rootlessprobes test_lscope_let2closureprobe test_lscope_sarmclosureprobe test_lscope_retcarryprobes test_lscope_indexaliasprobe test_lscope_condallocnoalloc test_lscope_c_emit_wrap test_lscope_c_emit_noalloc test_lscope_c_emit_retcursor test_lscope_retain_direct test_lscope_retain_directstruct test_lscope_retain_copy test_lscope_retain_field test_lscope_retain_alias test_lscope_retain_sharedbacking test_lscope_retainlegal"
+out=$("$TB/tests__check_lscope_test$EXE")
+for t in $lscope_tests; do
+    grep -q "$t ... ok" <<<"$out" || { echo "FAIL check-lscope: $out"; exit 1; }
+done
+# the emission assertions inside the test binary invert under the
+# kill-switch; running it once normally and once with the env set keeps
+# both the wrap and no-wrap branches live instead of compile-only.
+out_no=$(OXL_NO_IMPLICIT_SCOPE=1 "$TB/tests__check_lscope_test$EXE")
+for t in $lscope_tests; do
+    grep -q "$t ... ok" <<<"$out_no" || { echo "FAIL check-lscope noimplicit: $out_no"; exit 1; }
+done
+# A bail verdict is a zero-emission-delta promise, not merely an output
+# parity promise: the representative call-arg bail fixture must emit the
+# same C with and without the implicit-scope machinery enabled.
+"$CGENEXE" tests/testdata/lscope/callbail.oxl > "$scratch/lscope-bail.c" 2>/dev/null || { echo "FAIL lscope bail emit"; exit 1; }
+OXL_NO_IMPLICIT_SCOPE=1 "$CGENEXE" tests/testdata/lscope/callbail.oxl > "$scratch/lscope-bail-no.c" 2>/dev/null || { echo "FAIL lscope bail kill-switch emit"; exit 1; }
+cmp -s "$scratch/lscope-bail.c" "$scratch/lscope-bail-no.c" || { echo "FAIL lscope bail emission differs under kill-switch"; exit 1; }
+echo "  lscope bail emission parity: ok"
+
+sect "loop-scope runtime drains"
+out=$("$RB/tests__lscope_runtime$EXE")
+[ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope runtime: $out"; exit 1; }
+out=$("$RB/tests__lscope_nested$EXE")
+[ "$out" = "$(printf '70\n40\n22')" ] || { echo "FAIL lscope nested runtime: $out"; exit 1; }
+out=$("$RB/tests__lscope_retredirect$EXE")
+[ "$out" = "hit 7" ] || { echo "FAIL lscope nested return redirect: $out"; exit 1; }
+out=$("$RB/tests__lscope_edgeexplicit$EXE")
+[ "$out" = "24" ] || { echo "FAIL lscope edge explicit scope: $out"; exit 1; }
+out=$(with_timeout 20 "$RB/tests__lscope_spawn_owner$EXE") && so_rc=0 || so_rc=$?
+[ "$so_rc" = 0 ] || { echo "FAIL lscope spawn owner runtime rc: $so_rc"; exit 1; }
+[ "$out" = "42" ] || { echo "FAIL lscope spawn owner runtime: $out"; exit 1; }
+out=$(with_timeout 20 "$RB/tests__lscope_retspawn$EXE") && rs_rc=0 || rs_rc=$?
+[ "$rs_rc" = 0 ] || { echo "FAIL lscope return-spawn runtime rc: $rs_rc"; exit 1; }
+[ "$out" = "48" ] || { echo "FAIL lscope return-spawn runtime: $out"; exit 1; }
+out=$(with_timeout 20 "$RB/tests__lscope_retcurscope$EXE") && rc_rc=0 || rc_rc=$?
+[ "$rc_rc" = 0 ] || { echo "FAIL lscope return-curscope runtime rc: $rc_rc"; exit 1; }
+[ "$out" = "17" ] || { echo "FAIL lscope return-curscope runtime: $out"; exit 1; }
+out=$(with_timeout 20 "$RB/tests__lscope_retscopechan$EXE") && sc_rc=0 || sc_rc=$?
+[ "$sc_rc" = 0 ] || { echo "FAIL lscope return-scope-chan runtime rc: $sc_rc"; exit 1; }
+[ "$out" = "7" ] || { echo "FAIL lscope return-scope-chan runtime: $out"; exit 1; }
+OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-noscope$EXE" || { echo "FAIL lscope kill-switch build"; exit 1; }
+out=$("$scratch/lscope-noscope$EXE")
+[ "$out" = "$(printf '10\n13')" ] || { echo "FAIL lscope kill-switch output: $out"; exit 1; }
+
+# RSS acceptance gate (Linux): the probe retains ~220MiB without the
+# implicit iteration boundary and stays far below the 64MiB ceiling with
+# it. ru_maxrss is the child's high-water mark; polling /proc races short
+# runs, so wait4 accounting is the reliable measurement here.
+if [ "$(uname -s)" = Linux ] && command -v python3 >/dev/null 2>&1; then
+    "$OXL" build tests/lscope_rss.oxl -o "$scratch/lscope-rss$EXE" || { echo "FAIL lscope rss build"; exit 1; }
+    if ! rss_kb=$(python3 - "$scratch/lscope-rss$EXE" <<'PYEOF'
+import resource
+import subprocess
+import sys
+
+p = subprocess.run([sys.argv[1]], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+if p.returncode != 0 or p.stdout != b"102888890\n":
+    sys.exit(1)
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+PYEOF
+); then
+        echo "FAIL lscope rss run/output"; exit 1
+    fi
+    case "$rss_kb" in ''|*[!0-9]*) echo "FAIL lscope rss measurement: $rss_kb"; exit 1 ;; esac
+    [ "$rss_kb" -lt 65536 ] || { echo "FAIL lscope rss: ${rss_kb}KiB >= 65536KiB"; exit 1; }
+    echo "  lscope rss: ${rss_kb}KiB (< 65536KiB ceiling)"
+fi
+
 sect "oxl test: native LIR + regalloc"
 out=$("$TB/tests__native_lir_test$EXE")
 printf '%s\n' "$out" >&2
@@ -486,10 +556,40 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ] && command -v ld >/de
         "tests/fnval.oxl:fnval" \
         "tests/closure_fnfield.oxl:closure-fnfield" \
         "tests/closure_shadow.oxl:closure-shadow" \
-        "tests/strcat_alias.oxl:strcat-alias"; do
+        "tests/strcat_alias.oxl:strcat-alias" \
+        "tests/lscope_nested.oxl:lscope-nested" \
+        "tests/lscope_retredirect.oxl:lscope-retredirect" \
+        "tests/lscope_retcurscope.oxl:lscope-retcurscope" \
+        "tests/lscope_edgeexplicit.oxl:lscope-edgeexplicit" \
+        "tests/lscope_retscopechan.oxl:lscope-retscopechan" \
+        "tests/lscope_runtime.oxl:lscope-runtime" \
+        "tests/lscope_spawn_owner.oxl:lscope-spawn-owner" \
+        "tests/lscope_retspawn.oxl:lscope-retspawn"; do
         par "nat-${spec##*:}" nat_par "${spec%%:*}" "${spec##*:}"
     done
     par_join "native-lane parity" || exit 1
+    # Native loop-scope emission is observable in the object symbol table:
+    # the boundary must be referenced when enabled and absent under the
+    # kill-switch. Runtime parity alone cannot catch a missing boundary —
+    # it changes retention, not program output.
+    "$OXL" build --target native --emit-obj tests/lscope_runtime.oxl -o "$scratch/lscope-native$EXE" >/dev/null 2>&1 || { echo "FAIL native lscope emit build"; exit 1; }
+    nm -u "$scratch/lscope-native$EXE.o" 2>/dev/null | grep -q 'rt_scope_enter_iter' || { echo "FAIL native lscope: missing enter_iter reference"; exit 1; }
+    OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build --target native --emit-obj tests/lscope_runtime.oxl -o "$scratch/lscope-native-no$EXE" >/dev/null 2>&1 || { echo "FAIL native lscope kill-switch build"; exit 1; }
+    if nm -u "$scratch/lscope-native-no$EXE.o" 2>/dev/null | grep -q 'rt_scope_enter_iter'; then
+        echo "FAIL native lscope kill-switch: enter_iter still emitted"; exit 1
+    fi
+    echo "  native lscope emission: ok"
+    # framesusp must not merely parity-match: matching timeouts or wrong
+    # output are failures. Require rc 0 and the exact result on both lanes.
+    "$OXL" build --target c tests/testdata/lscope/framesusp.oxl -o "$scratch/framesusp-c$EXE" || { echo "FAIL framesusp c build"; exit 1; }
+    "$OXL" build --target native tests/testdata/lscope/framesusp.oxl -o "$scratch/framesusp-n$EXE" || { echo "FAIL framesusp native build"; exit 1; }
+    fs_c=$(with_timeout 60 "$scratch/framesusp-c$EXE" 2>&1) && fs_crc=0 || fs_crc=$?
+    fs_n=$(with_timeout 60 "$scratch/framesusp-n$EXE" 2>&1) && fs_nrc=0 || fs_nrc=$?
+    [ "$fs_crc" = 0 ] || { echo "FAIL framesusp c rc: $fs_crc out=$fs_c"; exit 1; }
+    [ "$fs_nrc" = 0 ] || { echo "FAIL framesusp native rc: $fs_nrc out=$fs_n"; exit 1; }
+    [ "$fs_c" = "17" ] || { echo "FAIL framesusp c output: $fs_c"; exit 1; }
+    [ "$fs_n" = "17" ] || { echo "FAIL framesusp native output: $fs_n"; exit 1; }
+    echo "  native-lane parity: lscope-framesusp ok"
     # test parity — `oxl test` output must match the C lane byte-for-
     # byte modulo volatile `ms=N` timing tokens. These files were
     # carved until the generic-ret1 / str-as-slice / binop-width /
@@ -3782,6 +3882,11 @@ fi
 rc=0
 out=$(with_timeout 30 "$scratch/scope_exit$EXE") || rc=$?
 [ "$rc" -eq 0 ] && [ "$(tail -1 <<<"$out")" = "scope-exit ok" ] || { echo "FAIL scope_exit: rc=$rc: $out"; exit 1; }
+"$OXL" build tests/scope_defer_order.oxl -o "$scratch/scope_defer_order$EXE" || {
+    echo "FAIL scope_defer_order: compile failed"; exit 1; }
+rc=0
+out=$(with_timeout 30 "$scratch/scope_defer_order$EXE") || rc=$?
+[ "$rc" -eq 0 ] && [ "$(tail -1 <<<"$out")" = "scope-defer-order ok" ] || { echo "FAIL scope_defer_order: rc=$rc: $out"; exit 1; }
 
 sect "a3 buffered channels"
 out=$("$RB/tests__chanbuf$EXE")

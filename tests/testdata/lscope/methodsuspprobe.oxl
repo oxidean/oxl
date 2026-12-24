@@ -1,0 +1,20 @@
+package main
+
+struct H {}
+
+fn (h H) pause() {
+    sleep(1)
+}
+
+fn (h H) run() {
+    i := 0
+    for i < 2 {
+        h.pause()
+        i = i + 1
+    }
+}
+
+fn main() {
+    h := H{}
+    h.run()
+}

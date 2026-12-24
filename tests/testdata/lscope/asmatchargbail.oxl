@@ -1,0 +1,21 @@
+package main
+
+enum LScopeE { A([]str), B, }
+
+fn lmutp(p: LScopeE.A, v: str) {
+    push(p.f0, v)
+}
+
+fn lworkam(e: LScopeE) {
+    i := 0
+    for i < 3 {
+        v := "x" + itoa(i)
+        lmutp(match i {
+            0 => e
+            _ => e
+        } as LScopeE.A, v)
+        i = i + 1
+    }
+}
+
+fn main() {}

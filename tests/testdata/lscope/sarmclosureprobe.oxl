@@ -1,0 +1,41 @@
+package main
+
+let scgs: str = ""
+
+fn scwrite() {
+    scgs = itoa(1)
+}
+
+fn scch(f: fn(), c: chan) -> chan {
+    return c
+}
+
+fn scms(f: fn(), ms: int) -> int {
+    return ms
+}
+
+fn scrun() {
+    c := mkchan(1)
+    select {
+        v := recv(scch({ ||
+        i := 0
+        for i < 2 {
+            scwrite()
+            i = i + 1
+        }
+    }, c)) => {
+            println(v)
+        }
+        timeout(scms({ ||
+        i := 0
+        for i < 2 {
+            scwrite()
+            i = i + 1
+        }
+    }, 1)) => {}
+    }
+}
+
+fn main() {
+    scrun()
+}

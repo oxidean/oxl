@@ -1,0 +1,26 @@
+package main
+
+fn slow() {
+    msleep(50)
+}
+
+fn inparent(parent: scope) -> int {
+    if curscope() == parent {
+        return 17
+    }
+    return 0
+}
+
+fn retscope() -> int {
+    msleep(1)
+    outer := curscope()
+    scope {
+        spawn slow()
+        return inparent(outer)
+    }
+    return -1
+}
+
+fn main() {
+    println(itoa(retscope()))
+}

@@ -18,8 +18,16 @@ static int polls(RtFrame *fr, RtTask *t) {
     return RT_PENDING;
 }
 
-static RtTask *mk_task_in(RtScope *s) {
+static void probe_tls(RtScope *s) {
+    /* rt_alloc follows the separate allocation cursor; probes that
+     * hand-install a lexical scope must move both or allocations land
+     * in the wrong arena. */
     tls_scope = s;
+    tls_alloc_scope = s;
+}
+
+static RtTask *mk_task_in(RtScope *s) {
+    probe_tls(s);
     RtFrame *fr = rt_task_new(polls, 128);
     RtTask *t = ((RtTask *)fr) - 1;
     t->started = 1;
@@ -37,7 +45,7 @@ static void *task_release_frame_1(void *v) {
 int main(void) {
     /* case 1: drain-time trap — inner (pending==0) must orphan+teardown */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -53,7 +61,7 @@ int main(void) {
 
     /* case 2: live child — orphan keeps pending, frame hold taken */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -77,7 +85,7 @@ int main(void) {
     /* case 3: post-poll-trap — cur_scope already torn down (dead,
      * parent NULL'd, mutex destroyed): the walk must not touch it */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -93,7 +101,7 @@ int main(void) {
 
     /* case 4: baseline clean/cancel exit still walks (regression) */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -108,7 +116,7 @@ int main(void) {
 
     /* case 5: deeper chain — inner + inner2 both orphan */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner, inner2;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -127,7 +135,7 @@ int main(void) {
      * the walk must NOT re-mark: the owner hold is one-per-scope,
      * scope_orphan_free drops exactly once */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -153,7 +161,7 @@ int main(void) {
     /* case 7: dead but still LINKED (mid-teardown: dead committed under
      * s->mu before scope_unlink runs) — recheck under x->mu must skip */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -174,7 +182,7 @@ int main(void) {
      * parent — s->parent stays NULL): the walk must still orphan it
      * and tear it down inline */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -195,7 +203,7 @@ int main(void) {
      * the scope is an inline field of the separately-malloc'd frame,
      * so an early free(c) frees a live scope. */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, callsite;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -207,7 +215,7 @@ int main(void) {
         rt_scope_enter(&cp->sc);          /* parent = callsite */
         cp->h.cur_scope = &cp->sc;
         t->frame->child = &cp->h;
-        tls_scope = &callsite;
+        probe_tls(&callsite);
         tls_task = NULL;
         task_ref(t);                      /* keep t+frame readable post-release */
         task_release_frame(t, 1);
@@ -221,7 +229,7 @@ int main(void) {
     /* case 10: nested spine — grandchild's chain tops at a scope the
      * child's walk already marked; both must orphan */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, callsite;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -236,7 +244,7 @@ int main(void) {
         cp->h.cur_scope = &cp->sc;
         cp->h.child = &gp->h;
         t->frame->child = &cp->h;
-        tls_scope = &callsite;
+        probe_tls(&callsite);
         tls_task = NULL;
         task_ref(t);
         task_release_frame(t, 1);
@@ -250,7 +258,7 @@ int main(void) {
      * keeps pending (task hold taken), the spine survives the release
      * so the late scope_done lands on live memory, then drains */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, callsite;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -262,7 +270,7 @@ int main(void) {
         cp->sc.pending = 1;              /* task spawned inside it lives */
         cp->h.cur_scope = &cp->sc;
         t->frame->child = &cp->h;
-        tls_scope = &callsite;
+        probe_tls(&callsite);
         tls_task = NULL;
         task_ref(t);
         task_release_frame(t, 1);
@@ -284,7 +292,7 @@ int main(void) {
      * would park_claim the released task, so the scope never drains.
      * The walk must clear it before arming the orphan. */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, inner;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
@@ -309,17 +317,17 @@ int main(void) {
      * and the walk's ancestor pin must keep `up` live through the
      * chain reads (outer stays live: it is t->scope, never marked). */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
         RtTask *t = mk_task_in(&outer);
-        tls_scope = &outer;
+        probe_tls(&outer);
         RtScope *hs = rt_scope_new();
         assert(hs->parent == &outer && hs->arena_owner == &outer);
         assert(outer.pending == 1 && "arena hold on the owner");
         t->frame->cur_scope = hs;
-        tls_scope = NULL;
+        probe_tls(NULL);
         tls_task = NULL;
         task_release_frame(t, 1);
         /* outer is live, so its arena — and hs's struct — are still
@@ -341,11 +349,11 @@ int main(void) {
      * (pending stuck, join hangs) or double-drops (premature
      * pending->0 teardown under a still-walking reader). */
     for (int r = 0; r < 5000; r++) {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, shared;
         rt_scope_enter(&base);
         rt_scope_enter(&shared);
-        tls_scope = &shared;
+        probe_tls(&shared);
         RtTask *t1 = mk_task_in(&shared);
         RtScope a1, a2;
         rt_scope_enter(&a1);          /* owner t1, parent shared */
@@ -356,7 +364,7 @@ int main(void) {
         rt_scope_enter(&b1);          /* owner t2, parent shared */
         rt_scope_enter(&mid);         /* parent b1 */
         t2->frame->cur_scope = &mid;
-        tls_scope = NULL;
+        probe_tls(NULL);
         tls_task = NULL;
         pthread_t pb;
         pthread_create(&pb, NULL, task_release_frame_1, t2);
@@ -379,20 +387,20 @@ int main(void) {
      * walk in the settle. (Distinguishes under ASan: buggy ordering
      * reads freed arena memory.) */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, E;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
         RtTask *t = mk_task_in(&outer);
         rt_scope_enter(&E);               /* parent = outer */
-        tls_scope = &E;
+        probe_tls(&E);
         RtScope *H = rt_scope_new();      /* heap scope in E's arena */
         t->frame->cur_scope = H;          /* parent chain: H -> E -> outer */
         /* child frame suspended at the same callsite scope */
         RtFrame *cf = calloc(1, sizeof *cf);
         cf->cur_scope = H;
         t->frame->child = cf;
-        tls_scope = NULL;
+        probe_tls(NULL);
         tls_task = NULL;
         task_release_frame(t, 1);
         /* the child walk ran over H before E's arena could free it;
@@ -411,15 +419,15 @@ int main(void) {
      * pin every marked scope. (Buggy ordering: the post-longjmp walk
      * reads freed arena memory — ASan-visible.) */
     {
-        tls_scope = NULL;
+        probe_tls(NULL);
         RtScope base, outer, E;
         rt_scope_enter(&base);
         rt_scope_enter(&outer);
         RtTask *t = mk_task_in(&outer);
         rt_scope_enter(&E);             /* parent = outer */
-        tls_scope = &E;
+        probe_tls(&E);
         RtScope *H = rt_scope_new();    /* heap scope in E's arena */
-        tls_scope = H;
+        probe_tls(H);
         RtScope *H2 = rt_scope_new();   /* innermost, same arena */
         t->frame->cur_scope = H2;       /* chain: H2 -> H -> E -> outer */
         tls_task = t;

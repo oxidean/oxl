@@ -1,0 +1,22 @@
+package main
+
+struct Box { v: str }
+
+let gb = new(Box)
+
+fn mutate(b: mut Box) {
+    q := b
+    q.v = itoa(7)
+}
+
+fn save() {
+    mutate(gb)
+}
+
+fn main() {
+    n := 0
+    for n < 1 {
+        save()
+        n = n + 1
+    }
+}

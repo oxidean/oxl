@@ -1,0 +1,122 @@
+package main
+
+// Fresh-review regression probes: returning loop-local arena data must
+// bail, continue-state effects must survive loop exit, and pushing a
+// writable container must propagate its backing provenance.
+let rc_garr: []str = mkslice(str, 1)
+
+let rc_garr2: []str = mkslice(str, 1)
+
+fn retlocal() -> str {
+    i := 0
+    for i < 3 {
+        s := itoa(i)
+        if len(s) > 0 {
+            return s
+        }
+        i = i + 1
+    }
+    return "none"
+}
+
+fn continue_helper(flag: bool) {
+    a := mkslice(str, 1)
+    more := true
+    for more {
+        if flag {
+            a = rc_garr
+            more = false
+            continue
+        }
+        a = mkslice(str, 1)
+        more = false
+    }
+    a[0] = itoa(7)
+}
+
+fn continue_caller() {
+    i := 0
+    for i < 2 {
+        continue_helper(true)
+        i = i + 1
+    }
+}
+
+fn push_save() {
+    views := mkslice([]str, 0)
+    views = push(views, rc_garr2)
+    views[0][0] = itoa(7)
+}
+
+fn push_caller() {
+    i := 0
+    for i < 2 {
+        push_save()
+        i = i + 1
+    }
+}
+
+// return of a bare loop-local must not hide behind the scalar
+// exemption when the local shadows an outer scalar binding: verdict-time
+// env resolution sees the outer int, but the returned identity is the
+// loop-local str header into the iteration arena.
+let rc_sh: int = 0
+
+fn retshadow() -> str {
+    i := 0
+    for i < 3 {
+        rc_sh := "v" + itoa(i)
+        if len(rc_sh) > 0 {
+            return rc_sh
+        }
+        i = i + 1
+    }
+    return "none"
+}
+
+// a loop nested in an expression position (match block arm in a defer
+// operand) must still be reached by the post-fixpoint clearing
+// sweeps: nm_work's file-scope write is unknown when the loop's verdict
+// first computes, so only the sweep can clear it. (A `let` initializer
+// is no longer available here — void bindings are diagnostics.)
+fn nestedmatch(c: int) {
+    defer match c {
+        1 => {
+            i := 0
+            for i < 3 {
+                nm_work()
+                i = i + 1
+            }
+        }
+        _ => {
+            println("z")
+        }
+    }
+}
+
+fn nm_work() {
+    rc_garr[0] = itoa(1)
+}
+
+enum ROpt { RV(str), RN, }
+
+fn retmatch() -> str {
+    i := 0
+    for i < 3 {
+        e := ROpt.RV("m" + itoa(i))
+        return match e {
+            ROpt.RV(y) => y
+            _ => "none"
+        }
+    }
+    return "none"
+}
+
+fn main() {
+    println(retlocal())
+    continue_caller()
+    push_caller()
+    println(retshadow())
+    nestedmatch(1)
+    println(retmatch())
+}

@@ -1,0 +1,23 @@
+package main
+
+enum E { A([]str), B, }
+
+fn put(p: []str, v: str) {
+    p[0] = v
+}
+
+fn work(e: E) {
+    i := 0
+    for i < 2 {
+        match e {
+            E.A(xs) => {
+                put(xs, "x" + itoa(i))
+            }
+            _ => {
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn main() {}

@@ -1,0 +1,28 @@
+package main
+
+// Return-drain ordering regression: U owns the channel, while the
+// worker belongs to parent scope S. The return can join U immediately,
+// but must close U's channel before joining S; otherwise S waits for
+// the worker while the worker waits for a channel teardown that would
+// only run after the join.
+struct Kick { x: int }
+
+fn waitkick(ch: chan own Kick) {
+    recv(ch)
+}
+
+fn retscopechan() -> int {
+    scope {
+        outer := curscope()
+        scope {
+            ch := smkchan(Kick, 0, curscope())
+            goin(outer, waitkick(ch))
+            return 7
+        }
+    }
+    return 0
+}
+
+fn main() {
+    println(itoa(retscopechan()))
+}

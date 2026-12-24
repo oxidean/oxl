@@ -21,11 +21,18 @@ import "std/time"
 // method can never suspend, which is why the park lives in gui.oxl.
 extern fn rt_str_free(s: str)
 
+extern fn rt_str_scope(s: str) -> str
+
 // ---- recorded protocol log ----
 struct LE { what: str, h: int, arg: int, next: own LE }
 
 // ---- prop store: (h, id) -> PropVal ----
 struct PE { h: int, id: int, v: gui.PropVal, next: own PE }
+
+// own-heap copies of every text backing the store has interned. They
+// stay allocated until backend reset so a read copy can never dangle
+// when a later set_prop overwrites the entry it came from.
+struct MS { s: str, next: own MS }
 
 // ---- live handle set ----
 struct AE { h: int, next: own AE }
@@ -40,6 +47,13 @@ let g_mu: shared = nil
 let g_log: own LE = nil
 
 let g_props: own PE = nil
+
+let g_pstrs: own MS = nil
+
+// recycled MS nodes — `own` handles cannot cross the rt_free FFI
+// boundary in v0, so reset recycles nodes instead of leaking one per
+// interned string on every backend generation
+let g_pstrfree: own MS = nil
 
 let g_alive: own AE = nil
 
@@ -59,6 +73,7 @@ fn backend() -> Mock {
     m := Mock{mu: sync.mutex(), stopf: mkshared(0), hnext: mkshared(0), wakech: mkchan()}
     g_mu = m.mu
     g_log = nil
+    free_prop_strs()
     g_props = nil
     g_alive = nil
     g_script = nil
@@ -124,11 +139,57 @@ fn al_del(h: int) {
     g_alive = out
 }
 
+fn prop_intern(t: str) -> str {
+    c := gui.str_own(t)
+    n := g_pstrfree
+    if n == nil {
+        n = new(MS)
+    } else {
+        g_pstrfree = n.next
+    }
+    n.s = c
+    n.next = g_pstrs
+    g_pstrs = n
+    return c
+}
+
+fn free_prop_strs() {
+    l := g_pstrs
+    for l != nil {
+        n := l.next
+        rt_str_free(l.s)
+        l.s = ""
+        l.next = g_pstrfree
+        g_pstrfree = l
+        l = n
+    }
+    g_pstrs = nil
+}
+
+// the store outlives any poster's scope, so text payloads get their
+// own heap backing rather than naming whatever storage the parameter
+// copy arrived with (the core mailbox already interns too — this copy
+// makes the mock's retention correct independently of that contract)
+fn prop_copy(v: gui.PropVal) -> gui.PropVal {
+    match v {
+        gui.PropVal.Text(t) => {
+            return gui.PropVal.Text(prop_intern(t))
+        }
+        gui.PropVal.Flag(f) => {
+            return gui.PropVal.Flag(f)
+        }
+        gui.PropVal.Num(n) => {
+            return gui.PropVal.Num(n)
+        }
+    }
+}
+
 fn prop_put(h: int, id: int, v: gui.PropVal) {
+    cv := prop_copy(v)
     l := g_props
     for l != nil {
         if l.h == h && l.id == id {
-            l.v = v
+            l.v = cv
             return
         }
         l = l.next
@@ -136,7 +197,7 @@ fn prop_put(h: int, id: int, v: gui.PropVal) {
     e := new(PE)
     e.h = h
     e.id = id
-    e.v = v
+    e.v = cv
     e.next = g_props
     g_props = e
 }
@@ -640,7 +701,7 @@ fn (m Mock) text_of(h: int, id: int) -> [str, err] {
     }
     match v {
         gui.PropVal.Text(t) => {
-            return t, nil
+            return rt_str_scope(t), nil
         }
         gui.PropVal.Flag(f) => {
             return "", errors.new("mock: not text")

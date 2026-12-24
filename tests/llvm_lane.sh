@@ -30,6 +30,16 @@ if command -v clang >/dev/null 2>&1; then
     }
     grep -q "llvm_abi_check ok" <<<"$out" || { echo "FAIL llvm abi: $out"; exit 1; }
     echo "  llvm abi: ok"
+    # loop-scope emission has a deliberate LLVM-lane gate too: the IR
+    # must call the iteration boundary when enabled and omit even the
+    # declaration under the kill-switch.
+    "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-llvm$EXE" --target llvm --emit-llvm >/dev/null 2>&1 || { echo "FAIL llvm lscope emit build"; exit 1; }
+    grep -q 'call void @rt_scope_enter_iter' "$scratch/lscope-llvm$EXE.ll" || { echo "FAIL llvm lscope: missing enter_iter"; exit 1; }
+    OXL_NO_IMPLICIT_SCOPE=1 "$OXL" build tests/lscope_runtime.oxl -o "$scratch/lscope-llvm-no$EXE" --target llvm --emit-llvm >/dev/null 2>&1 || { echo "FAIL llvm lscope kill-switch build"; exit 1; }
+    if grep -q 'rt_scope_enter_iter' "$scratch/lscope-llvm-no$EXE.ll"; then
+        echo "FAIL llvm lscope kill-switch: enter_iter still emitted"; exit 1
+    fi
+    echo "  llvm lscope emission: ok"
 else
     echo "  clang not found — skipping llvm abi probe"
 fi
@@ -38,7 +48,7 @@ fi
 # + clang) and L3 (driver --target llvm) gates — add a conformance
 # file once and both lanes pick it up; a missing marker case is a
 # suite bug, not a silent pass
-LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type shadow_callee shadow_probe"
+LLVM_FIXTURES="conc_ping conc_scale select select_fair chan_own chanbuf chanbuf_close scope_exit orphan_join defer_order pairfwd susp_closure zero_str match methods fnval d5_qual stdmods_test susp_ownarg spawn_forms spawn_extern recv_narrow select_shadow susp_guard iface_susp iface_susp_shim iface_susp_pair iface_susp_nested iface_susp_rewrap iface_susp_prop iface_susp_convdest iface_susp_cancel iface_susp_ownarg vtab_fn closure_mcall closure_fnfield closure_shadow shadow_type shadow_callee shadow_probe lscope_retscopechan framesusp"
 llvm_fixture_marker() {
     case "$1" in
         conc_ping)      marker='bounces=' ;;
@@ -81,7 +91,16 @@ llvm_fixture_marker() {
         iface_susp_cancel)  marker='iface susp cancel ok' ;;
         iface_susp_ownarg)  marker='iface susp ownarg ok' ;;
         vtab_fn)            marker='vtab fn ok' ;;
+        lscope_retscopechan) marker='^7$' ;;
+        framesusp)      marker='^17$' ;;
         *)                  marker='' ;;
+    esac
+}
+
+llvm_fixture_src() {
+    case "$1" in
+        framesusp) printf '%s' 'tests/testdata/lscope/framesusp.oxl' ;;
+        *)         printf '%s' "tests/$1.oxl" ;;
     esac
 }
 
@@ -102,7 +121,7 @@ if command -v clang >/dev/null 2>&1; then
         local f="$1" marker out
         llvm_fixture_marker "$f"
         [ -n "$marker" ] || { echo "FAIL llvm lane $f: no marker in the shared table"; return 1; }
-        "$CGENEXE" --emit llvm "tests/$f.oxl" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
+        "$CGENEXE" --emit llvm "$(llvm_fixture_src "$f")" > "$scratch/$f.ll" || { echo "FAIL llvm lane $f: emit"; return 1; }
         clang -O0 -Iruntime "$scratch/$f.ll" runtime/rt.c $llibs -o "$scratch/$f$EXE" || { echo "FAIL llvm lane $f: cc"; return 1; }
         out=$(with_timeout 60 "$scratch/$f$EXE" 2>&1) || { echo "FAIL llvm lane $f: $out"; return 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL llvm lane $f marker '$marker': $out"; return 1; }
@@ -157,7 +176,7 @@ if command -v clang >/dev/null 2>&1; then
         local f="$1" marker out
         llvm_fixture_marker "$f"
         [ -n "$marker" ] || { echo "FAIL llvm l3 $f: no marker in the shared table"; return 1; }
-        out=$(with_timeout 180 "$OXL" run --target llvm "tests/$f.oxl" 2>&1) || { echo "FAIL llvm l3 $f: $out"; return 1; }
+        out=$(with_timeout 180 "$OXL" run --target llvm "$(llvm_fixture_src "$f")" 2>&1) || { echo "FAIL llvm l3 $f: $out"; return 1; }
         grep -q "$marker" <<<"$out" || { echo "FAIL llvm l3 $f marker '$marker': $out"; return 1; }
         echo "  llvm l3 run: $f ok"
     }

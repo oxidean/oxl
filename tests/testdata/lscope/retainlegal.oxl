@@ -1,0 +1,73 @@
+package main
+
+struct Entry { text: str, count: int }
+
+struct Session { ver: int, c_hs: []byte }
+
+struct Conn { s: own Session }
+
+struct PktBox { tag: int, data: []byte }
+
+struct Holder { items: []str, text: str }
+
+let saved_static: str = ""
+
+let gn_static: int = 0
+
+let entries: []Entry = mkslice(Entry, 1)
+
+let V13 = 772
+
+let PKT_TAG = 1
+
+let saved_match: str = ""
+
+let garr_legal: []str = mkslice(str, 1)
+
+fn save_static(v: str) {
+    saved_static = itoa(len(v))
+    gn_static = len(v)
+}
+
+fn save_entry(n: int) {
+    entries[0] = Entry{text: "static", count: n}
+}
+
+fn heapbox_store(c: mut Conn, p: []byte) {
+    s := c.s
+    s.ver = V13
+    s.c_hs = p
+}
+
+fn parse_pkt(d: []byte) -> PktBox {
+    z := PktBox{tag: PKT_TAG, data: nil}
+    z.data = d[0:len(d)]
+    return z
+}
+
+fn pick_independent(n: int) {
+    out := match n {
+        1 => "one"
+        _ => "static"
+    }
+    saved_match = out
+}
+
+fn save_localfield(s: str) {
+    h := Holder{items: garr_legal, text: "fixed"}
+    h.text = s
+}
+
+fn save_overwrite(v: str) {
+    q := v
+    q = "fixed"
+    saved_static = q
+}
+
+fn main() {
+    save_static("x")
+    save_entry(1)
+    pick_independent(1)
+    save_localfield("x")
+    save_overwrite("x")
+}

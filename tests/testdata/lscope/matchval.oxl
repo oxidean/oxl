@@ -1,0 +1,19 @@
+package main
+
+fn f(n: int) -> str {
+    out := ""
+    i := 0
+    for i < n {
+        s := itoa(i) + "x"
+        out = match i {
+            1 => s
+            _ => out
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn main() {
+    println(f(5))
+}

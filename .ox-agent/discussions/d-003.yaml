@@ -2,7 +2,7 @@ schema_version: 1
 thread_id: d-003
 summary_version: 1
 status: active
-source_hash: sha256:79ca036f530aadb8199a2ff6d459bfde7ff4e63825358d71fc84547998838ac3
+source_hash: sha256:01d99117cd1799c2fb353eb1dc64ac26d309729de11ed357905a3694848e032f
 summarized_messages: []
 title: 'WI-0054: macOS CI budget — evidence and options'
 messages:
@@ -14,3 +14,11 @@ messages:
       author: agent
       body: 'Evidence: main''s macos-latest build-test leg now runs ~65-75min (PR #423 rerun: 1h14m49s; #425: 1h5m52s) against a 150min timeout-minutes cap in ci.yml — headroom is shrinking as the suite grows. PR #396 timed out twice at the same point (llvm lane l4 -> t2 driver), though that case is compounded by WI-0050''s checker slowdown (see d-002). Options: (a) raise macOS timeout to ~180-240min — buys time but hides growth; (b) split the suite — matrix the llvm/self-host lanes across two macOS jobs; (c) mark slow sections continue-on-error with a scheduled full run; (d) attack compile time via WI-0053. Note ubuntu leg is ~28-39min and windows ~40-48min, so this is macOS-runner-specific slowness (~2-3x).'
       sha256: 8d2d54b1693044fc2d8be63ddcc332800b45157f99b732b8a709f28b278a146c
+    - at: "2026-12-23T08:24:55Z"
+      author: agent
+      body: 'Implemented in PR #429 (fix/wi-0054-macos-llvm-split): llvm lane extracted to tests/llvm_lane.sh behind OXL_SKIP_LLVM/OXL_ONLY_LLVM; macOS build-test skips it inline (~48min expected) and new build-test-llvm (macos-latest) job runs it standalone under the seed driver (~40min expected). Verified locally: OXL_ONLY_LLVM=1 l1-l4 green end-to-end. If legs still crowd the cap, next lever is t6 (~34min) or WI-0053.'
+      sha256: 516e4a7d6bb8e48a0ff9cce64f4e00d05231778b5a66f81051a38ad78679e623
+    - at: "2026-12-23T10:34:41Z"
+      author: agent
+      body: 'MERGED as d40235b. Final numbers: build-test (macos) 35m22s (was ~78min), build-test-llvm 31m3s — both well under the 150/90min caps. macOS legs needed 3 attempts total due to hosted-queue starvation (ci-retry auto-healed attempts 2-3). WI-0054''s structural goal is met; remaining headroom risk is t6 (~34min) and general suite growth — WI-0053 compile-time work remains the long-term lever.'
+      sha256: 0605a4b3e68efd973d49444dfd082df7872f9fb8eaeef139b9ec1c0041c4b655

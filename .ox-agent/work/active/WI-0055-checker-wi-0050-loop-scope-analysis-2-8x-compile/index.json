@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "WI-0055",
+  "title": "checker: WI-0050 loop-scope analysis ~2.8x compile-time regression on main",
+  "state": "intake",
+  "profile": "normal",
+  "current_stage": "intake",
+  "created_at": "2026-12-24T19:05:37Z"
+}

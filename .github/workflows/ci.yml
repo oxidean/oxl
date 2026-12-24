@@ -94,7 +94,31 @@ jobs:
           # worth of headroom keeps the par'd compile batches off the
           # ceiling; macOS/Windows keep nproc.
           OXL_PAR: ${{ runner.os == 'Linux' && '3' || '' }}
+          # WI-0054: the llvm lane is ~30min of the macOS leg — split
+          # into build-test-llvm below so the legs run in parallel.
+          # ubuntu/windows keep the lane inline (well under their caps).
+          OXL_SKIP_LLVM: ${{ runner.os == 'macOS' && '1' || '' }}
         run: bash tests/run.sh "$PWD/target/oxl${{ runner.os == 'Windows' && '.exe' || '' }}"
+
+  # WI-0054: macOS-only llvm lane leg — same coverage as the inline
+  # lane on the other OSes, run under the stage-0 seed driver (the
+  # lane validates the LLVM backend, identical between seed and self;
+  # the self-built coverage still runs inline on ubuntu/windows).
+  build-test-llvm:
+    if: github.event.action != 'edited' || github.event.changes.base
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: build stage-0 seed
+        run: bash scripts/stage0.sh
+      - name: llvm lane
+        shell: bash
+        env:
+          OXL_ONLY_LLVM: "1"
+        run: bash tests/run.sh "$PWD/target/oxl"
 
   # WI-0045 C7: the native lane's .o emit must be byte-identical
   # across hosts — the encoder writes fixed x86-64 ELF whatever the

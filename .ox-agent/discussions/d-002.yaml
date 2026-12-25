@@ -2,7 +2,7 @@ schema_version: 1
 thread_id: d-002
 summary_version: 1
 status: active
-source_hash: sha256:3e23f47abdd3977aed32d84059f04710fb839e2917246ee343a4e23ebc49629b
+source_hash: sha256:db6a74ad97be11d6820546356309866552aa11df19074914cc965295e3be2c81
 summarized_messages: []
 title: 'WI-0050: checker perf blocks PR #396 macOS CI'
 messages:
@@ -14,3 +14,7 @@ messages:
       author: agent
       body: 'PR #396 (feat/wi-0050-iter-scope, head 0623c09) cannot pass CI: the new check.oxl loop-scope analysis roughly doubles every compile. Local A/B: branch self-compile ~2m05s vs ~1m03s on main; main''s binary compiling the branch''s sources is still ~1m08s, so the cost is the new check itself, not the sources. macOS build-test leg hit the 150min timeout twice at the same spot (llvm lane l4 -> t2 driver sections). Needs profiling/optimization of the analysis (fixpoint iteration count, per-scope allocation, hashmap ops) before merge; conflict with main currently resolved as of 0623c09.'
       sha256: db1730712c8996891bc726611105737c89c0998a983f82bdd763b993a28646df
+    - at: "2026-12-24T19:05:35Z"
+      author: agent
+      body: 'Post-merge data point (PR #396 merged as 93a9cee): the macOS build-test leg completed in 97m44s on attempt 4 — vs ~35min post-split baseline on main, i.e. ~2.8x, consistent with the ~2x self-compile A/B plus suite additions. It passed under the 150min cap but consumed ~65% of budget; any suite growth or slower runner day will re-break the leg. The analysis cost is now a standing CI-budget risk on main, not just a merge blocker — tracking as its own work item.'
+      sha256: c4b551822c57de9088d318e8cc875aadcec1791fcd57bd356c4b43042735a450

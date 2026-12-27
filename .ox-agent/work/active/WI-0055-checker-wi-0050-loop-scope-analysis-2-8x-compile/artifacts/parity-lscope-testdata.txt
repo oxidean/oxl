@@ -1,0 +1,111 @@
+lscope tests/testdata/lscope/globalinitprobe.oxl  @-1 verdict=bail global initializer facts unavailable
+lscope tests/testdata/lscope/alias.oxl lwork2 @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/ascallbail.oxl lworka @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/asmatchargbail.oxl lworkam @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/branchrestoreprobe.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/callalias.oxl f @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/callbail.oxl lwork @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/callretpairprobe.oxl helper2 @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/callretprobe.oxl helper @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/channelpubprobe.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/closurebail.oxl main @-1 verdict=bail closure in body
+lscope tests/testdata/lscope/condallocnoalloc.oxl main @-1 verdict=no-alloc no-alloc
+lscope tests/testdata/lscope/condcallprobe.oxl helper @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/curscope.oxl main @-1 verdict=bail callee observes or creates scopes
+lscope tests/testdata/lscope/curscopecallee.oxl main @-1 verdict=bail callee observes or creates scopes
+lscope tests/testdata/lscope/deferbail.oxl main @-1 verdict=bail defer/spawn/go/select in body
+lscope tests/testdata/lscope/enumctorprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/fieldpropprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/framesusp.oxl ldrive @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/globalaliasprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalboxprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalslicealiasprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalsliceargaliasprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalsliceassignprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalsliceparamaliasprobe.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/globalstoreprobes.oxl direct_loop @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalstoreprobes.oxl trans_loop @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/globalstoreprobes.oxl container_loop @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/indexaliasprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/indexfreshprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/indexpropprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/indirectprobe.oxl main @-1 verdict=bail callee effect is opaque
+lscope tests/testdata/lscope/let2closureprobe.oxl l2run @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/loopcarriedprobe.oxl helper @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/loopcarriedprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/matchargbail.oxl lworkm @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/matchcurscope.oxl main @-1 verdict=bail callee observes or creates scopes
+lscope tests/testdata/lscope/matchpayloadprobe.oxl work @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/matchval.oxl f @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/methodsuspprobe.oxl H.run @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/noalloc.oxl main @-1 verdict=no-alloc no-alloc
+lscope tests/testdata/lscope/outerwrite.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/pushglobalprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/pushlocalprobe.oxl main @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/pushparamprobe.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/readcall.oxl main @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/retallocscalar.oxl findlen @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/retarena.oxl finda @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/retcall.oxl early @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/retcarryprobes.oxl retlocal @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/retcarryprobes.oxl continue_helper @548 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/retcarryprobes.oxl continue_caller @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/retcarryprobes.oxl push_caller @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/retcarryprobes.oxl retshadow @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/retcarryprobes.oxl nestedmatch @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/retcarryprobes.oxl retmatch @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/retouterbail.oxl lworkr @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/retscalar.oxl finds @-1 verdict=no-alloc no-alloc
+lscope tests/testdata/lscope/retscanafter.oxl scanafter @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/rootlessprobes.oxl projection_loop @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/rootlessprobes.oxl push_loop @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/rootlessprobes.oxl store_loop @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/sarmclosureprobe.oxl scrun @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/sarmclosureprobe.oxl scrun @-1 verdict=bail callee may write file-scope or caller storage
+lscope tests/testdata/lscope/selfshadowprobe.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/sendpubdirectprobe.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/spawnowner.oxl main @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/spawnpubprobe.oxl main @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/susptargetprobe.oxl work @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/viewalias.oxl main @-1 verdict=bail outer aggregate write
+lscope tests/testdata/lscope/wrap.oxl main @-1 verdict=wrap wrap
+lscope tests/testdata/lscope/writepathprobe.oxl main @-1 verdict=bail outer aggregate write
+error [type] expected `str`, found `[]str`
+error [type] `[]` on `str` — not a slice
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [type] `[]` on `mut Box` — not a slice
+error [type] expected `mut Box`, found `[]str`
+error [type] `[]` on `mut Box` — not a slice
+error [type] expected `mut Box`, found `[]str`
+error [type] expected `[]str`, found `mut Box`
+error [type] expected `mut Box`, found `[]str`
+error [type] `[]` on `mut Box` — not a slice
+error [check] undefined `x`
+error [check] `save` takes 0 args, got 1
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [type] expected `[]str`, found `int`
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [check] `helper` takes 1 args, got 0
+error [check] assignment to `a` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [check] assignment to `saved` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [check] assignment to `saved` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [check] assignment to `gsbox` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [check] assignment to `gb` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [check] assignment to `saved_match` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [type] `Holder` has no field `text`
+error [type] `Holder` has no field `text`
+error [check] assignment to `saved_static` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [type] `Holder` has no field `text`
+error [check] assignment to `h` stores parameter-derived data in file-scope storage — arena values die with their scope; clone or pass `own` data instead
+error [check] undefined `s`
+error [check] `worker` takes 0 args, got 1
+error [check] `spawner` takes 0 args, got 1
+error [check] `work` takes 1 args, got 0
+error [type] `.items` on non-struct `[]str`
+error [type] expected `[]str`, found `Holder`

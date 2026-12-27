@@ -1,0 +1,12 @@
+schema_version: 1
+request_id: IN-0025
+work_item_id: WI-0054
+kind: approval
+question: 'WI-0054 (macOS CI budget / llvm lane split) shipped via PRs #429 and #432. Approve transition shipping -> shipped?'
+action:
+    type: transition
+    work_item_id: WI-0054
+    target: shipped
+status: pending
+created_by: cli
+created_at: "2026-12-27T12:24:03Z"

@@ -344,6 +344,15 @@ struct IEnt { n: str, ops: own SList, methods: own IMList }
 // of name lists, parallel to the scope stack
 struct LL { names: own SList, next: own LL }
 
+// writable-storage effect provenance entries — "name" + bits in
+// struct form so snapshots clone as one slice alloc and reads/writes
+// skip the "name|bits" string parse entirely
+struct EBit { n: str, b: int }
+
+// epr snapshots parallel the scope stack like LL, but carry []EBit
+// per scope (Scope.epr's live form)
+struct ELL { ents: []EBit, next: own ELL }
+
 // select/match arm end-states awaiting the fall-through merge
 struct ArmSt { mv: own LL, ft: int, next: own ArmSt }
 
@@ -354,7 +363,7 @@ struct BArmSt {
     st: own LL,
     sr: own SalIAS,
     vp: own LL,
-    ep: own LL,
+    ep: own ELL,
     ft: int,
     next: own BArmSt,
 }
@@ -365,7 +374,7 @@ struct SnapL {
     s: own LL,
     sr: own SalIAS,
     vp: own LL,
-    ep: own LL,
+    ep: own ELL,
     next: own SnapL,
 }
 
@@ -449,7 +458,7 @@ struct ClChk {
     next: own ClChk,
 }
 
-struct It { node: own parser.Node, mod: str, file: str }
+struct It { node: own parser.Node, mod: str, file: str, has_for: int } // has_for: body contains a For — gates the post-fixpoint lscope sweeps
 
 struct Scope {
     m: own collections.Map,
@@ -457,7 +466,7 @@ struct Scope {
     ds: own collections.Map,
     borr: own SList, // "name|idx" — bindings holding borrow-carrying values (iface boxes of mut/ref receivers)
     vpr: own SList, // "name|prov" — ref/mut/Value provenance: 1 derives from a param (R1)
-    epr: own SList, // "name|bits" — writable-storage effect provenance: 1 param, 2 global
+    epr: []EBit, // "name" -> bits — writable-storage effect provenance: 1 param, 2 global, 4/8 retention, 16/32 opaque call-result
     gen: int, // scope-instance id — alias edges key on it so a popped+repushed scope can't resurrect stale members
 }
 
@@ -544,6 +553,7 @@ struct Ck {
     vp: int, // Value provenance of the most recently checked expr — 0 none, 1 param-derived, 2 local-derived
     vpt: int, // pending provenance a node helper leaves for expr() to publish as vp
     jsintr: own SList, // "file|lo|name" — call sites resolved to the R1 intrinsics; the --target js gate reads these, not the spelling
+    cur_has_for: int, // set by stmt For arm while checking the current item — recorded on It.has_for for sweep bounding
 }
 
 // E1/LSP index: a use-site record mapping (file, [lo,hi)) to the decl it
@@ -626,7 +636,7 @@ fn env_set(e: mut Env, n: str, t: int, lo: int, hi: int) {
     e.scopes[i].moved = sl_del(e.scopes[i].moved, n)
     e.scopes[i].borr = borr_del(e.scopes[i].borr, n)
     e.scopes[i].vpr = borr_del(e.scopes[i].vpr, n)
-    e.scopes[i].epr = borr_del(e.scopes[i].epr, n)
+    epr_del(e, i, n)
     // binding-site span for hover/goto on locals (E1 port)
     collections.map_set(e.scopes[i].ds, n, lo * 4294967296 + hi)
 }
@@ -838,25 +848,78 @@ fn borr_intern(ck: mut Ck, s: str) -> int {
     return len(ck.borrn) - 1
 }
 
+// "name|payload" entry membership without building "name|" or
+// substr'ing every node — byte-compares n then requires the '|'
+// delimiter. Entries always carry a nonempty payload, so len(e)
+// must exceed nl+1.
+fn ent_match(e: str, n: str) -> int {
+    nl := len(n)
+    if len(e) <= nl + 1 || byteat(e, nl) != 124 {
+        return 0
+    }
+    i := 0
+    for i < nl {
+        if byteat(e, i) != byteat(n, i) {
+            return 0
+        }
+        i = i + 1
+    }
+    return 1
+}
+
 // Scope.borr entries are "name|idx" — idx into ck.borrn
 fn borr_get(l: ref SList, n: str) -> int {
     p := l
-    pre := n + "|"
+    nl := len(n)
     for p != nil {
-        if len(p.v) > len(pre) && substr(p.v, 0, len(pre)) == pre {
-            return atoi(substr(p.v, len(pre), len(p.v)))
+        if ent_match(p.v, n) == 1 {
+            return atoi(substr(p.v, nl + 1, len(p.v)))
         }
         p = p.next
     }
     return -1
 }
 
+// borrowed presence check — lets own-list consumers test membership
+// before deciding whether a rebuild is needed at all
+fn sl_ent_has(l: ref SList, n: str) -> int {
+    p := l
+    for p != nil {
+        if ent_match(p.v, n) == 1 {
+            return 1
+        }
+        p = p.next
+    }
+    return 0
+}
+
+// in-place "name|payload" upsert — updates the matching node's
+// payload or appends at the tail. Entries are set-unique per name,
+// so position carries no meaning; skipping the borr_del+scons
+// rebuild avoids O(entries) allocs per write.
+fn sl_update(l: own SList, n: str, payload: str) -> own SList {
+    if l == nil {
+        return scons(payload, nil)
+    }
+    if ent_match(l.v, n) == 1 {
+        l.v = payload
+        return l
+    }
+    l.next = sl_update(l.next, n, payload)
+    return l
+}
+
 fn borr_del(l: own SList, n: str) -> own SList {
-    pre := n + "|"
+    // absent-name fast path: env_set runs this on every (re)bind for
+    // names that usually carry no entry — rebuilding the list anyway
+    // allocated O(entries) nodes for a no-op delete
+    if sl_ent_has(l, n) == 0 {
+        return l
+    }
     let out: own SList = nil
     p := l
     for p != nil {
-        if !(len(p.v) > len(pre) && substr(p.v, 0, len(pre)) == pre) {
+        if ent_match(p.v, n) != 1 {
             c := new(SList)
             c.v = p.v
             c.next = out
@@ -880,8 +943,7 @@ fn env_taint_set(e: mut Env, n: str, idx: int) {
     if i < 0 {
         return
     }
-    e.scopes[i].borr = borr_del(e.scopes[i].borr, n)
-    e.scopes[i].borr = scons(n + "|" + itoa(idx), e.scopes[i].borr)
+    e.scopes[i].borr = sl_update(e.scopes[i].borr, n, n + "|" + itoa(idx))
 }
 
 fn env_taint_clear(e: mut Env, n: str) {
@@ -991,8 +1053,7 @@ fn env_vprov_set(e: mut Env, n: str, p: int) {
     if i < 0 {
         return
     }
-    e.scopes[i].vpr = borr_del(e.scopes[i].vpr, n)
-    e.scopes[i].vpr = scons(n + "|" + itoa(p), e.scopes[i].vpr)
+    e.scopes[i].vpr = sl_update(e.scopes[i].vpr, n, n + "|" + itoa(p))
 }
 
 // writable-storage effect provenance uses the same "name|bits" shape:
@@ -1010,7 +1071,7 @@ fn env_effprov(e: ref Env, n: str) -> int {
     if i < 0 {
         return 0
     }
-    p := borr_get(e.scopes[i].epr, n)
+    p := epr_get(e.scopes[i].epr, n)
     if p < 0 {
         return 0
     }
@@ -1022,20 +1083,88 @@ fn env_effprov_set(e: mut Env, n: str, p: int) {
     if i < 0 {
         return
     }
-    e.scopes[i].epr = borr_del(e.scopes[i].epr, n)
+    ents := e.scopes[i].epr
+    j := 0
+    for j < len(ents) {
+        if ents[j].n == n {
+            if p == 0 {
+                e.scopes[i].epr = epr_del_idx(ents, j)
+            } else {
+                e.scopes[i].epr[j].b = p
+            }
+            return
+        }
+        j = j + 1
+    }
     if p != 0 {
-        e.scopes[i].epr = scons(n + "|" + itoa(p), e.scopes[i].epr)
+        e.scopes[i].epr = push(ents, EBit{n: n, b: p})
+    }
+}
+
+// epr slice ops — Scope.epr is []EBit so a snapshot clones one slice
+// per scope instead of one list node per entry, and reads/writes skip
+// the "name|bits" string round-trip entirely
+fn epr_get(ents: []EBit, n: str) -> int {
+    i := 0
+    for i < len(ents) {
+        if ents[i].n == n {
+            return ents[i].b
+        }
+        i = i + 1
+    }
+    return -1
+}
+
+fn epr_clone(ents: []EBit) -> []EBit {
+    if len(ents) == 0 {
+        // nil, not ents — an empty slice can still carry spare
+        // capacity (epr_union's r[0:0]), and sharing that backing
+        // lets a later push on one owner clobber the other's entries
+        return nil
+    }
+    r := mkslice(EBit, len(ents))
+    i := 0
+    for i < len(ents) {
+        r[i] = ents[i]
+        i = i + 1
+    }
+    return r
+}
+
+fn epr_del_idx(ents: []EBit, j: int) -> []EBit {
+    r := mkslice(EBit, 0)
+    i := 0
+    for i < len(ents) {
+        if i != j {
+            r = push(r, ents[i])
+        }
+        i = i + 1
+    }
+    return r
+}
+
+// clear every entry for n in scope i — no-op when absent, which is
+// the common case on (re)binds
+fn epr_del(e: mut Env, i: int, n: str) {
+    ents := e.scopes[i].epr
+    j := 0
+    for j < len(ents) {
+        if ents[j].n == n {
+            e.scopes[i].epr = epr_del_idx(ents, j)
+            return
+        }
+        j = j + 1
     }
 }
 
 // effect-provenance snapshots for loop fixed-point iteration. Unlike
 // vpr this is a may-analysis: bits union across every reachable backedge.
-fn epr_save(e: ref Env) -> own LL {
-    let out: own LL = nil
+fn epr_save(e: ref Env) -> own ELL {
+    let out: own ELL = nil
     i := len(e.scopes) - 1
     for i >= 0 {
-        c := new(LL)
-        c.names = sl_clone(e.scopes[i].epr)
+        c := new(ELL)
+        c.ents = epr_clone(e.scopes[i].epr)
         c.next = out
         out = c
         i = i - 1
@@ -1043,70 +1172,94 @@ fn epr_save(e: ref Env) -> own LL {
     return out
 }
 
-fn epr_restore(e: mut Env, s: own LL) {
+fn ell_clone(l: ref ELL) -> own ELL {
+    if l == nil {
+        return nil
+    }
+    c := new(ELL)
+    c.ents = epr_clone(l.ents)
+    c.next = ell_clone(l.next)
+    return c
+}
+
+fn epr_restore(e: mut Env, s: own ELL) {
     i := 0
     for i < len(e.scopes) && s != nil {
-        e.scopes[i].epr = s.names
+        e.scopes[i].epr = s.ents
         s = s.next
         i = i + 1
     }
 }
 
-fn epr_merge_entry(l: ref SList, n: str, bits: int) -> own SList {
-    cur := borr_get(l, n)
-    if cur < 0 {
-        cur = 0
-    }
-    mi := cur | bits
-    pre := n + "|"
-    let out: own SList = nil
-    q := l
-    for q != nil {
-        if !(len(q.v) > len(pre) && substr(q.v, 0, len(pre)) == pre) {
-            out = scons(q.v, out)
-        }
-        q = q.next
-    }
-    if mi == 0 {
-        return out
-    }
-    return scons(n + "|" + itoa(mi), out)
-}
-
-fn epr_union(e: mut Env, other: ref LL) {
+fn epr_union(e: mut Env, other: ref ELL) {
     i := 0
     o := other
     for i < len(e.scopes) && o != nil {
-        l := o.names
-        for l != nil {
-            di := find(l.v, "|")
-            if di >= 0 {
-                e.scopes[i].epr = epr_merge_entry(e.scopes[i].epr, substr(l.v, 0, di), atoi(substr(l.v, di + 1, len(l.v))))
+        if len(o.ents) > 0 {
+            cur := e.scopes[i].epr
+            // merge other's entries into this scope in one rebuild —
+            // bitwise OR on name match, unmatched incoming appended
+            r := mkslice(EBit, len(cur) + len(o.ents))
+            w := 0
+            j := 0
+            for j < len(cur) {
+                b := cur[j].b
+                k := 0
+                for k < len(o.ents) {
+                    if o.ents[k].n == cur[j].n {
+                        b = b | o.ents[k].b
+                    }
+                    k = k + 1
+                }
+                r[w] = EBit{n: cur[j].n, b: b}
+                w = w + 1
+                j = j + 1
             }
-            l = l.next
+            k := 0
+            for k < len(o.ents) {
+                found := 0
+                j2 := 0
+                for j2 < len(cur) {
+                    if cur[j2].n == o.ents[k].n {
+                        found = 1
+                    }
+                    j2 = j2 + 1
+                }
+                if found == 0 {
+                    r[w] = o.ents[k]
+                    w = w + 1
+                }
+                k = k + 1
+            }
+            e.scopes[i].epr = r[0:w]
         }
         o = o.next
         i = i + 1
     }
 }
 
-fn epr_ll_eq(a0: ref LL, b0: ref LL) -> int {
+fn epr_ll_eq(a0: ref ELL, b0: ref ELL) -> int {
     a := a0
     b := b0
     for a != nil && b != nil {
-        l := a.names
-        for l != nil {
-            if !sl_has(b.names, l.v) {
-                return 0
-            }
-            l = l.next
+        // set equality needs equal cardinalities — a length mismatch
+        // settles it without the quadratic member scan
+        if len(a.ents) != len(b.ents) {
+            return 0
         }
-        l = b.names
-        for l != nil {
-            if !sl_has(a.names, l.v) {
+        i := 0
+        for i < len(a.ents) {
+            if epr_get(b.ents, a.ents[i].n) != a.ents[i].b {
                 return 0
             }
-            l = l.next
+            i = i + 1
+        }
+        i = 0
+        for i < len(b.ents) {
+            if epr_get(a.ents, b.ents[i].n) != b.ents[i].b {
+                return 0
+            }
+            i = i + 1
         }
         a = a.next
         b = b.next
@@ -1910,13 +2063,13 @@ fn borr_restore(e: mut Env, s: own LL) {
 // merge `name|idx` into one scope's borr list — branch/select joins keep
 // every borrow source either side carried, not just the first name seen
 fn borr_merge_entry(ck: mut Ck, l: ref SList, n: str, idx: int) -> own SList {
-    pre := n + "|"
+    nl := len(n)
     mi := idx
     found := 0
     p := l
     for p != nil {
-        if len(p.v) > len(pre) && substr(p.v, 0, len(pre)) == pre {
-            old := atoi(substr(p.v, len(pre), len(p.v)))
+        if ent_match(p.v, n) == 1 {
+            old := atoi(substr(p.v, nl + 1, len(p.v)))
             mi = taint_merge(ck, old, idx)
             found = 1
         }
@@ -1925,7 +2078,7 @@ fn borr_merge_entry(ck: mut Ck, l: ref SList, n: str, idx: int) -> own SList {
     let out: own SList = nil
     p = l
     for p != nil {
-        if !(len(p.v) > len(pre) && substr(p.v, 0, len(pre)) == pre) {
+        if ent_match(p.v, n) != 1 {
             out = scons(p.v, out)
         }
         p = p.next
@@ -2006,11 +2159,10 @@ fn vpr_merge_entry(l: ref SList, n: str, p: int) -> own SList {
         cur = 0
     }
     mi := vpr_merge_p(cur, p)
-    pre := n + "|"
     let out: own SList = nil
     q := l
     for q != nil {
-        if !(len(q.v) > len(pre) && substr(q.v, 0, len(pre)) == pre) {
+        if ent_match(q.v, n) != 1 {
             out = scons(q.v, out)
         }
         q = q.next
@@ -2046,8 +2198,7 @@ fn vpr_union(e: mut Env, other: ref LL) {
             l2 = l2.next
         }
         for dn != nil {
-            e.scopes[i].vpr = borr_del(e.scopes[i].vpr, dn.v)
-            e.scopes[i].vpr = scons(dn.v + "|2", e.scopes[i].vpr)
+            e.scopes[i].vpr = sl_update(e.scopes[i].vpr, dn.v, dn.v + "|2")
             dn = dn.next
         }
         o = o.next
@@ -2170,13 +2321,12 @@ fn env_taint_merge(ck: mut Ck, e: mut Env, n: str, idx: int) {
     if i < 0 {
         return
     }
-    pre := n + "|"
+    nl := len(n)
     l := e.scopes[i].borr
     for l != nil {
-        if len(l.v) > len(pre) && substr(l.v, 0, len(pre)) == pre {
-            old := atoi(substr(l.v, len(pre), len(l.v)))
-            e.scopes[i].borr = borr_del(e.scopes[i].borr, n)
-            e.scopes[i].borr = scons(n + "|" + itoa(taint_merge(ck, old, idx)), e.scopes[i].borr)
+        if ent_match(l.v, n) == 1 {
+            old := atoi(substr(l.v, nl + 1, len(l.v)))
+            e.scopes[i].borr = sl_update(e.scopes[i].borr, n, n + "|" + itoa(taint_merge(ck, old, idx)))
             return
         }
         l = l.next
@@ -5986,7 +6136,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
         moved_restore(env, ll_clone(pre))
         borr_restore(env, ll_clone(bpre))
         vpr_restore(env, ll_clone(vpre))
-        epr_restore(env, ll_clone(epre))
+        epr_restore(env, ell_clone(epre))
         sal_release(ck, ck.srep)
         ck.srep = sal_clone(ck, spre)
         match a.v {
@@ -6120,7 +6270,7 @@ fn match_expr(ck: mut Ck, scrut: ref parser.Node, arms: ref parser.NList, env: m
     // the join the pre-state stands (the match diverged anyway)
     if varm != nil {
         vpr_restore(env, ll_clone(varm.vp))
-        epr_restore(env, ll_clone(varm.ep))
+        epr_restore(env, ell_clone(varm.ep))
         varm = varm.next
         for varm != nil {
             vpr_union(env, varm.vp)
@@ -7521,8 +7671,24 @@ fn may_hold_arena_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> in
 }
 
 fn may_hold_arena(ck: ref Ck, t: int) -> int {
-    memo := collections.map_new()
-    return may_hold_arena_d(ck, t, 0, memo)
+    if t < 0 || t >= len(ck.tyv) {
+        return 1
+    }
+    k := ck.tyv[t].k
+    // only aggregates recurse — every other kind is answered by
+    // may_hold_arena_r without touching the memo, so skip the map
+    // alloc for the common scalar/handle cases
+    if k == k_own() || k == k_ref() || k == k_mut() || k == k_struct() || k == k_enum() {
+        memo := collections.map_new()
+        return may_hold_arena_d(ck, t, 0, memo)
+    }
+    if k == k_chan() {
+        return 0
+    }
+    if k == k_str() || k == k_slice() || k == k_iface() || k == k_fn() || k == k_shared() || k == k_err() || k == k_var() || k == k_unk() || k == k_cstr() || k == k_scope() {
+        return 1
+    }
+    return 0
 }
 
 // names bound anywhere inside `n` — the loop-local set of the verdict
@@ -9436,11 +9602,11 @@ fn lscope_ceff_bad(ck: mut Ck, caller: str, file: str, f: ref parser.Node) -> in
         return 1
     }
     key := ceff_key(caller, file, f)
-    if !collections.map_has(ck.ceffm, key) {
+    [ci, cerr] = collections.map_get(ck.ceffm, key)
+    if cerr != nil {
         return 0
     }
-    [ci, cerr] = collections.map_get(ck.ceffm, key)
-    if cerr != nil || ci < 0 || ci >= len(ck.ceffv) {
+    if ci < 0 || ci >= len(ck.ceffv) {
         ck.lswhy = 4
         return 1
     }
@@ -10465,7 +10631,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             assignable(ck, t_bool(ck), t)
             head := ll_clone(bpre)
             vhead := ll_clone(vpre)
-            ephead := ll_clone(epre)
+            ephead := ell_clone(epre)
             // a diverging body-end state isn't a path to the next head
             bft := node_ft(body)
             sold := ck.srep
@@ -10477,12 +10643,12 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             let lp: own LoopSt = nil
             let post: own LL = nil
             let vpost: own LL = nil
-            let epost: own LL = nil
+            let epost: own ELL = nil
             for iter < lim {
                 if iter > 0 {
                     borr_restore(env, ll_clone(head))
                     vpr_restore(env, ll_clone(vhead))
-                    epr_restore(env, ll_clone(ephead))
+                    epr_restore(env, ell_clone(ephead))
                     moved_restore(env, ll_clone(pre))
                     sal_release(ck, ck.srep)
                     ck.srep = sal_clone(ck, shead)
@@ -10521,7 +10687,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
                 // next-iteration head: previous head + fallthrough + continues
                 borr_restore(env, ll_clone(head))
                 vpr_restore(env, ll_clone(vhead))
-                epr_restore(env, ll_clone(ephead))
+                epr_restore(env, ell_clone(ephead))
                 borr_union(ck, env, post)
                 epr_union(env, epost)
                 if bft {
@@ -10591,7 +10757,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             vpr_restore(env, vhead)
             // false-condition exits come from the converged head, which
             // already unions entry + fallthrough + continue states
-            epr_restore(env, ll_clone(ephead))
+            epr_restore(env, ell_clone(ephead))
             if post != nil {
                 borr_union(ck, env, post)
             }
@@ -10610,6 +10776,7 @@ fn stmt(ck: mut Ck, s: ref parser.Node, env: mut Env) {
             // WI-0050: record the iteration-scope verdict on the body
             // List's head cons — the lanes read it; bail wraps nothing.
             lsv := for_scope_verdict(ck, cond, body, env)
+            ck.cur_has_for = 1
             lkey := 0
             match body {
                 parser.Node.List{items} => {
@@ -10829,9 +10996,6 @@ fn add_edge(ck: mut Ck, callee: str) {
 // Seeds come from assignment checking; the postpass propagates them
 // over the exact static call edges recorded below.
 fn geff_bits(ck: ref Ck, qn: str) -> int {
-    if !collections.map_has(ck.geff, qn) {
-        return 0
-    }
     [v, e] = collections.map_get(ck.geff, qn)
     if e != nil {
         return 0
@@ -10864,9 +11028,9 @@ fn ceff_add(ck: mut Ck, f: ref parser.Node, qn: str, kind: int, args: int) {
         return
     }
     key := ceff_key(ck.cur_fn, ck.cur_file, f)
-    if collections.map_has(ck.ceffm, key) {
-        [xi, xerr] = collections.map_get(ck.ceffm, key)
-        if xerr == nil && xi >= 0 && xi < len(ck.ceffv) {
+    [xi, xerr] = collections.map_get(ck.ceffm, key)
+    if xerr == nil {
+        if xi >= 0 && xi < len(ck.ceffv) {
             ck.ceffv[xi].args = ck.ceffv[xi].args | args
         }
         return
@@ -10911,11 +11075,23 @@ fn eff_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
     if len(n) == 0 {
         return 0
     }
-    bits := env_effprov(env, n)
-    if is_param_binding(ck, env, n) == 1 || env_vprov(env, n) != 0 {
+    // one scope resolution feeds the epr/vpr reads and the
+    // param/global roots — env_effprov/env_vprov/is_param_binding
+    // each rescanned the scope stack for the same name
+    sc := scope_of(env, n)
+    bits := 0
+    if sc >= 0 {
+        ep := epr_get(env.scopes[sc].epr, n)
+        if ep > 0 {
+            bits = ep
+        }
+    }
+    if sc == 0 || sc > 0 && sl_has(ck.param_gens, itoa(env.scopes[sc].gen)) {
+        bits = bits | 1
+    } else if sc >= 0 && borr_get(env.scopes[sc].vpr, n) > 0 {
         bits = bits | 1
     }
-    if scope_of(env, n) < 0 && eff_global_name(ck, n) == 1 {
+    if sc < 0 && eff_global_name(ck, n) == 1 {
         bits = bits | 2
     }
     return bits
@@ -11259,8 +11435,20 @@ fn eff_writeback_ty_r(ck: ref Ck, t: int, d: int, memo: mut collections.Map) -> 
 }
 
 fn eff_writeback_ty(ck: ref Ck, t: int) -> int {
-    memo := collections.map_new()
-    return eff_writeback_ty_d(ck, t, 0, memo)
+    if t < 0 || t >= len(ck.tyv) {
+        return 1
+    }
+    k := ck.tyv[t].k
+    // only aggregates recurse — scalar and handle kinds are answered
+    // by eff_writeback_ty_r without touching the memo
+    if k == k_struct() || k == k_enum() {
+        memo := collections.map_new()
+        return eff_writeback_ty_d(ck, t, 0, memo)
+    }
+    if k == k_int() || k == k_bool() || k == k_float() || k == k_byte() || k == k_str() || k == k_cstr() || k == k_fn() || k == k_void() || k == k_err() {
+        return 0
+    }
+    return 1
 }
 
 fn eff_field_prop_scan(ck: mut Ck, env: mut Env, target: ref parser.Node, val: ref parser.Node, vt: int) {
@@ -11366,18 +11554,32 @@ fn eff_ty_field(ck: ref Ck, t: int, name: str) -> int {
 // without making a neighboring static string retention-sensitive.
 fn eff_retention_name_bits(ck: ref Ck, env: ref Env, n: str) -> int {
     bits := 0
-    if is_param_binding(ck, env, n) == 1 {
-        t := env_get(ck, env, n)
+    // one scope resolution feeds the param check, the ty read, and
+    // the shifted epr bits — the helpers each rescanned the stack.
+    // borr_get misses return -1 where env_vprov/env_effprov clamp to
+    // 0, so both reads gate on > 0.
+    sc := scope_of(env, n)
+    if sc == 0 || sc > 0 && sl_has(ck.param_gens, itoa(env.scopes[sc].gen)) {
+        t := -1
+        [tv, te] = collections.map_get(env.scopes[sc].m, n)
+        if te == nil {
+            t = tv
+        }
         if t < 0 || retention_may_hold(ck, t) == 1 {
             bits = bits | 1
         }
     }
-    ep := env_effprov(env, n)
-    if (ep & 4) != 0 {
-        bits = bits | 1
-    }
-    if (ep & 8) != 0 {
-        bits = bits | 2
+    if sc >= 0 {
+        ep := epr_get(env.scopes[sc].epr, n)
+        if ep < 0 {
+            ep = 0
+        }
+        if (ep & 4) != 0 {
+            bits = bits | 1
+        }
+        if (ep & 8) != 0 {
+            bits = bits | 2
+        }
     }
     return bits
 }
@@ -13118,7 +13320,7 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
     for l != nil {
         borr_restore(env, ll_clone(bpre))
         vpr_restore(env, ll_clone(vpre))
-        epr_restore(env, ll_clone(epre))
+        epr_restore(env, ell_clone(epre))
         sal_release(ck, ck.srep)
         ck.srep = sal_clone(ck, spre)
         env_push(env)
@@ -13231,7 +13433,7 @@ fn sel_stmt(ck: mut Ck, arms: ref parser.NList, env: mut Env) {
         if bst.ft == 1 {
             if vseen == 0 {
                 vpr_restore(env, ll_clone(bst.vp))
-                epr_restore(env, ll_clone(bst.ep))
+                epr_restore(env, ell_clone(bst.ep))
                 vseen = 1
             } else {
                 vpr_union(env, bst.vp)
@@ -13864,7 +14066,9 @@ fn check_items(ck: mut Ck, its: []It) {
                     if !ex {
                         ck.cur_mod = its[i].mod
                         ck.cur_file = its[i].file
+                        ck.cur_has_for = 0
                         check_fn(ck, its[i].mod, name, recv, params, body)
+                        its[i].has_for = ck.cur_has_for
                     }
                 }
                 _ => {
@@ -15868,7 +16072,7 @@ fn pfile_items(ck: mut Ck, ld: mut Loader, fpath: str, ast: own parser.Node, ite
             for l != nil {
                 k := nk(l.v)
                 if k != 25 && k != 52 {
-                    ld.items = push(ld.items, It{node: l.v, mod: itemmod, file: fpath})
+                    ld.items = push(ld.items, It{node: l.v, mod: itemmod, file: fpath, has_for: 0})
                 }
                 l = l.next
             }
@@ -16027,6 +16231,7 @@ fn ck_new() -> own Ck {
     ck.loops = nil
     ck.lslog = mkslice(LScopeLog, 0)
     ck.lsnext = 0
+    ck.cur_has_for = 0
     ck.srep = nil
     ck.sgid = 0
     ck.salfree = nil
@@ -16086,7 +16291,10 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
         ck.cur_file = ld.items[si].file
         match ld.items[si].node {
             parser.Node.Fn{ex, body} => {
-                if !ex {
+                // lsc verdicts are only minted on For nodes, which set
+                // has_for — a For-free body gives both sweeps nothing to
+                // clear, so the full-body walk can be skipped outright
+                if !ex && ld.items[si].has_for == 1 {
                     lscope_recheck_susp(ck, body)
                 }
             }
@@ -16109,7 +16317,7 @@ fn check_run_tail(ck: own Ck, ld: own Loader, root_pkg: str, need_main: int) -> 
         ck.cur_file = ld.items[si].file
         match ld.items[si].node {
             parser.Node.Fn{ex, name, recv, body} => {
-                if !ex {
+                if !ex && ld.items[si].has_for == 1 {
                     effqn := fn_qname(ck, ld.items[si].mod, recv, name)
                     lscope_recheck_eff(ck, effqn, ld.items[si].file, body)
                 }

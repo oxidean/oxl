@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "WI-0056",
+  "title": "checker: fail closed when exact loop-effect call-site entries are missing (#413)",
+  "state": "brainstorming",
+  "profile": "normal",
+  "current_stage": "brainstorming",
+  "created_at": "2026-12-27T12:23:38Z",
+  "updated_at": "2026-12-27T12:28:13Z",
+  "git_baseline": "3f8a19af337569b0cda06f087752f4531792553b"
+}

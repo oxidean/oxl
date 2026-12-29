@@ -1,0 +1,16 @@
+package main
+
+// WI-0056 — builtin calls inside a loop body take the ceffm-miss
+// path (builtins never record entries); the sweep must exempt them
+// by name, not bail.
+fn main() {
+    i := 0
+    for i < 10 {
+        s := itoa(i)
+        println(s)
+        println(len(s))
+        println(substr(s, 0, 1))
+        println(atoi(s))
+        i = i + 1
+    }
+}

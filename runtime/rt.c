@@ -149,7 +149,11 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
             abuf = s->arena_buf;
             if (!abuf) {
                 abuf = xmalloc(ARENA_CAP);
-                s->arena_cap = ARENA_CAP;
+                /* readers load arena_cap with ACQUIRE independently of
+                 * arena_buf — a plain store here is a formal data race
+                 * on weakly-ordered targets even though the buf release
+                 * below happens to publish it today */
+                __atomic_store_n(&s->arena_cap, ARENA_CAP, __ATOMIC_RELEASE);
                 /* release-publish after cap is initialized: readers use
                  * acquire loads and never take s->mu */
                 __atomic_store_n(&s->arena_buf, abuf, __ATOMIC_RELEASE);
@@ -157,11 +161,22 @@ static void *alloc_in(RtScope *s, int64_t size, int own) {
             oxl_mu_unlock(&s->mu);
         }
         int64_t acap = __atomic_load_n(&s->arena_cap, __ATOMIC_ACQUIRE);
+        /* CAS claim, not fetch-and-add: a blind add can push arena_off
+         * past cap (the pre-check raced a sibling claim), and the
+         * overshoot can't be rolled back — subtracting would drop the
+         * bump pointer below another thread's in-flight claim and
+         * overlap live allocations. Claiming only what fits keeps the
+         * counter monotonic AND leaves no permanent inflation. */
         int64_t aoff = __atomic_load_n(&s->arena_off, __ATOMIC_RELAXED);
-        if (aoff + total <= acap)
-            off = __sync_fetch_and_add(&s->arena_off, total);
+        while (aoff + total <= acap) {
+            if (__sync_bool_compare_and_swap(&s->arena_off, aoff, aoff + total)) {
+                off = aoff;
+                break;
+            }
+            aoff = __atomic_load_n(&s->arena_off, __ATOMIC_RELAXED);
+        }
     }
-    if (off >= 0 && off + total <= __atomic_load_n(&s->arena_cap, __ATOMIC_ACQUIRE)) {
+    if (off >= 0) {
         h = (ObjHdr *)(__atomic_load_n(&s->arena_buf, __ATOMIC_ACQUIRE) + off);
         h->arena = 1;
         h->hscope = NULL;
@@ -1547,8 +1562,6 @@ void rt_scope_set(void *s) {
     if (!redirected && tls_alloc_scope == tls_scope) tls_alloc_scope = s;
     tls_scope = s;
 }
-void *rt_scope_alloc_current(void) { return tls_alloc_scope; }
-void rt_scope_alloc_set(void *s) { tls_alloc_scope = s; }
 /* compose nested return redirects. A ret in a draining scope proposes the
  * parent of its outermost drained scope. When an outer return already
  * redirected allocation farther up the chain, that existing destination
@@ -1693,6 +1706,14 @@ int rt_scope_join_poll(RtScope *s, RtTask *t) {
 
 int rt_scope_finish(RtScope *s) {
     oxl_mu_lock(&s->mu);
+    /* every caller pairs finish with a join (join_scope /
+     * rt_scope_join_wait / join_poll / finish_named-after-READY) — a
+     * nonzero pending here means a child attached between join and
+     * finish would be silently orphaned by the teardown below */
+    if (s->pending != 0) {
+        fprintf(stderr, "oxl: rt_scope_finish with pending=%d\n", (int)s->pending);
+        abort();
+    }
     int err = s->trapped ? (int)s->err : 0;
     s->dead = 1;
     oxl_mu_unlock(&s->mu);

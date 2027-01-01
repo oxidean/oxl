@@ -3697,6 +3697,22 @@ if diag=$("$OXL" build "$scratch/suspmark.oxl" -o "$scratch/suspmark$EXE" 2>&1);
     echo "FAIL susp-marker: build succeeded: $diag"; exit 1
 fi
 grep -q "must precede a method signature" <<<"$diag" || { echo "FAIL susp-marker diag: $diag"; exit 1; }
+# WI-0058 (#416): a void operand on `return` is a check error, so the
+# susp lane's missing void-operand skip (lsusp_ret) is unreachable —
+# pin the boundary the defensive parity check relies on
+cat > "$scratch/suspvoidret.oxl" <<'EOF'
+package main
+fn side() {}
+fn suspwork() {
+    msleep(1)
+    return side()
+}
+fn main() { suspwork() }
+EOF
+if diag=$("$OXL" build "$scratch/suspvoidret.oxl" -o "$scratch/suspvoidret$EXE" 2>&1); then
+    echo "FAIL susp-voidret: build succeeded: $diag"; exit 1
+fi
+grep -q "function returns void" <<<"$diag" || { echo "FAIL susp-voidret diag: $diag"; exit 1; }
 # fmt must reject it too — rewriting `susp eq` to `eq` loses the mark
 if "$OXL" fmt "$scratch/suspmark.oxl" >"$scratch/suspmark.out" 2>&1; then
     echo "FAIL susp-marker fmt: accepted"; exit 1

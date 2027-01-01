@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "WI-0058",
   "title": "runtime: scope-cursor hardening leftovers from WI-0050 review (#416)",
-  "state": "brainstorming",
+  "state": "shipping",
   "profile": "normal",
-  "current_stage": "brainstorming",
+  "current_stage": "shipping",
   "created_at": "2026-12-27T12:23:38Z",
-  "updated_at": "2026-12-27T12:28:14Z"
+  "updated_at": "2027-01-01T08:06:30Z"
 }

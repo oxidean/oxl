@@ -69,6 +69,17 @@ Set `OXL_LOOP_SCOPES=1` in the compiler environment to print one audit
 row per loop with its verdict (`wrap`, `no-alloc`, or `bail`) and the
 reason for the verdict.
 
+During a `return` the runtime redirects the allocation cursor so
+operand and defer temporaries land in the arena of the scope that
+survives the drain — the parent of the outermost scope being closed —
+rather than in storage the drain is about to free. An explicit
+`scope {}` nested inside a return operand or `defer` evaluates while
+that redirect is active: its allocations skip the inner scope's cursor
+glue and land in the surviving ancestor's arena instead. The inner
+scope's own reclaim is then a no-op for those blocks, so the
+observable effect is retention — the memory lives as long as the
+ancestor scope, not a leak.
+
 - **Owned heap.** `own new(T)` (or the `own` keyword on an allocation)
   produces an `own T` handle valid until its owner dies. Ownership moves
   on assignment/argument/return; after a move the old handle is dead —

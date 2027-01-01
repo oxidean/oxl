@@ -140,6 +140,15 @@ fn al_del(h: int) {
 }
 
 fn prop_intern(t: str) -> str {
+    // dedup on content: a same-value overwrite must reuse the interned
+    // string, not grow the table (and leak an own-heap copy) per set
+    l := g_pstrs
+    for l != nil {
+        if l.s == t {
+            return l.s
+        }
+        l = l.next
+    }
     c := gui.str_own(t)
     n := g_pstrfree
     if n == nil {
@@ -685,6 +694,19 @@ fn (m Mock) count3(what: str, h: int, arg: int) -> int {
         if l.what == what && l.h == h && l.arg == arg {
             n = n + 1
         }
+        l = l.next
+    }
+    munlockg()
+    return n
+}
+
+// interned prop-string count — dedup diagnostic for tests.
+fn (m Mock) prop_str_count() -> int {
+    mlockg()
+    n := 0
+    l := g_pstrs
+    for l != nil {
+        n = n + 1
         l = l.next
     }
     munlockg()

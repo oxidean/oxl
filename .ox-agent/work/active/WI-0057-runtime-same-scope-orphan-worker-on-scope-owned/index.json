@@ -2,9 +2,9 @@
   "schema_version": 1,
   "id": "WI-0057",
   "title": "runtime: same-scope orphan worker on scope-owned chan deadlocks scope exit (#414)",
-  "state": "shipping",
+  "state": "shipped",
   "profile": "normal",
   "current_stage": "shipping",
   "created_at": "2026-12-27T12:23:38Z",
-  "updated_at": "2027-01-01T01:23:41Z"
+  "updated_at": "2027-01-01T01:24:42Z"
 }

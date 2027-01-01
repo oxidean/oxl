@@ -993,9 +993,6 @@ fn lrt_sig(name: str) -> str {
     if name == "rt_scope_set" {
         d = "void @rt_scope_set(ptr)"
     }
-    if name == "rt_scope_alloc_set" {
-        d = "void @rt_scope_alloc_set(ptr)"
-    }
     if name == "rt_scope_alloc_redirect" {
         d = "void @rt_scope_alloc_redirect(ptr)"
     }

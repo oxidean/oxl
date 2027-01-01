@@ -61,6 +61,29 @@ fn app_main(events: chan own gui.Event) {
 
 fn main() {
     g_m = mock.backend()
+    // WI-0058 (#416): prop_intern dedups on string content — repeated
+    // same-value sets reuse the interned copy instead of growing the
+    // table (and leaking an own-heap str) per set.
+    [h, ne] = g_m.new(gui.WidgetKind.label, nil)
+    if ne != nil {
+        println("intern probe new err")
+        return
+    }
+    i := 0
+    for i < 5 {
+        g_m.set_prop(h, gui.Prop{id: gui.P_TEXT, val: gui.PropVal.Text("same")})
+        i = i + 1
+    }
+    if g_m.prop_str_count() != 1 {
+        println("FAIL intern same-value count=" + itoa(g_m.prop_str_count()))
+        return
+    }
+    g_m.set_prop(h, gui.Prop{id: gui.P_TEXT, val: gui.PropVal.Text("other")})
+    g_m.set_prop(h, gui.Prop{id: gui.P_TEXT, val: gui.PropVal.Text("same")})
+    if g_m.prop_str_count() != 2 {
+        println("FAIL intern mixed count=" + itoa(g_m.prop_str_count()))
+        return
+    }
     e := gui.run(g_m, app)
     if e != nil {
         println("run err")

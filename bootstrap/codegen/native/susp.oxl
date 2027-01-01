@@ -1196,7 +1196,12 @@ fn lsusp_ret(lx: mut L, vals: ref parser.NList) {
             }
         } else {
             v := lexpr(lx, vals.v)
-            if lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) {
+            if lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) && lx.ck.tyv[lx.fret1].k == check.k_void() {
+                // void result — operand evaluated for effect; nothing
+                // rides fr+32 (parity with the plain lane's k_void
+                // operand skip; check currently rejects `return <void>`
+                // in void fns so this is defense-in-depth, WI-0058/#416)
+            } else if lx.fret1 >= 0 && lx.fret1 < len(lx.ck.tyv) {
                 if lx.ck.tyv[lx.fret1].k == check.k_iface() {
                     v = lconv_if(lx, vals.v, v, lx.fret1)
                 }

@@ -496,6 +496,7 @@ struct Ck {
     ceffv: []CEff, // checked call sites in discovery order
     ceffm: own collections.Map, // caller|file|lo -> ceffv idx
     ceffxm: own collections.Map, // file|lo -> ceffv idx (caller-independent lookup for postpass scans)
+    ceffmiss: own collections.Map, // file|callee name -> miss verdict (0 exempt, 1 bail) — misses are dominated by builtin calls in swept loops; file-scoped because enum_variant resolves through cur_mod
     susp: own SList, // suspend-capable fn names
     loaded: own SList, // resolved package dirs
     loaded_names: own ModEnt, // resolved dir -> package clause cache
@@ -9604,7 +9605,39 @@ fn lscope_ceff_bad(ck: mut Ck, caller: str, file: str, f: ref parser.Node) -> in
     key := ceff_key(caller, file, f)
     [ci, cerr] = collections.map_get(ck.ceffm, key)
     if cerr != nil {
-        return 0
+        // no recorded entry — exempt only provably-benign callee
+        // shapes (builtins, enum ctors, the .kind() accessor);
+        // anything else is an unrecorded call and fails closed
+        // (ADR-0039). Recorded calls never reach this branch. The
+        // verdict is a function of the callee name within one file
+        // (enum_variant resolves through cur_mod, which the sweeps
+        // set per item), and misses are dominated by builtin calls —
+        // memoize per file|name so the is_builtin scan stays off the
+        // hot path without leaking a classification across modules.
+        cn := callee_name(f)
+        mkey := ck.cur_file + "|" + cn
+        [mi, merr] = collections.map_get(ck.ceffmiss, mkey)
+        if merr == nil {
+            if mi == 0 {
+                return 0
+            }
+            ck.lswhy = 4
+            return 1
+        }
+        cls := 1
+        if len(cn) > 0 && is_builtin(cn) {
+            cls = 0
+        } else if enum_variant(ck, cn) >= 0 {
+            cls = 0
+        } else if len(cn) > 5 && substr(cn, len(cn) - 5, len(cn)) == ".kind" {
+            cls = 0
+        }
+        collections.map_set(ck.ceffmiss, mkey, cls)
+        if cls == 0 {
+            return 0
+        }
+        ck.lswhy = 4
+        return 1
     }
     if ci < 0 || ci >= len(ck.ceffv) {
         ck.lswhy = 4
@@ -16214,6 +16247,7 @@ fn ck_new() -> own Ck {
     ck.ceffv = mkslice(CEff, 0)
     ck.ceffm = collections.map_new()
     ck.ceffxm = collections.map_new()
+    ck.ceffmiss = collections.map_new()
     ck.susp = nil
     ck.loaded = nil
     ck.loaded_names = nil

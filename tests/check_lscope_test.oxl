@@ -385,6 +385,10 @@ fn test_lscope_enumctorprobe() {
     expect1("enumctorprobe.oxl", 0, "positional enum constructor propagates payload backing")
 }
 
+fn test_lscope_builtinloop() {
+    expect1("builtinloop.oxl", 1, "builtin calls in a safe loop stay exempt (WI-0056)")
+}
+
 fn test_lscope_selfshadowprobe() {
     expect1("selfshadowprobe.oxl", 0, "initializer provenance reads through same-named shadowing")
 }

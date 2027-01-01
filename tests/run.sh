@@ -3794,6 +3794,16 @@ out=$(with_timeout 30 "$scratch/orphan_join$EXE") || rc=$?
 # marker alone isn't enough: a crash/time-out after the print must fail
 [ "$rc" -eq 0 ] && [ "$(tail -1 <<<"$out")" = "orphan-join ok" ] || { echo "FAIL orphan_join: rc=$rc: $out"; exit 1; }
 
+# WI-0057/#414: a same-scope worker parked on the scope's own chan used
+# to deadlock the join — pending never drains because chan teardown
+# waits for the join. The orphan sweep releases the worker instead.
+"$OXL" build tests/orphan_chan.oxl -o "$scratch/orphan_chan$EXE" || {
+    echo "FAIL orphan_chan: compile failed"; exit 1; }
+rc=0
+out=$(with_timeout 30 "$scratch/orphan_chan$EXE") || rc=$?
+grep -q "orphan worker released" <<<"$out" || { echo "FAIL orphan_chan: worker not released: $out"; exit 1; }
+[ "$rc" -eq 0 ] && [ "$(tail -1 <<<"$out")" = "orphan_chan done" ] || { echo "FAIL orphan_chan: rc=$rc: $out"; exit 1; }
+
 # joiner lost-wakeup: a trap's descendant cancel temp-holds a scope
 # whose owner is parked joining it; if the temp drop is the pending->0
 # transition it must still wake the joiner. Build first so a compile

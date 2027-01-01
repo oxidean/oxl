@@ -1,0 +1,57 @@
+package main
+
+// WI-0057 / #414: a worker that is a child of the SAME scope that owns
+// a scope chan, parked on that chan, deadlocked scope exit — the join
+// waits on pending>0 while the worker waits for the chan teardown
+// that only runs after the join. The orphan sweep must release the
+// worker (closed-chan result) so the join completes.
+// run.sh executes this under with_timeout: a regression deadlocks and
+// surfaces as a timeout failure instead of hanging the suite.
+struct Kick { x: int }
+
+fn waitkick(ch: chan own Kick) {
+    recv(ch)
+    println("orphan worker released")
+}
+
+fn waitsend(ch: chan own Kick) {
+    k := new(Kick)
+    send(ch, k)
+    println("orphan sender released")
+}
+
+fn prodkick(ch: chan own Kick) {
+    k := new(Kick)
+    k.x = 42
+    send(ch, k)
+}
+
+fn conkick(ch: chan own Kick) {
+    k := recv(ch)
+    println("pair got " + itoa(k.x))
+}
+
+fn main() {
+    // recv-side orphan: unbuffered chan, no sender ever arrives
+    scope {
+        ch := smkchan(Kick, 0, curscope())
+        spawn waitkick(ch)
+    }
+
+    // send-side orphan: unbuffered chan, no receiver ever arrives
+    scope {
+        ch2 := smkchan(Kick, 0, curscope())
+        spawn waitsend(ch2)
+    }
+
+    // positive control: producer+consumer pair in one scope on a
+    // scope chan — the parked consumer must NOT be swept while the
+    // running producer sibling can still serve it
+    scope {
+        ch3 := smkchan(Kick, 0, curscope())
+        spawn prodkick(ch3)
+        spawn conkick(ch3)
+    }
+
+    println("orphan_chan done")
+}

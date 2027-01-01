@@ -596,6 +596,7 @@ static struct {
 static void scope_heap_free(RtScope *s);
 static void scope_chans_teardown(RtScope *s); /* defined with the chan internals */
 static void scope_pending_up(RtScope *s);
+static void scope_orphan_check(RtScope *s); /* WI-0057 orphan sweep */
 static int join_scope(RtScope *s);
 static void strcap_flush(RtScope *s);
 
@@ -679,6 +680,9 @@ static void scope_done(RtScope *s) {
         else oxl_cv_signal(&s->cv);
     }
     oxl_mu_unlock(&s->mu);
+    /* WI-0057: a settle that leaves pending>0 may expose the
+     * same-scope orphan deadlock — re-evaluate the sweep */
+    if (s->pending > 0) scope_orphan_check(s);
     /* outside s->mu: avoids s->mu/pool.mu inversion. The joiner is ours
      * to wake — but its parked ref can be the last one, and park_del
      * would free it under us: pin it across the wake first. */
@@ -1619,7 +1623,15 @@ static void scope_redirect_clear(RtScope *s) {
 
 static int join_scope(RtScope *s) {
     oxl_mu_lock(&s->mu);
-    while (s->pending > 0) oxl_cv_wait(&s->cv, &s->mu);
+    while (s->pending > 0) {
+        oxl_mu_unlock(&s->mu);
+        /* WI-0057: orphans parked on this scope's own chans can never
+         * drain the join — sweep them before each wait */
+        scope_orphan_check(s);
+        oxl_mu_lock(&s->mu);
+        if (s->pending <= 0) break;
+        oxl_cv_wait(&s->cv, &s->mu);
+    }
     int err = s->trapped ? (int)s->err : 0;
     s->dead = 1; /* teardown commits here: trap walks must skip us */
     oxl_mu_unlock(&s->mu);
@@ -1649,7 +1661,15 @@ static int join_scope(RtScope *s) {
 void rt_scope_join_wait(RtScope *s) {
     if (!s) return;
     oxl_mu_lock(&s->mu);
-    while (s->pending > 0) oxl_cv_wait(&s->cv, &s->mu);
+    while (s->pending > 0) {
+        oxl_mu_unlock(&s->mu);
+        /* WI-0057: orphans parked on this scope's own chans can never
+         * drain the join — sweep them before each wait */
+        scope_orphan_check(s);
+        oxl_mu_lock(&s->mu);
+        if (s->pending <= 0) break;
+        oxl_cv_wait(&s->cv, &s->mu);
+    }
     oxl_mu_unlock(&s->mu);
 }
 
@@ -1661,6 +1681,9 @@ int rt_scope_join_poll(RtScope *s, RtTask *t) {
     if (s->pending > 0) {
         s->join_task = t;
         oxl_mu_unlock(&s->mu);
+        /* WI-0057: orphans may already be parked on s's own chans —
+         * the join can never settle without the sweep */
+        scope_orphan_check(s);
         return RT_PENDING;
     }
     oxl_mu_unlock(&s->mu);
@@ -2037,8 +2060,21 @@ struct RtChan {
      * teardown drains + closes the chan — NULL for bare `mkchan` */
     void (*drop_elem)(int64_t);
     RtScope *owner;
+    /* WI-0057 orphan sweep: set when the owning scope's join detects
+     * every pending holder parked on its own chans. Own-scope ops
+     * (t->scope == owner) observe closed-chan behavior; foreign ops
+     * ignore the flag — the chan still closes normally at teardown */
+    volatile int orphan_close;
     struct RtChan *snext; /* owning scope's chan-list link */
 };
+
+/* WI-0057: an op on a chan whose owning scope ran the orphan sweep
+ * observes closed-chan behavior ONLY for tasks belonging to that
+ * scope — foreign tasks on an escaped chan ref are unaffected. The
+ * flag stays set until normal teardown; idempotent by design. */
+static int chan_orphan_hit(RtChan *ch, RtTask *t) {
+    return ch->orphan_close && t && t->scope == ch->owner;
+}
 
 static SendReq *chan_pop_send(RtChan *ch); /* defined below */
 
@@ -2205,9 +2241,9 @@ void rt_send(RtChan *ch, int64_t v) {
          * before claiming the park entry and broadcasting, so a wake that
          * landed before we locked still shows the flag here — without the
          * under-lock test that cancel is lost and we cond_wait forever */
-        while (ch->has && !ch->closed && !rt_cancelled())
+        while (ch->has && !ch->closed && !chan_orphan_hit(ch, me) && !rt_cancelled())
             oxl_cv_wait(&ch->cv_send, &ch->mu);
-        if (ch->closed) {
+        if (ch->closed || chan_orphan_hit(ch, me)) {
             /* send on closed completes silently — but an own payload
              * was never deposited; the chan thunk reclaims it */
             if (ch->drop_elem) ch->drop_elem(v);
@@ -2234,7 +2270,7 @@ void rt_send(RtChan *ch, int64_t v) {
         ch->has = 1;
         ch->slot_owner = me;
         oxl_cv_broadcast(&ch->cv_recv);
-        while (ch->has && !ch->closed && !rt_cancelled())
+        while (ch->has && !ch->closed && !chan_orphan_hit(ch, me) && !rt_cancelled())
             oxl_cv_wait(&ch->cv_send, &ch->mu);
         if (rt_cancelled()) {
             /* retract our own unclaimed slot only — a 1 here could be
@@ -2284,7 +2320,7 @@ int64_t rt_recv(RtChan *ch) {
             task_unref(st); /* the sendq node ref we inherited */
             goto done;
         }
-        if (ch->has || ch->closed) break;
+        if (ch->has || ch->closed || chan_orphan_hit(ch, me)) break;
         /* same under-lock cancel test as rt_send — a claim+broadcast
          * that landed before the lock left the flag set, not a wake */
         if (rt_cancelled()) {
@@ -2342,6 +2378,14 @@ int rt_recv_poll(RtChan *ch, RtTask *t) {
         oxl_mu_unlock(&ch->mu);
         return RT_READY;
     }
+    if (chan_orphan_hit(ch, t)) {
+        /* orphan sweep: own-scope recv completes empty without
+         * consuming ch->has — deposited values stay for foreign
+         * receivers until normal teardown */
+        t->chan_res = 0;
+        oxl_mu_unlock(&ch->mu);
+        return RT_READY;
+    }
     if (chan_park_recv(ch, t)) {
         /* cancelled before registration: no wake walk will ever find
          * us — unwind now instead of parking forever */
@@ -2349,6 +2393,9 @@ int rt_recv_poll(RtChan *ch, RtTask *t) {
         task_unwind();
     }
     oxl_mu_unlock(&ch->mu);
+    /* own-chan park: this task may be the last pending holder —
+     * re-evaluate the orphan predicate now that it's registered */
+    if (ch->owner == t->scope) scope_orphan_check(t->scope);
     return RT_PENDING;
 }
 
@@ -2370,7 +2417,7 @@ int rt_send_poll(RtChan *ch, int64_t v, RtTask *t) {
         oxl_mu_unlock(&ch->mu);
         return RT_READY;
     }
-    if (ch->closed) {
+    if (ch->closed || chan_orphan_hit(ch, t)) {
         oxl_mu_unlock(&ch->mu);
         /* silent completion still consumed the send — reclaim an
          * undelivered own payload through the chan thunk */
@@ -2403,6 +2450,9 @@ int rt_send_poll(RtChan *ch, int64_t v, RtTask *t) {
     ch->sendq = sr;
     task_ref(t); /* the sendq node's ref — leaves with the node */
     oxl_mu_unlock(&ch->mu);
+    /* own-chan park: this task may be the last pending holder —
+     * re-evaluate the orphan predicate now that it's registered */
+    if (ch->owner == t->scope) scope_orphan_check(t->scope);
     return RT_PENDING;
 }
 
@@ -2555,6 +2605,153 @@ static void scope_chans_teardown(RtScope *s) {
         l->snext = NULL;
         rt_chan_teardown(l);
         l = n;
+    }
+}
+
+/* WI-0057 (#414): surgical orphan sweep for ONE scope-owned chan.
+ * Sets orphan_close (own-scope ops then observe closed-chan results
+ * via chan_orphan_hit) and wakes ONLY waiters parked inside s —
+ * foreign waiters stay linked on the still-open chan. Queue surgery
+ * mirrors rt_chan_teardown/rt_close per waitkind; wake lists ride the
+ * nodes' own links and are consumed after ch->mu drops. Caller holds
+ * NO locks (ch->mu -> s->mu order forbids calling under s->mu). */
+static void scope_chan_orphan_sweep(RtChan *ch, RtScope *s) {
+    RtTask *rw = NULL, **rwt = &rw;   /* detached own recvq nodes */
+    SendReq *sq = NULL, **sqt = &sq;  /* detached own sendq nodes */
+    SelW *sw = NULL, **swt = &sw;     /* detached own selq nodes */
+    oxl_mu_lock(&ch->mu);
+    ch->orphan_close = 1;
+    /* thread-per-task waiters sleep on the cvs, not the queues —
+     * broadcast so own-thread ops re-check chan_orphan_hit */
+    oxl_cv_broadcast(&ch->cv_send);
+    oxl_cv_broadcast(&ch->cv_recv);
+    RtTask **pp = &ch->recvq;
+    while (*pp) {
+        RtTask *t = *pp;
+        if (t->park_scope == s) {
+            *pp = t->next;
+            t->next = NULL;
+            *rwt = t; rwt = &t->next;
+        } else pp = &t->next;
+    }
+    SendReq **sp = &ch->sendq;
+    while (*sp) {
+        SendReq *r = *sp;
+        if (r->t->park_scope == s) {
+            *sp = r->next;
+            r->next = NULL;
+            *sqt = r; sqt = &r->next;
+        } else sp = &r->next;
+    }
+    SelW **wp = &ch->selq;
+    while (*wp) {
+        SelW *w = *wp;
+        struct RtSel *sel = w->sel;
+        int allown = sel->t && sel->t->park_scope == s;
+        for (int i = 0; allown && i < sel->n; i++)
+            if (sel->w[i].ch->owner != s) allown = 0;
+        if (allown) {
+            *wp = w->next;
+            w->next = NULL;
+            __sync_add_and_fetch(&sel->refs, 1); /* pin across unlock */
+            *swt = w; swt = &w->next;
+        } else wp = &w->next;
+    }
+    oxl_mu_unlock(&ch->mu);
+    while (rw) {
+        RtTask *n = rw->next;
+        rw->next = NULL;
+        if (park_claim(rw)) {
+            park_del(rw);
+            rw->chan_res = 0;
+            rt_task_wake(rw);
+        }
+        task_unref(rw); /* recvq node ref */
+        rw = n;
+    }
+    while (sq) {
+        SendReq *n = sq->next;
+        sq->next = NULL;
+        if (park_claim(sq->t)) {
+            park_del(sq->t);
+            rt_task_wake(sq->t);
+        }
+        /* undelivered payload reclaimed like a closed-chan send —
+         * mirrors rt_chan_teardown's sendq handling */
+        if (ch->drop_elem) ch->drop_elem(sq->v);
+        task_unref(sq->t);
+        free(sq);
+        sq = n;
+    }
+    while (sw) {
+        SelW *n = sw->next;
+        sw->next = NULL;
+        struct RtSel *sel = sw->sel;
+        if (park_claim(sel->t)) {
+            sel->winner = sw->slot;
+            sel->t->chan_res = 0;
+            sel->t->sel_arm = sw->slot;
+            rt_task_wake(sel->t);
+        }
+        task_unref(sel->t);
+        sel_unref(sel);
+        sw = n;
+    }
+}
+
+/* WI-0057 (#414): join-side orphan detection. When every pending
+ * holder of s is a task parked on a chan s owns, the join can never
+ * settle — no running own-task can send, and chan teardown runs only
+ * after join. Equality ownchan_waiters == pending is the sound
+ * decomposition of the bare pending count: every s->parked entry
+ * holds exactly one run-hold pending, while running tasks,
+ * child-scope holds, temp/orphan holds, sleepers, and foreign-chan
+ * waiters all keep the count below pending.
+ *
+ * Mixed own/foreign-arm selects are NOT counted (their task stays a
+ * pending holder that may still progress) — that shape keeps
+ * deadlocking, a documented limitation. Thread-per-task orphans are
+ * counted (WK_TRECV/WK_TSEND waitobj is the chan) and released via
+ * the cv broadcasts in scope_chan_orphan_sweep.
+ *
+ * Caller must hold NO locks: predicate runs under s->mu, chan surgery
+ * takes ch->mu, and ch->mu -> s->mu order forbids holding s->mu. */
+static void scope_orphan_check(RtScope *s) {
+    if (!s || s->pending <= 0) return;
+    int waiters = 0;
+    oxl_mu_lock(&s->mu);
+    if (s->pending <= 0 || !s->parked) {
+        oxl_mu_unlock(&s->mu);
+        return;
+    }
+    for (RtTask *t = s->parked; t; t = t->pnext) {
+        void *obj = t->waitobj;
+        switch (t->waitkind) {
+        case WK_RECV: case WK_SEND:
+        case WK_TRECV: case WK_TSEND:
+            if (obj && ((RtChan *)obj)->owner == s) waiters++;
+            break;
+        case WK_SEL: {
+            struct RtSel *sel = obj;
+            int allown = sel && sel->t == t;
+            for (int i = 0; allown && i < sel->n; i++)
+                if (sel->w[i].ch->owner != s) allown = 0;
+            if (allown) waiters++;
+            break;
+        }
+        default: break;
+        }
+    }
+    int fire = waiters > 0 && waiters == s->pending;
+    RtChan *chans = fire ? s->chans : NULL;
+    oxl_mu_unlock(&s->mu);
+    /* s->chans membership is stable while pending > 0 (new scope-owned
+     * chans need a running own-task, which the predicate excludes),
+     * so the snapshot stays valid through the sweep */
+    while (chans) {
+        RtChan *n = chans->snext;
+        scope_chan_orphan_sweep(chans, s);
+        chans = n;
     }
 }
 
@@ -2844,6 +3041,13 @@ int rt_select_poll(RtChan **chs, int n, int64_t tmo_ms, int has_else, RtTask *t)
         if (i == 0 || sorted[i] != sorted[i - 1])
             oxl_mu_unlock(&sorted[i]->mu);
     free(sorted);
+    /* WI-0057: an all-own-arm select parked inside a dying scope is
+     * the same orphan shape — re-evaluate once, all locks dropped */
+    for (int i = 0; i < n; i++)
+        if (chs[i]->owner == t->scope) {
+            scope_orphan_check(t->scope);
+            break;
+        }
     if (tmo_ms >= 0) {
         oxl_thread_t th;
         if (oxl_thread_spawn(&th, NULL, sel_timer, s) == 0) {
